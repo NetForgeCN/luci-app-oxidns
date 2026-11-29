@@ -284,7 +284,16 @@ jobs:
             exit 0
           fi
           git commit -m "chore(rules): pin bundled baseline to ${VERSION} [skip ci]"
-          git push
+          # A human push may land between checkout and push; rebase and retry
+          # instead of failing the daily run.
+          for attempt in 1 2 3; do
+            if git push; then
+              exit 0
+            fi
+            git pull --rebase -q origin main || true
+          done
+          echo "could not push the baseline pin after 3 attempts" >&2
+          exit 1
 
       - name: Summary
         if: always()
