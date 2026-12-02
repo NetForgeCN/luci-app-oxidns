@@ -95,15 +95,14 @@ dig @127.0.0.1 -p 5335 youtube.com A   # confirm the listener responds (use the 
 
 ## Rule baseline
 
-The baseline ships only the five lists OxiDNS actually loads. Lists are fetched and validated at build time, so the device never converts formats:
+The baseline ships only the two lists OxiDNS actually loads. Lists are fetched and validated at build time, so the device never converts formats:
 
 | File | Purpose |
 |---|---|
 | `cn-domains.txt` | Long-tail China domains, used with geosite |
-| `anti-ad-domains.txt` | anti-AD domain list |
-| `adrules-domains.txt` | AdRules domain list |
-| `neodevhost-domains.txt` | neoDevHost domain list |
 | `adguard-hostlist.txt` | AdGuard HostlistsRegistry rules |
+
+Domain-based ad blocking comes from `geosite.dat`'s `category-ads-all`. The self-hosted `NetForgeCN/v2ray-rules-dat` already merges anti-AD, AdRules, neoDevHost and netforge-ads into that category, so the standalone `anti-ad-domains.txt` / `adrules-domains.txt` / `neodevhost-domains.txt` lists were removed from the config, baseline and build script to avoid querying several near-identical tries on every lookup. To unblock a false positive, use `allowlist.txt` (it runs before the ad layer); AdGuard `@@` exceptions only apply within their own provider and cannot unblock a domain matched by geosite.
 
 `cn-domains.txt` is converted from dnsmasq-china-list on the build machine; the original conf is not shipped. Updates go through the `Rules` page: staged, validated, then swapped in. If validation does not pass, the previous set is kept.
 

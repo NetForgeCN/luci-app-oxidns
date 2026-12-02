@@ -120,15 +120,14 @@ dig @127.0.0.1 -p 5335 youtube.com A   # 验证监听口在应答（端口以 co
 
 ## 规则基线
 
-基线只包含 OxiDNS 实际加载的 5 份列表，构建时从上游拉取并校验，设备中不需要再做格式转换：
+基线只包含 OxiDNS 实际加载的 2 份列表，构建时从上游拉取并校验，设备中不需要再做格式转换：
 
 | 文件 | 用途 |
 |---|---|
 | `cn-domains.txt` | 国内域名长尾，配合 geosite 判定国内组 |
-| `anti-ad-domains.txt` | anti-AD 域名表 |
-| `adrules-domains.txt` | AdRules 域名表 |
-| `neodevhost-domains.txt` | neoDevHost 域名表 |
 | `adguard-hostlist.txt` | AdGuard HostlistsRegistry 规则 |
+
+广告拦截的域名部分由 `geosite.dat` 的 `category-ads-all` 承担。自建的 `NetForgeCN/v2ray-rules-dat` 已把 anti-AD、AdRules、neoDevHost、netforge-ads 四个标签合并进 `category-ads-all`，因此独立的 `anti-ad-domains.txt` / `adrules-domains.txt` / `neodevhost-domains.txt` 已从配置、基线与构建脚本中移除，避免每条查询重复查询数张几乎完全相同的 trie。放行误杀请写 `allowlist.txt`（它在广告层之前）；AdGuard 的 `@@` 只在自己的 provider 内生效，不能放行 geosite 命中的域名。
 
 `cn-domains.txt` 由 dnsmasq-china-list 在构建机上转换生成，原始 conf 不随包分发。规则更新由 `Rules` 页统一处理，先校验再替换；校验不通过时自动保留上一版。
 

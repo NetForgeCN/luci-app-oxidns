@@ -611,13 +611,23 @@ if grep -rqi 'force-cn\|force-abroad\|force_cn\|force_abroad' \
 	exit 1
 fi
 
-# [r16] Only the five rule lists actually loaded by OxiDNS are shipped and
-# validated. The two redundant files must not reappear in the baseline or in
-# any seeding path (scripts/ is excluded: the build script still needs the
-# dnsmasq-china-list source to convert into cn-domains.txt).
+# [r16/r21] Only the two rule lists actually loaded by OxiDNS are shipped and
+# validated. The redundant files must not reappear in the baseline or in any
+# seeding path (scripts/ is excluded: the build script still needs the
+# dnsmasq-china-list source to convert into cn-domains.txt). The three ad
+# domain lists were dropped at r21 because geosite category-ads-all merges them.
 if grep -rqi 'adguard-antiad\.txt\|accelerated-domains\.china\.conf' \
 	oxidns-rules-baseline root htdocs 2>/dev/null; then
 	echo "redundant rule files must stay out of the baseline (r16)" >&2
+	exit 1
+fi
+
+# [r21] The three standalone ad domain lists must stay out of every runtime
+# path: the geosite category-ads-all dat already merges their sources.
+# scripts/ is checked too now that the baseline builder no longer fetches them.
+if grep -rqi 'anti-ad-domains\.txt\|adrules-domains\.txt\|neodevhost-domains\.txt' \
+	oxidns-rules-baseline root htdocs scripts 2>/dev/null; then
+	echo "ads_extra domain lists must stay removed (r21)" >&2
 	exit 1
 fi
 
@@ -735,8 +745,8 @@ grep -q '^PKG_LICENSE_FILES:=LICENSE' oxidns-core/Makefile || {
 	echo "oxidns-core/Makefile must declare PKG_LICENSE_FILES for upstream LICENSE" >&2
 	exit 1
 }
-grep -q '^PKG_LICENSE:=GPL-3.0-or-later AND MIT AND 0BSD AND WTFPL$' oxidns-rules-baseline/Makefile || {
-	echo "rules baseline PKG_LICENSE must be the full SPDX expression" >&2
+grep -q '^PKG_LICENSE:=GPL-3.0-or-later AND WTFPL$' oxidns-rules-baseline/Makefile || {
+	echo "rules baseline PKG_LICENSE must match the two shipped lists" >&2
 	exit 1
 }
 grep -q 'oxidns-codemirror/LICENSE' Makefile || {
@@ -924,9 +934,6 @@ fi
 	trap 'rm -rf "$repro_dir"' EXIT
 	mkdir -p "$repro_dir/bin" "$repro_dir/fixtures"
 	awk 'BEGIN { for (i = 0; i < 50000; i++) print "||example.com^" }' > "$repro_dir/fixtures/filter_1.txt"
-	awk 'BEGIN { for (i = 0; i < 50000; i++) print "example.com" }' > "$repro_dir/fixtures/anti-ad-domains.txt"
-	awk 'BEGIN { for (i = 0; i < 100000; i++) print "example.com" }' > "$repro_dir/fixtures/mosdns_adrules.txt"
-	cp "$repro_dir/fixtures/mosdns_adrules.txt" "$repro_dir/fixtures/domain"
 	awk 'BEGIN { for (i = 0; i < 50000; i++) printf "server=/example%d.com/127.0.0.1#53\n", i }' > "$repro_dir/fixtures/accelerated-domains.china.conf"
 	cat > "$repro_dir/bin/curl" <<'EOF'
 #!/bin/sh
@@ -943,9 +950,6 @@ while [ "$#" -gt 0 ]; do
 done
 case "$url" in
 	*filter_1.txt) name=filter_1.txt ;;
-	*anti-ad-domains.txt) name=anti-ad-domains.txt ;;
-	*mosdns_adrules.txt) name=mosdns_adrules.txt ;;
-	*/domain) name=domain ;;
 	*accelerated-domains.china.conf) name=accelerated-domains.china.conf ;;
 	*) echo "unexpected URL: $url" >&2; exit 1 ;;
 esac
