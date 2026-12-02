@@ -11,7 +11,7 @@ Built on the [svenshi/luci-app-oxidns](https://github.com/svenshi/luci-app-oxidn
 | Capability | What you get | Why it matters |
 |---|---|---|
 | Bundled core | `oxidns-core` packages the official binary, WebUI and default config at build time | DNS works right after flashing; no first-run core download |
-| Bundled rule baseline | `oxidns-rules-baseline` ships five rule lists | First boot works offline; missing rule files are restored automatically |
+| Bundled rule baseline | `oxidns-rules-baseline` ships two rule lists (AdGuard hostlist, China domains) | First boot works offline; missing rule files are restored automatically |
 | Rule subscriptions | `Data & Updates -> Rules` checks and applies updates with SHA256 verification, staging and rollback | One-click rule updates, validated and staged before replacement |
 | DNS prewarming | `Configuration -> Prewarm` queries A / AAAA records ahead of time and fills the cache | First visit to common domains is served from cache |
 | Core upgrades | `Data & Updates -> Core` then `Check Update` | Upgrade the core without rebuilding firmware |

@@ -638,6 +638,38 @@ if grep -q './files/rules' oxidns-rules-baseline/Makefile; then
 	exit 1
 fi
 
+# [r22] Dropping the three lists changed what exists on disk, not just what is
+# seeded: the seeding logic must read the config, or a config that still names a
+# removed list dies as a bare "failed to open text source" with no hint.
+grep -q 'config_rule_files()' root/etc/init.d/oxidns || {
+	echo "init script must derive the referenced rule files from the config (r22)" >&2
+	exit 1
+}
+grep -q 'config references rule files that are not installed' root/etc/init.d/oxidns || {
+	echo "init script must name config-referenced rule files it cannot find (r22)" >&2
+	exit 1
+}
+
+# [r22] PKG_RELEASE must move when the installed file set changes, otherwise apk
+# keeps the copy that still installs the dropped lists.
+grep -q '^PKG_RELEASE:=2$' oxidns-rules-baseline/Makefile || {
+	echo "rules baseline must carry a release bump for the pruned file set (r22)" >&2
+	exit 1
+}
+
+# [r22] The docs must not advertise five lists that are no longer shipped.
+if grep -q '5 份规则基线' README.md || grep -qi 'ships five rule lists' README.en.md; then
+	echo "README still advertises five rule lists (r22)" >&2
+	exit 1
+fi
+
+# [r22] apk protects /etc/init.d/*: without taking over the .apk-new copy, every
+# fix in the init script (rule seeding included) stays invisible on upgrade.
+grep -q '/etc/init.d/oxidns.apk-new' Makefile || {
+	echo "postinst must take over the protected init script (r22)" >&2
+	exit 1
+}
+
 # [r17] DNS hijack, CodeMirror editor and Geo data must stay wired:
 # consolidated tabs + ACL methods + rpcd emitters + frontend panels. A missing
 # piece leaves a dead tab or a page whose buttons all fail.

@@ -26,14 +26,21 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=oxidns-rules-baseline
 PKG_VERSION:=2026.12.01.0900
-PKG_RELEASE:=1
+# r2: the payload shrank from five lists to two. The archive is unchanged, so
+# without a release bump apk keeps the installed copy -- which still installs the
+# three dropped lists -- and fresh images and upgraded routers end up with
+# different file sets. The nightly rules job bumps PKG_VERSION as well; this bump
+# covers the case where it has not run yet.
+PKG_RELEASE:=2
 PKGARCH:=all
 
 # SPDX expression: the bundled lists are GPL-3.0-or-later (AdGuard) and
 # WTFPL (dnsmasq-china-list). The MIT/0BSD lists were removed with ads_extra.
+# The license texts are the ones the archive builder reads, kept at the repo
+# root in rules-baseline/LICENSES (this package directory has no copy of them).
 PKG_LICENSE:=GPL-3.0-or-later AND WTFPL
-PKG_LICENSE_FILES:=LICENSES/AdGuardSDNSFilter.LICENSE \
-	LICENSES/dnsmasq-china-list.LICENSE
+PKG_LICENSE_FILES:=../rules-baseline/LICENSES/AdGuardSDNSFilter.LICENSE \
+	../rules-baseline/LICENSES/dnsmasq-china-list.LICENSE
 PKG_MAINTAINER:=NetForgeCN
 
 PKG_SOURCE:=oxidns-rules-baseline-$(PKG_VERSION).tar.gz
