@@ -62,6 +62,32 @@ Tabs are rendered lazily on first activation, so the YAML editor never measures 
 
 > Basic Auth sends credentials as Base64, not encryption. Keep the management API on loopback; use TLS or a VPN before exposing it remotely.
 
+### Full configuration template (config.full.yaml)
+
+The package ships a general-purpose template at `/usr/share/oxidns/config.full.yaml`. It never overwrites your existing `/etc/oxidns/config.yaml`. To start from it on a fresh device:
+
+```sh
+cp /usr/share/oxidns/config.full.yaml /etc/oxidns/config.yaml
+/etc/init.d/oxidns reload
+```
+
+The template contains the complete chain: privacy short-circuit → cache → internal → `geosite:cn` plus China domain list and dynamic learning → abroad fallback → outbound-to-CN re-query → TTL clamp. CN and abroad forwarders use `consensus`; `has_wanted_ans` only records CNAME-only / NODATA replies without changing them. It also enables `query_recorder`, `metrics_collector`, scheduled snapshot reloads and a dual-stack `:5333` listener.
+
+Check these items before using it:
+
+| Item | Template default | What to change |
+|---|---|---|
+| Geo data paths | `/usr/share/v2ray/geosite.dat`, `geoip.dat` | Keep in sync with `Assets -> Geo data` |
+| Rule files | `/etc/oxidns/rules/` | Seeded by the rule baseline |
+| Learned domains | `/var/lib/oxidns/learned-cn.txt` | Plugin-managed; do not edit by hand |
+| Privacy / security lists | empty `privacy_domains`, `manual_block` | Add your own domains; privacy queries skip logs and audit |
+| Internal and local answers | `domain:lan`, `domain:home.arpa`, `192.0.2.10` examples | Replace with your LAN domains and reserved address plan |
+| Upstreams and `dial_addr` | public DoH / DoT / DoQ | Adjust for your region and network; verify with `Diagnostics -> Core probe (full)` before switching protocols |
+| API listener | `127.0.0.1:9199` | Credentials are generated in LuCI and injected; never write plaintext in YAML |
+| Internal forwarder | `udp://127.0.0.1:53` | Change if dnsmasq listens elsewhere and let prewarming follow the listener |
+
+The template intentionally omits personal domains, fixed gateways and revision history. DoH3 / pipeline are left as commented enablement steps; only enable them after the probe reports `pipeline supported`.
+
 ## DNS prewarming
 
 Prewarming walks the domain list and sends A and AAAA queries to the selected OxiDNS listener. The queries pass through that listener's rule chain, fill the cache, and later client requests hit the cache directly.
@@ -195,6 +221,7 @@ the `sha256sum -c` verification has succeeded.
 | Core (runtime / persistent) | `/usr/bin/oxidns` → `/etc/oxidns/core/oxidns` |
 | WebUI (runtime / persistent) | `/usr/share/oxidns/webui` → `/etc/oxidns/core/webui` |
 | Core config | `/etc/oxidns/config.yaml` |
+| Full config template (read-only) | `/usr/share/oxidns/config.full.yaml` |
 | Working directory | `/var/lib/oxidns` |
 | UCI config | `/etc/config/oxidns` |
 | Rule baseline (read-only) | `/usr/share/oxidns/rules-baseline` |

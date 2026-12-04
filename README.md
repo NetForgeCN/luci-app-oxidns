@@ -86,6 +86,32 @@
 
 > Basic Auth 用 Base64 传输凭据，不是加密。管理 API 应只监听回环地址；如需远程访问，请启用 TLS 或通过 VPN 暴露。
 
+### 完整配置模板（config.full.yaml）
+
+插件随包分发一份通用完整模板：`/usr/share/oxidns/config.full.yaml`。它不会覆盖你现有的 `/etc/oxidns/config.yaml`。新设备想直接使用，可先复制再用 LuCI 编辑：
+
+```sh
+cp /usr/share/oxidns/config.full.yaml /etc/oxidns/config.yaml
+/etc/init.d/oxidns reload
+```
+
+模板已包含完整分流链：隐私短路 → 缓存 → 内网 → `geosite:cn` + 国内域名列表 + 动态学习 → 国外兜底 → 出口转内销 → TTL 收敛。国内 / 国外上游使用 `consensus` 裁决，`has_wanted_ans` 只观测 CNAME-only / NODATA，不改应答；同时包含 `query_recorder`、`metrics_collector`、定时快照重载和双栈 `:5333` 监听。
+
+使用前按实际网络改这几处：
+
+| 项目 | 模板默认值 | 说明 |
+|---|---|---|
+| Geo 数据路径 | `/usr/share/v2ray/geosite.dat`、`geoip.dat` | 与 `Assets -> Geo 数据` 保持一致 |
+| 规则文件 | `/etc/oxidns/rules/` | 由规则基线自动补齐 |
+| 学习缓存 | `/var/lib/oxidns/learned-cn.txt` | 插件管理文件，不要手工编辑 |
+| 隐私 / 安全名单 | `privacy_domains`、`manual_block` 为空 | 按需填入自己的域名，隐私域名不写日志与审计 |
+| 内网与本地应答 | `domain:lan`、`domain:home.arpa`、`192.0.2.10` 示例 | 换成内网域名和保留地址规划 |
+| 上游地址与 `dial_addr` | 公共 DoH / DoT / DoQ | 按地区和网络修改；协议切换前先在 `Diagnostics -> Core probe (full)` 验证 |
+| API 监听 | `127.0.0.1:9199` | 凭据由 LuCI 生成并注入，不要在 YAML 写明文 |
+| 内网上游 | `udp://127.0.0.1:53` | 若 dnsmasq 在别的地址则修改，并开启预热端口跟随 |
+
+模板刻意不写个人域名、固定网关和修订历史；DoH3 / pipeline 只留启用步骤注释，只有在探测确认 `pipeline supported` 后才建议开启。
+
 ## 域名预热（Prewarm）
 
 预热会遍历清单里的每个域名，向指定的 OxiDNS 监听地址发起 A 和 AAAA 查询。查询经过该监听入口的规则链并进入缓存后，客户端首次访问这些域名时就能直接命中。
@@ -240,6 +266,7 @@ apk add ./luci-app-oxidns_*.apk ./luci-i18n-oxidns-zh-cn_*.apk
 | 内核（运行 / 持久） | `/usr/bin/oxidns` → `/etc/oxidns/core/oxidns` |
 | WebUI（运行 / 持久） | `/usr/share/oxidns/webui` → `/etc/oxidns/core/webui` |
 | 核心配置 | `/etc/oxidns/config.yaml` |
+| 完整配置模板（只读） | `/usr/share/oxidns/config.full.yaml` |
 | 工作目录 | `/var/lib/oxidns` |
 | UCI 配置 | `/etc/config/oxidns` |
 | 规则基线（只读） | `/usr/share/oxidns/rules-baseline` |

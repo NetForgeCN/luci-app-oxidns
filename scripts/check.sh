@@ -949,6 +949,15 @@ if ! awk '/^load_prewarm_settings\(\) \{/{f=1} f{print} f&&/^}/{exit}' \
 	exit 1
 fi
 test -s root/usr/share/oxidns/prewarm.default.txt
+# The shipped general-purpose config must stay installable and generic.
+test -s root/usr/share/oxidns/config.full.yaml
+grep -q 'response_selection: consensus' root/usr/share/oxidns/config.full.yaml
+grep -q 'type: learn_domain' root/usr/share/oxidns/config.full.yaml
+grep -q 'type: has_wanted_ans' root/usr/share/oxidns/config.full.yaml
+if grep -qE 'missav|jable|my-home|corp\.example|2026-12-04|NetForgeCN' root/usr/share/oxidns/config.full.yaml; then
+	echo "config.full.yaml must not contain personal or revision-only content" >&2
+	exit 1
+fi
 test -x root/usr/libexec/oxidns-prewarm
 sh -n root/usr/libexec/oxidns-prewarm
 # BusyBox xargs has no -P; the prewarmer must use shell background jobs.
