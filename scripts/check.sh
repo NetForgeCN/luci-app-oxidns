@@ -651,6 +651,32 @@ EOF
 	esac
 	echo "ok   upstream probe behaviour (r34)"
 fi
+
+# In-process reload: the core API path must exist, must read its listen
+# address from config.yaml, must send Basic Auth via a 0600 curl config (never
+# argv), must poll /api/reload/status and must be offered as a separate RPC.
+RL_FN="$(awk '/^core_api_reload\(\) \{/{f=1} f{print} f&&/^\}/{exit}' \
+	root/usr/libexec/rpcd/luci.oxidns)"
+for RL_STEP in '-X POST' 'api/reload/status' '-K "$AR_AUTH"' \
+	'chmod 600 "$AR_AUTH"' 'last_started_ms' 'last_error' \
+	'AR_HTTP" != "202' 'AR_HTTP" != "200'; do
+	printf '%s\n' "$RL_FN" | grep -qF -- "$RL_STEP" || {
+		echo "core_api_reload lost step: $RL_STEP" >&2
+		exit 1
+	}
+done
+for RL_GUARD in 'service_reload' '"service_reload":{}'; do
+	grep -qF "$RL_GUARD" root/usr/libexec/rpcd/luci.oxidns || {
+		echo "service_reload RPC registration was lost" >&2
+		exit 1
+	}
+done
+awk '/^emit_config_save\(\) \{/{f=1} f{print} f&&/^\}/{exit}' \
+	root/usr/libexec/rpcd/luci.oxidns | grep -qF 'core_api_reload' || {
+	echo "config_save must prefer the in-process reload" >&2
+	exit 1
+}
+echo "ok   in-process reload via core API"
 if grep -q 'credentials_set.*api_pass' root/usr/libexec/rpcd/luci.oxidns; then
 	echo "credentials_set must never write the password back into UCI" >&2
 	exit 1

@@ -1336,3 +1336,8 @@ msgstr "应答地址"
 msgid "Raw report"
 msgstr "原始报告"
 
+msgid "Reload"
+msgstr "重载"
+
+msgid "Start OxiDNS before reloading it."
+msgstr "请先启动 OxiDNS 再重载。"

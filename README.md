@@ -36,6 +36,7 @@
 | `Data & Updates` | 内核 | 安装、上传、升级、修复或移除内核 |
 | `Data & Updates` | 规则基线 | 规则基线状态、检查更新、一键更新 |
 | `Data & Updates` | Geo 数据 | geoip.dat / geosite.dat 状态、下载地址、目录、在线更新 |
+| `Overview` | — | 提供 `Reload` 按钮，通过内核 `/api/reload` 原地重载配置，不重启 DNS 服务、不断流 |
 | `Logs` | — | 过滤和刷新日志；内核完整探测（串行基线 + 管线、dial_addr / bootstrap / outbound）与原有的 dig 上游探测（应答 / TTL / 耗时） |
 
 子标签采用懒渲染：只有首次切到该标签时才构建界面，避免编辑器在隐藏面板里量到零宽度；切走的标签会停止轮询，再次进入时恢复。
@@ -70,7 +71,7 @@
 
 1. 按下面的“构建与安装”把插件装进固件或路由器。
 2. 打开 `Services -> OxiDNS -> Configuration -> Settings` 子标签的 `API credentials`，点 `Generate credentials`，立即复制并保存。凭据写入 `/etc/oxidns/api-auth.env`（权限 `0600`），不会写入 UCI。旧版 UCI 密码可用 `Migrate UCI password` 一键迁移并清除。
-3. 在 `Configuration -> YAML 配置` 子标签按需编辑 `config.yaml`，点 `Save & Restart`。配置里使用 `${OXIDNS_API_USER}` / `${OXIDNS_API_PASS}` 引用凭据；用户名写法与密码完全一致：
+3. 在 `Configuration -> YAML 配置` 子标签按需编辑 `config.yaml`，点 `Save & Restart`（实际会优先走内核 `/api/reload` 原地重载，不断流；仅当 API 不可用时回退到完整重启）。配置里使用 `${OXIDNS_API_USER}` / `${OXIDNS_API_PASS}` 引用凭据；用户名写法与密码完全一致：
    ```yaml
    api:
      http:

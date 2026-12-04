@@ -1687,6 +1687,141 @@ emit_config_validate() {
 	fi
 }
 
+# Read api.http.listen from config.yaml. A bare ":port" or "0.0.0.0:port"
+# binds every interface; callers should prefer loopback for those.
+api_listen_addr() {
+	[ -r "$CONFIG_PATH" ] || return 1
+	awk '
+function indent(s) { match(s, /[^ ]/); return RSTART ? RSTART - 1 : length(s) }
+/^api:[[:space:]]*(#.*)?$/ { inapi = 1; next }
+inapi && indent($0) == 0 && $0 !~ /^[[:space:]]*#/ { inapi = 0 }
+inapi {
+  if ($0 ~ /^[[:space:]]*http:[[:space:]]*(#.*)?$/) { level = indent($0); inhttp = 1; next }
+  if (inhttp && indent($0) <= level && $0 !~ /^[[:space:]]*#/) inhttp = 0
+  if (inhttp && $0 ~ /^[[:space:]]*listen:/) {
+    v = $0; sub(/^[^:]*:[[:space:]]*/, "", v)
+    gsub(/["'"'"']/, "", v); gsub(/[[:space:]]/, "", v)
+    print v; exit
+  }
+}
+' "$CONFIG_PATH"
+}
+
+# Request an in-process reload via POST /api/reload and wait for
+# /api/reload/status to settle. Sets AR_STATUS (ok|error|unavailable),
+# AR_DETAIL, AR_METHOD ("api") and AR_STATUS_TEXT (the final status JSON).
+# Returns 0 only when the running core confirms a successful reload.
+core_api_reload() {
+	AR_STATUS="unavailable"; AR_DETAIL=""; AR_METHOD="api"; AR_STATUS_TEXT=""
+	command -v curl >/dev/null 2>&1 || {
+		AR_DETAIL="curl is not installed on the router"; return 1;
+	}
+	[ -x "$OXIDNS_BIN" ] || {
+		AR_DETAIL="the OxiDNS core is not installed"; return 1;
+	}
+
+	AR_LISTEN="$(api_listen_addr)"
+	[ -n "$AR_LISTEN" ] || AR_LISTEN="127.0.0.1:9199"
+	case "$AR_LISTEN" in
+		:*|0.0.0.0:*) AR_HOST="127.0.0.1:${AR_LISTEN##*:}" ;;
+		*)            AR_HOST="$AR_LISTEN" ;;
+	esac
+
+	# Never put the password on the command line: curl reads it from a 0600
+	# config file. Basic Auth applies to every /api/* route.
+	AR_AUTH="$(mktemp "$TMP_ROOT/oxidns-api-auth.XXXXXX")" || {
+		AR_STATUS="error"; AR_DETAIL="cannot create a temporary auth file"; return 1;
+	}
+	chmod 600 "$AR_AUTH" 2>/dev/null || true
+	AR_U="$(printf '%s' "${OXIDNS_API_USER:-}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+	AR_P="$(printf '%s' "${OXIDNS_API_PASS:-}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+	printf 'user = "%s:%s"\n' "$AR_U" "$AR_P" > "$AR_AUTH"
+
+	AR_BODY="$(mktemp "$TMP_ROOT/oxidns-api-body.XXXXXX")" || {
+		rm -f "$AR_AUTH"; AR_STATUS="error"; AR_DETAIL="cannot create a temporary file"; return 1;
+	}
+	AR_STATE="$(mktemp "$TMP_ROOT/oxidns-api-state.XXXXXX")" || {
+		rm -f "$AR_AUTH" "$AR_BODY"; AR_STATUS="error"; AR_DETAIL="cannot create a temporary file"; return 1;
+	}
+	AR_CODE="$(mktemp "$TMP_ROOT/oxidns-api-code.XXXXXX")" || {
+		rm -f "$AR_AUTH" "$AR_BODY" "$AR_STATE"; AR_STATUS="error"; AR_DETAIL="cannot create a temporary file"; return 1;
+	}
+
+	# Snapshot the current reload generation so a stale success is not mistaken
+	# for this request (a busy core may still report the previous completion).
+	curl -sS -K "$AR_AUTH" --connect-timeout 2 --max-time 5 -o "$AR_STATE" \
+		-w '%{http_code}' "http://$AR_HOST/api/reload/status" >"$AR_CODE" 2>/dev/null || true
+	AR_HTTP="$(cat "$AR_CODE" 2>/dev/null)"
+	AR_BEFORE="$(probe_json_field "$AR_STATE" '@.last_started_ms')"
+	if [ "$AR_HTTP" != "200" ]; then
+		rm -f "$AR_AUTH" "$AR_BODY" "$AR_STATE" "$AR_CODE"
+		AR_STATUS="unavailable"
+		AR_DETAIL="the core API is not reachable at $AR_HOST (HTTP ${AR_HTTP:-none})"
+		return 1
+	fi
+
+	curl -sS -K "$AR_AUTH" -X POST --connect-timeout 2 --max-time 5 -o "$AR_BODY" \
+		-w '%{http_code}' "http://$AR_HOST/api/reload" >"$AR_CODE" 2>/dev/null || true
+	AR_HTTP="$(cat "$AR_CODE" 2>/dev/null)"
+	if [ "$AR_HTTP" != "202" ]; then
+		AR_MSG="$(probe_json_field "$AR_BODY" '@.message')"
+		[ -n "$AR_MSG" ] || AR_MSG="$(tr -d '\r' <"$AR_BODY" 2>/dev/null | cut -c1-200)"
+		rm -f "$AR_AUTH" "$AR_BODY" "$AR_STATE" "$AR_CODE"
+		AR_STATUS="error"
+		case "$AR_HTTP" in
+			409) AR_DETAIL="another reload is already in progress; try again shortly" ;;
+			401) AR_DETAIL="the core API rejected the configured credentials" ;;
+			*)   AR_DETAIL="the core refused the reload (HTTP ${AR_HTTP:-none}): ${AR_MSG:-no detail}" ;;
+		esac
+		return 1
+	fi
+
+	# Poll to completion: a new generation must be registered, then pending and
+	# in_progress must both clear. Bounded to ~20s so the RPC cannot hang.
+	AR_TRY=0
+	while [ "$AR_TRY" -lt 20 ]; do
+		AR_TRY=$((AR_TRY + 1))
+		sleep 1
+		curl -sS -K "$AR_AUTH" --connect-timeout 2 --max-time 5 -o "$AR_STATE" \
+			-w '%{http_code}' "http://$AR_HOST/api/reload/status" >"$AR_CODE" 2>/dev/null || true
+		AR_HTTP="$(cat "$AR_CODE" 2>/dev/null)"
+		[ "$AR_HTTP" = "200" ] || continue
+		AR_STARTED="$(probe_json_field "$AR_STATE" '@.last_started_ms')"
+		[ -n "$AR_STARTED" ] && [ "$AR_STARTED" != "$AR_BEFORE" ] || continue
+		[ "$(probe_json_field "$AR_STATE" '@.pending')" = "true" ] && continue
+		[ "$(probe_json_field "$AR_STATE" '@.in_progress')" = "true" ] && continue
+		break
+	done
+	AR_STATUS_TEXT="$(cat "$AR_STATE" 2>/dev/null)"
+	AR_ERROR="$(probe_json_field "$AR_STATE" '@.last_error')"
+	AR_SUCCESS="$(probe_json_field "$AR_STATE" '@.last_success_ms')"
+	rm -f "$AR_AUTH" "$AR_BODY" "$AR_STATE" "$AR_CODE"
+	if [ -n "$AR_ERROR" ] || [ -z "$AR_SUCCESS" ] || [ "$AR_SUCCESS" != "$AR_STARTED" ]; then
+		AR_STATUS="error"
+		AR_DETAIL="${AR_ERROR:-the core did not confirm a successful reload}"
+		return 1
+	fi
+	AR_STATUS="ok"
+	AR_DETAIL="the core reloaded in place without restarting the DNS service"
+	return 0
+}
+
+emit_service_reload() {
+	load_settings
+	if core_api_reload; then
+		printf '{"ok":true,"action":"reload","method":'
+		json_string "$AR_METHOD"
+		printf ',"message":'
+		json_string "$AR_DETAIL"
+		printf ',"status":'
+		json_string "$AR_STATUS_TEXT"
+		printf '}\n'
+	else
+		json_detailed_error "reload_failed" "reload failed: $AR_DETAIL" "service_reload" "method=$AR_METHOD"
+		return 1
+	fi
+}
+
 emit_config_save() {
 	load_settings
 	INPUT="$(cat)"
@@ -1736,29 +1871,43 @@ emit_config_save() {
 	fi
 
 	RESTART_STATUS="not_requested"
+	RELOAD_DETAIL=""
 	MESSAGE="configuration saved"
 	if [ "$RESTART" = "true" ] || [ "$RESTART" = "1" ]; then
-		INIT="$(init_script)"
-		SERVICE_OUT="$(mktemp "$TMP_ROOT/oxidns-service.XXXXXX")" || {
-			rm -f "$TMP_FILE"
-			json_error "mktemp_unavailable" "cannot create a temporary service output file"
-			return 1
-		}
-		if [ ! -x "$INIT" ]; then
+		# Prefer the core's in-process reload: it swaps the runtime without
+		# dropping DNS traffic. Only fall back to a full init restart when the
+		# core API is genuinely unavailable (old core, no curl, not listening).
+		if core_api_reload; then
+			RESTART_STATUS="reloaded"
+			MESSAGE="configuration saved and core reloaded in place (no service restart)"
+		elif [ "$AR_STATUS" = "unavailable" ]; then
+			RELOAD_DETAIL="$AR_DETAIL"
+			INIT="$(init_script)"
+			SERVICE_OUT="$(mktemp "$TMP_ROOT/oxidns-service.XXXXXX")" || {
+				json_error "mktemp_unavailable" "cannot create a temporary service output file"
+				return 1
+			}
+			if [ ! -x "$INIT" ]; then
+				rm -f "$SERVICE_OUT"
+				json_error "service_unavailable" "configuration saved, but init script was not found"
+				return 1
+			fi
+			if run_init_action "$INIT" restart >"$SERVICE_OUT" 2>&1; then
+				RESTART_STATUS="restarted"
+				MESSAGE="configuration saved and service restarted (in-place reload unavailable: $RELOAD_DETAIL)"
+			else
+				MSG="$(read_error_detail_file "$SERVICE_OUT" 2>/dev/null || true)"
+				rm -f "$SERVICE_OUT"
+				json_error "service_restart_failed" "configuration saved, but service restart failed: ${MSG:-service restart failed}"
+				return 1
+			fi
 			rm -f "$SERVICE_OUT"
-			json_error "service_unavailable" "configuration saved, but init script was not found"
-			return 1
-		fi
-		if run_init_action "$INIT" restart >"$SERVICE_OUT" 2>&1; then
-			RESTART_STATUS="requested"
-			MESSAGE="configuration saved and service restarted"
 		else
-			MSG="$(read_error_detail_file "$SERVICE_OUT" 2>/dev/null || true)"
-			rm -f "$SERVICE_OUT"
-			json_error "service_restart_failed" "configuration saved, but service restart failed: ${MSG:-service restart failed}"
+			# The API answered but the reload itself failed. Do not silently
+			# restart: the operator needs to know the new config was rejected.
+			json_detailed_error "reload_failed" "configuration saved, but the core rejected the reload: $AR_DETAIL" "config_save" "method=$AR_METHOD"
 			return 1
 		fi
-		rm -f "$SERVICE_OUT"
 	fi
 
 	printf '{"ok":true,"path":'
@@ -6354,6 +6503,7 @@ case "${1:-}" in
 			printf '"service_start":{},'
 		printf '"service_stop":{},'
 		printf '"service_restart":{},'
+		printf '"service_reload":{},'
 		printf '"service_enable":{},'
 		printf '"service_disable":{},'
 		printf '"config_read":{},'
@@ -6434,6 +6584,9 @@ case "${1:-}" in
 				;;
 			service_restart)
 				run_service restart
+				;;
+			service_reload)
+				emit_service_reload
 				;;
 			service_enable)
 				run_service enable
