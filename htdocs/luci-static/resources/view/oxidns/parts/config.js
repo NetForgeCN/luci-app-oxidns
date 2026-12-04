@@ -37,6 +37,7 @@ var BACKEND_ERRORS = {
 	config_conflict: _('The configuration file changed on the device since it was loaded.'),
 	config_invalid: _('The configuration is not valid.'),
 	config_write_failed: _('The configuration could not be written.'),
+	invalid_json: _('The request could not be parsed. Please retry the save.'),
 	rpc_unavailable: _('The LuCI backend is unavailable.')
 };
 

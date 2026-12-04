@@ -55,7 +55,7 @@ function currentModal() {
 }
 
 /* The .modal node exists even while hidden, so its presence alone proves
- * nothing. LuCI 23.05/24.10/master all toggle this body class. */
+ * nothing. LuCI 23.05/24.10/25.12/master all toggle this body class. */
 function isOpen() {
 	if (document.getElementById('modal_overlay'))
 		return document.body.classList.contains('modal-overlay-active');

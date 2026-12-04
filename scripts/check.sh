@@ -1634,6 +1634,42 @@ if ! awk '/^default_api_listen\(\) \{/{f=1} f{print} f&&/^}/{exit}' \
 	exit 1
 fi
 
+# [OpenWrt 25.12.6] busybox awk interprets backslashes in gsub() replacement
+# strings differently from gawk/mawk. The flow-check JSON encoder escapes one
+# character at a time; going back to gsub silently produces invalid JSON and
+# four bogus config_save failures that look like a broken backend.
+if grep -qE 'gsub\(/' scripts/flow-check-2512.sh; then
+	echo "flow-check file_json must not rely on gsub() replacement escapes" >&2
+	exit 1
+fi
+if ! grep -q 'sprintf("%c", 92)' scripts/flow-check-2512.sh; then
+	echo "flow-check file_json must build escapes explicitly (25.12 busybox awk)" >&2
+	exit 1
+fi
+if ! grep -q 'oxidns check stub' scripts/run-flow-2512.sh; then
+	echo "run-flow must provide a check stub when the rootfs has no OxiDNS core" >&2
+	exit 1
+fi
+# A malformed request body must be reported as invalid_json, not as an empty
+# config. jsonfilter returns nothing for broken input, so this distinction has
+# to be made explicitly and translated in both catalogs.
+grep -q 'json_body_valid' root/usr/libexec/rpcd/luci.oxidns || {
+	echo "config_save/validate must distinguish malformed JSON from missing content" >&2
+	exit 1
+}
+grep -q 'invalid_json' htdocs/luci-static/resources/view/oxidns/parts/config.js || {
+	echo "config panel must translate the invalid_json backend error" >&2
+	exit 1
+}
+grep -q 'The request could not be parsed' po/templates/oxidns.pot || {
+	echo "invalid_json message missing from the translation template" >&2
+	exit 1
+}
+grep -q '请求数据无法解析' po/zh_Hans/oxidns.po || {
+	echo "invalid_json message missing from the Chinese catalog" >&2
+	exit 1
+}
+
 # The shell guards above run unconditionally. If node was absent, report that
 # with a distinct exit code (2 = tooling missing, 1 = assertion failed) so a
 # skipped assertion can never be read as a pass.
