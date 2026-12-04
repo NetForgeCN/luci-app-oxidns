@@ -5953,6 +5953,8 @@ probe_upstream_one() {
 	printf ',"ttl":'; json_string "$pu_ttl"
 	printf ',"latency_ms":'; json_string "$pu_ms"
 	printf ',"detail":'; json_string "$pu_detail"
+	printf ',"via":'; json_string "$pu_via"
+	printf ',"raw":'; json_string "$pu_dp_out"
 	printf '}'
 }
 
@@ -6112,7 +6114,7 @@ core_probe_full_one() {
 	cf_pipe_success=""; cf_pipe_total=""; cf_pipe_timeout=""; cf_pipe_mismatch=""
 	cf_ms=""; cf_pipe_ms=""; cf_rcode=""; cf_count=""; cf_rec=""
 	cf_proto=""; cf_server=""; cf_port=""; cf_ip=""; cf_source=""
-	cf_fallback=""; cf_answer_ips=""; cf_answer_ttl=""
+	cf_fallback=""; cf_answer_ips=""; cf_answer_ttl=""; cf_report="null"
 	case "$cf_timeout" in
 		''|*[!0-9s]*) cf_timeout="5s" ;;
 	esac
@@ -6191,6 +6193,15 @@ core_probe_full_one() {
 				;;
 		esac
 	fi
+	# The core's --json report is much richer than the summary columns: pass it
+	# through verbatim so the Details panel can show every counter, result and
+	# error without having to mirror the report schema in shell.
+	if [ "$cpa_fatal" = "0" ] && [ -s "$cf_tmp" ]; then
+		cf_report="$(cat "$cf_tmp" 2>/dev/null | tr -d '\r')"
+		case "$cf_report" in
+			''|'null') cf_report="null" ;;
+		esac
+	fi
 	rm -f "$cf_tmp" "$cf_tmp.err" 2>/dev/null || true
 	printf '{"tag":'; json_string "$cf_tag"
 	printf ',"addr":'; json_string "$cf_addr"
@@ -6222,7 +6233,9 @@ core_probe_full_one() {
 	cf_ips_json="$(printf '%s\n' "$cf_answer_ips" |
 		awk 'NF { if (n++) printf ","; printf "\"%s\"", $0 }')"
 	printf '%s' "$cf_ips_json"
-	printf ']}'
+	printf '],"report":'
+	printf '%s' "$cf_report"
+	printf '}'
 }
 
 emit_core_probe() {

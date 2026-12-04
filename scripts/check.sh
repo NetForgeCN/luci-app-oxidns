@@ -507,6 +507,8 @@ EOF
 	expect_out '"status":"ok"' 'a DoH upstream must be probed, not called unsupported'
 	expect_out '"answer":"124.237.177.164"' 'a DoH answer must come from dig'
 	expect_out '"ttl":"211"' 'a DoH TTL must come from dig'
+	expect_out '"via":"dig"' 'the probe path must be reported'
+	expect_out '"raw":' 'the full dig output must be kept for Details'
 	expect_call dig '+https=/dns-query' 'DoH must be probed with the endpoint path'
 	expect_no_call core 'dig can speak DoH, the core must not be spawned'
 
@@ -597,7 +599,7 @@ EOF
 	for expect in '"status":"ok"' '"serial_verdict":"reachable"' \
 		'"pipeline_verdict":"supported"' '"pipeline_applicable":true' \
 		'"resolved_ip":"223.5.5.5"' '"rcode":"NoError"' \
-		'"answer_ips":[]' '"recommendation":'; do
+		'"answer_ips":[]' '"report":' '"recommendation":'; do
 		grep -qF "$expect" "$PR_TMP/full-out" || {
 			printf 'full core probe: missing %s\n' "$expect" >&2
 			cat "$PR_TMP/full-out" >&2

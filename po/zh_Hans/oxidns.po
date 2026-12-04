@@ -1312,33 +1312,6 @@ msgstr "查询超时"
 msgid "Answer IP"
 msgstr "应答 IP"
 
-msgid "Answer TTL"
-msgstr "应答 TTL"
-
-msgid "Dial address"
-msgstr "连接地址"
-
-msgid "Bootstrap"
-msgstr "Bootstrap"
-
-msgid "Outbound profile"
-msgstr "出站配置"
-
-msgid "Upstream host"
-msgstr "上游主机"
-
-msgid "Serial latency"
-msgstr "串行延迟"
-
-msgid "Pipeline latency"
-msgstr "管线延迟"
-
-msgid "Pipeline checks"
-msgstr "管线检查"
-
-msgid "%s/%s succeeded, %s timeouts, %s mismatches"
-msgstr "成功 %s/%s，超时 %s，不匹配 %s"
-
 msgid "Core recommendation"
 msgstr "内核建议"
 
@@ -1348,6 +1321,18 @@ msgstr "回退"
 msgid "Timed out with dial_addr %s; retried without the pinned IP."
 msgstr "使用 dial_addr %s 超时；已去掉钉住的 IP 重试。"
 
-msgid "No further details."
-msgstr "无更多细节。"
+msgid "Query"
+msgstr "查询"
+
+msgid "Serial baseline"
+msgstr "串行基线"
+
+msgid "Pipeline probe"
+msgstr "并发管线探测"
+
+msgid "Answer addresses"
+msgstr "应答地址"
+
+msgid "Raw report"
+msgstr "原始报告"
 

@@ -1310,33 +1310,6 @@ msgstr ""
 msgid "Answer IP"
 msgstr ""
 
-msgid "Answer TTL"
-msgstr ""
-
-msgid "Dial address"
-msgstr ""
-
-msgid "Bootstrap"
-msgstr ""
-
-msgid "Outbound profile"
-msgstr ""
-
-msgid "Upstream host"
-msgstr ""
-
-msgid "Serial latency"
-msgstr ""
-
-msgid "Pipeline latency"
-msgstr ""
-
-msgid "Pipeline checks"
-msgstr ""
-
-msgid "%s/%s succeeded, %s timeouts, %s mismatches"
-msgstr ""
-
 msgid "Core recommendation"
 msgstr ""
 
@@ -1346,6 +1319,18 @@ msgstr ""
 msgid "Timed out with dial_addr %s; retried without the pinned IP."
 msgstr ""
 
-msgid "No further details."
+msgid "Query"
+msgstr ""
+
+msgid "Serial baseline"
+msgstr ""
+
+msgid "Pipeline probe"
+msgstr ""
+
+msgid "Answer addresses"
+msgstr ""
+
+msgid "Raw report"
 msgstr ""
 
