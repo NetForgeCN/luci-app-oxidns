@@ -82,7 +82,7 @@
    启动时若凭据文件缺失、权限不安全或只剩账号/密码中的一项，`/etc/init.d/oxidns` 会自动生成一对新凭据再启动核心；随后到 `Settings -> API credentials -> View credentials` 查看。自动生成覆盖 “完全缺失” 和 “半套文件”，但不会覆盖任何完整且权限安全的凭据对。
 4. 打开 `Overview`，启动服务并启用开机自启；页面上的 `Diagnostics` 可直达上游探测和凭据管理。
 5. 打开 `Configuration -> 预热` 子标签，确认目标地址与 `config.yaml` 中的监听一致，点 `Run now` 立即预热。
-6. 打开 `Logs -> Core probe (full)`，用内核自身的 `oxidns probe upstream` 探测 `config.yaml` 中的全部上游（也可只填一个地址）：逐行给出串行基线 / 并发管线结论、解析 IP 与来源、RCODE、答案数、两阶段耗时和内核建议，并自动套用每个上游的 `dial_addr`、`bootstrap` 与填写的 `outbound` profile，DoQ / DoH3 同样覆盖。下方原有的 `Upstream probe` 保留 dig 路线：UDP/TCP/DoT/DoH 取回应答、TTL 与耗时，DoQ/DoH3 与本机解析失败的域名再交给内核复核。
+6. 打开 `Logs -> Core probe (full)`，用内核自身的 `oxidns probe upstream` 探测 `config.yaml` 中的全部上游（也可只填一个地址）：逐行给出串行基线 / 并发管线结论、上游解析 IP 与来源、**应答 IP**（多条自动折叠为 `+N`，点 `Details` 展开全部与 TTL）、RCODE、答案数、两阶段耗时和内核建议，并自动套用每个上游的 `dial_addr`、`bootstrap` 与填写的 `outbound` profile，DoQ / DoH3 同样覆盖。查询超时可选 2/5/10/20 秒，默认 5 秒（内核默认值）；`dial_addr` 钉住的 IP 超时后会自动去掉该 IP 重试一次，并在 `Details` 中明确标注回退，避免把失效的钉 IP 误报为上游故障。下方原有的 `Upstream probe` 保留 dig 路线：UDP/TCP/DoT/DoH 取回应答、TTL 与耗时，DoQ/DoH3 与本机解析失败的域名再交给内核复核。
 
 > Basic Auth 用 Base64 传输凭据，不是加密。管理 API 应只监听回环地址；如需远程访问，请启用 TLS 或通过 VPN 暴露。
 

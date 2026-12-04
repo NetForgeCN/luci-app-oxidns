@@ -20,7 +20,7 @@ var callUpstreamProbe = rpc.declare({
 var callCoreProbe = rpc.declare({
 	object: 'luci.oxidns',
 	method: 'core_probe',
-	params: [ 'qname', 'qtype', 'addr', 'dial_addr', 'bootstrap', 'outbound', 'limit' ],
+	params: [ 'qname', 'qtype', 'addr', 'dial_addr', 'bootstrap', 'outbound', 'timeout', 'limit' ],
 	expect: {}
 });
 
@@ -632,6 +632,37 @@ function coreVerdict(value) {
 	return CORE_VERDICT[value] || value || '';
 }
 
+function coreDetailContent(item) {
+	var lines = [];
+	function add(label, value) {
+		if (value !== '' && value !== null && value !== undefined)
+			lines.push(E('div', {}, '%s: %s'.format(label, String(value))));
+	}
+	var ips = item.answer_ips || [];
+	add(_('Answer IP'), ips.length ? ips.join(', ') : '');
+	add(_('Answer TTL'), item.answer_ttl ? item.answer_ttl + ' s' : '');
+	add(_('Dial address'), item.dial_addr);
+	add(_('Bootstrap'), item.bootstrap);
+	add(_('Outbound profile'), item.outbound);
+	add(_('Upstream host'), item.server_name
+		? item.server_name + (item.port ? ':' + item.port : '') : '');
+	add(_('Resolved IP'), item.resolved_ip
+		? item.resolved_ip + ' (' + (item.resolution_source || '') + ')' : '');
+	add(_('Serial latency'), item.latency_ms ? item.latency_ms + ' ms' : '');
+	add(_('Pipeline latency'), item.pipeline_latency_ms ? item.pipeline_latency_ms + ' ms' : '');
+	if (item.pipeline_total)
+		add(_('Pipeline checks'), _('%s/%s succeeded, %s timeouts, %s mismatches').format(
+			item.pipeline_success || '0', item.pipeline_total,
+			item.pipeline_timeouts || '0', item.pipeline_mismatches || '0'));
+	add(_('Core recommendation'), item.recommendation);
+	if (item.fallback_dial)
+		add(_('Fallback'), _('Timed out with dial_addr %s; retried without the pinned IP.')
+			.format(item.fallback_dial));
+	if (item.detail && item.detail !== item.recommendation)
+		add(_('Error'), item.detail);
+	return lines.length ? lines : [E('div', {}, _('No further details.'))];
+}
+
 function renderCoreProbeResults(result) {
 	var host = document.getElementById('oxidns-core-probe-results');
 	if (!host)
@@ -659,8 +690,10 @@ function renderCoreProbeResults(result) {
 		probeCell(_('Pipeline')),
 		probeCell(_('Rcode/Answers')),
 		probeCell(_('Resolved IP')),
+		probeCell(_('Answer IP')),
 		probeCell(_('Latency')),
-		probeCell(_('Recommendation'))
+		probeCell(_('Recommendation')),
+		probeCell('')
 	])];
 	result.upstreams.forEach(function(item) {
 		var color = item.status === 'ok' ? '#2f6b4f'
@@ -674,6 +707,9 @@ function renderCoreProbeResults(result) {
 		var resolved = item.resolved_ip || '';
 		if (item.resolution_source)
 			resolved = (resolved ? resolved + ' ' : '') + '(' + item.resolution_source + ')';
+		var ips = item.answer_ips || [];
+		var answer = ips.length ? ips.slice(0, 2).join(', ') +
+			(ips.length > 2 ? ' (+%s)'.format(ips.length - 2) : '') : '—';
 		var latency = item.latency_ms ? '%s ms'.format(item.latency_ms) : '';
 		if (item.pipeline_latency_ms)
 			latency = (latency ? latency + ' / ' : '') + '%s ms'.format(item.pipeline_latency_ms);
@@ -684,6 +720,10 @@ function renderCoreProbeResults(result) {
 		if (item.pipeline_mismatches && item.pipeline_mismatches !== '0')
 			detail = (detail ? detail + '; ' : '') +
 				_('%s pipeline mismatches').format(item.pipeline_mismatches);
+		var detailRow = E('div', {
+			'class': 'tr core-probe-detail',
+			'style': 'display: none'
+		}, [E('div', { 'class': 'td left', 'colspan': '11' }, coreDetailContent(item))]);
 		rows.push(E('div', { 'class': 'tr' }, [
 			probeCell(item.tag || ''),
 			probeCell(item.addr || ''),
@@ -692,9 +732,19 @@ function renderCoreProbeResults(result) {
 			probeCell(pipeline),
 			probeCell(rcode),
 			probeCell(resolved),
+			probeCell(answer),
 			probeCell(latency),
-			probeCell(detail)
+			probeCell(detail),
+			probeCell(E('button', {
+				'type': 'button',
+				'class': 'btn cbi-button',
+				'click': function(ev) {
+					ev.preventDefault();
+					detailRow.style.display = detailRow.style.display === 'none' ? '' : 'none';
+				}
+			}, _('Details')))
 		]));
+		rows.push(detailRow);
 	});
 	host.appendChild(E('div', { 'class': 'table cbi-section-table' }, rows));
 }
@@ -711,6 +761,7 @@ function runCoreProbe() {
 		probeValue('oxidns-core-dial'),
 		probeValue('oxidns-core-bootstrap'),
 		probeValue('oxidns-core-outbound'),
+		probeValue('oxidns-core-timeout') || '5s',
 		Number(probeValue('oxidns-core-limit')) || 12
 	)).then(renderCoreProbeResults).catch(function(err) {
 		renderCoreProbeResults({ ok: false, code: err && err.code });
@@ -748,7 +799,7 @@ return view.extend({
 				_('View recent OxiDNS entries from OpenWrt logread. Use the filters to narrow down entries by keyword, plugin, query type or response code.')),
 			E('h3', { 'id': 'core-probe' }, _('Core probe (full)')),
 			E('div', { 'class': 'cbi-map-descr' },
-				_('Always probes with the OxiDNS core itself: serial baseline, pipeline verdict, resolved IP, RCODE, answer count, latency and the core recommendation. Every upstream uses its dial_addr, bootstrap and outbound profile from config.yaml, including DoQ and DoH3.')),
+				_('Always probes with the OxiDNS core itself: serial baseline, pipeline verdict, upstream and answer IPs, RCODE, latency and the core recommendation. A dial_addr timeout is retried without the pinned IP and labelled. Every upstream uses its bootstrap and outbound profile from config.yaml, including DoQ and DoH3.')),
 			E('div', { 'class': 'cbi-section' }, [
 				E('div', {
 					'class': 'cbi-button-row',
@@ -791,6 +842,13 @@ return view.extend({
 						'class': 'cbi-input-text',
 						'type': 'text'
 					}),
+					E('label', {}, _('Query timeout')),
+					E('select', { 'id': 'oxidns-core-timeout', 'class': 'cbi-input-select' }, [
+						E('option', { 'value': '2s' }, '2 s'),
+						E('option', { 'value': '5s', 'selected': 'selected' }, '5 s'),
+						E('option', { 'value': '10s' }, '10 s'),
+						E('option', { 'value': '20s' }, '20 s')
+					]),
 					E('label', {}, _('Max upstreams')),
 					E('select', { 'id': 'oxidns-core-limit', 'class': 'cbi-input-select' }, [
 						E('option', { 'value': '8' }, '8'),
