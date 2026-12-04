@@ -12,36 +12,35 @@ Built on the [svenshi/luci-app-oxidns](https://github.com/svenshi/luci-app-oxidn
 |---|---|---|
 | Bundled core | `oxidns-core` packages the official binary, WebUI and default config at build time | DNS works right after flashing; no first-run core download |
 | Bundled rule baseline | `oxidns-rules-baseline` ships two rule lists (AdGuard hostlist, China domains) | First boot works offline; missing rule files are restored automatically |
-| Rule subscriptions | `Data & Updates -> Rules` checks and applies updates with SHA256 verification, staging and rollback | One-click rule updates, validated and staged before replacement |
+| Rule subscriptions | `Assets -> Rules` checks and applies updates with SHA256 verification, staging and rollback | One-click rule updates, validated and staged before replacement |
 | DNS prewarming | `Configuration -> Prewarm` queries A / AAAA records ahead of time and fills the cache | First visit to common domains is served from cache |
-| Core upgrades | `Data & Updates -> Core` then `Check Update` | Upgrade the core without rebuilding firmware |
+| Core upgrades | `Assets -> Core` then `Check Update` | Upgrade the core without rebuilding firmware |
 | Log filtering | Keyword plus `plugin` / `qtype` / `rcode` filters and a live line count | Find the queries you care about, even in large logs |
-| DNS hijack | `Overview -> DNS Hijack` redirects LAN port 53 to the local OxiDNS listener, IPv4 and IPv6 | LAN clients use OxiDNS without changing their DNS setting, with real client IPs visible |
+| DNS hijack | `Configuration -> DNS Hijack` redirects LAN port 53 to the local OxiDNS listener, IPv4 and IPv6 | LAN clients use OxiDNS without changing their DNS setting, with real client IPs visible |
 | CodeMirror editor | Configuration page uses a YAML syntax-highlighting editor with line numbers and an internal scroll viewport | Editing long configs no longer jumps the page |
-| Geo data management | `Data & Updates -> Geo data` downloads/updates geoip.dat and geosite.dat; URLs are editable and restorable | Refresh geo data without rebuilding firmware; defaults use the self-maintained rule source |
+| Geo data management | `Assets -> Geo data` downloads/updates geoip.dat and geosite.dat; URLs are editable and restorable | Refresh geo data without rebuilding firmware; defaults use the self-maintained rule source |
 | API credential handling | Username and password live in a 0600 file and are injected as `${OXIDNS_API_USER}` / `${OXIDNS_API_PASS}` | No plaintext in UCI or YAML; one-click migration from legacy UCI |
 | Upgrade self-healing | Core, WebUI, config and rules recover after sysupgrade | Keep settings, reinstall the app once, and the service is back |
 
 ## Pages
 
-There are only four top-level entries; the former nine pages are now in-page tabs. RPCs, UCI options and ACLs are unchanged. Old URLs are kept as hidden menu nodes, so they still reach the same panels without appearing in the sidebar.
+There are four top-level entries grouped by task, not by historic files: **Runtime** for state, **Configuration** for behaviour, **Assets** for replaceable files and **Diagnostics** for investigation. RPCs, UCI options and ACLs are unchanged. Old URLs are kept as hidden menu nodes, so they still reach the same panels without appearing in the sidebar.
 
 | Entry | Tab | Purpose |
 |---|---|---|
-| `Overview` | Overview | Core / service status, WebUI entry, config path, diagnostics shortcuts |
-| `Overview` | DNS Hijack | LAN port 53 redirect switch, target port source, firewall section status |
-| `Configuration` | YAML config | CodeMirror highlighting, validate and save `config.yaml` |
+| `Runtime` | — | Core / service status, WebUI entry, config path, diagnostics shortcuts and the `Reload` button using `/api/reload` |
+| `Configuration` | Config File | CodeMirror highlighting, validate and save `config.yaml` |
+| `Configuration` | DNS Hijack | LAN port 53 redirect switch, target port source, firewall section status |
 | `Configuration` | Settings | Repository, bundle, proxy, paths, logging and API credential management |
 | `Configuration` | Prewarm | Enable switch, domain list, target endpoint, interval and manual run |
-| `Data & Updates` | Core | Install, upload, upgrade, repair or remove the core |
-| `Data & Updates` | Rules | Baseline status, check for updates, apply updates |
-| `Data & Updates` | Geo data | geoip.dat / geosite.dat status, download URLs, directory, online update |
-| `Overview` | — | `Reload` button uses the core's `/api/reload` for an in-process reload without restarting DNS or dropping traffic |
-| `Logs` | — | Filter and refresh logs; full core probe (serial + pipeline, dial_addr / bootstrap / outbound) plus the existing dig-based upstream probe (answers, TTL, latency) |
+| `Assets` | Core | Install, upload, upgrade, repair or remove the core |
+| `Assets` | Rules | Baseline status, check for updates, apply updates |
+| `Assets` | Geo data | geoip.dat / geosite.dat status, download URLs, directory, online update |
+| `Diagnostics` | — | Full core probe (serial + pipeline, dial_addr / bootstrap / outbound), dig-based upstream probe (answers, TTL, latency), and log filtering |
 
 Tabs are rendered lazily on first activation, so the YAML editor never measures a hidden pane. Pollers stop when you leave a tab and resume when you return.
 
-> Security note: core uploads are disabled by default. Enable "Allow manually uploaded cores" in `Configuration -> Settings` and make sure the logged-in user belongs to the `luci-app-oxidns-core-upload` ACL group (the default root account does). Uploaded binaries are never executed during validation; they are only run as the service core. Optional SHA-256 pins in `Data & Updates -> Geo data` abort an update on mismatch and keep the current data.
+> Security note: core uploads are disabled by default. Enable "Allow manually uploaded cores" in `Configuration -> Settings` and make sure the logged-in user belongs to the `luci-app-oxidns-core-upload` ACL group (the default root account does). Uploaded binaries are never executed during validation; they are only run as the service core. Optional SHA-256 pins in `Assets -> Geo data` abort an update on mismatch and keep the current data.
 
 ## Quick start
 
@@ -57,9 +56,9 @@ Tabs are rendered lazily on first activation, so the YAML editor never measures 
          password: "${OXIDNS_API_PASS}"
    ```
    If the credential file is missing, has unsafe permissions, or contains only one half of the pair, `/etc/init.d/oxidns` generates a fresh pair before starting the core. Read it back with `Settings -> API credentials -> View credentials`. A complete, safely permissioned pair is never overwritten.
-4. Open `Overview`, start the service and enable it at boot. `Diagnostics` links to the upstream probe and credential manager.
+4. Open `Runtime`, start the service and enable it at boot. The diagnostics shortcuts link to the upstream probe and credential manager.
 5. Open the `Prewarm` tab under `Configuration`, make sure the target matches the listener in `config.yaml`, then click `Run now`.
-6. Open `Logs -> Core probe (full)` to check every forward upstream from `config.yaml` (or a single address you type) with the core's own `oxidns probe upstream`: each row shows the serial baseline and pipeline verdict, upstream resolved IP and source, **answer IPs** (collapsed to `+N` with a `Details` toggle for the full list and TTL), RCODE, answer count, both latencies and the core recommendation. Each upstream's `dial_addr` and `bootstrap` are applied, along with the `outbound` profile you enter; DoQ and DoH3 are covered too. Query timeout is selectable (2/5/10/20 s, default 5 s, the core default). When a pinned `dial_addr` times out, the probe retries once without it and labels the fallback in `Details`, so a stale pin is not reported as a dead upstream. The core's full JSON report (target / query / serial / pipeline / results / errors / recommendation) is passed through verbatim; `Details` lays out every counter, per-query result and the raw report. The existing `Upstream probe` below keeps the `dig` path: UDP/TCP/DoT/DoH return answers, TTL and latency, while DoQ/DoH3 and hostnames the router cannot resolve are re-checked by the core; its `Details` shows the full dig output and parsed fields.
+6. Open `Diagnostics -> Core probe (full)` to check every forward upstream from `config.yaml` (or a single address you type) with the core's own `oxidns probe upstream`: each row shows the serial baseline and pipeline verdict, upstream resolved IP and source, **answer IPs** (collapsed to `+N` with a `Details` toggle for the full list and TTL), RCODE, answer count, both latencies and the core recommendation. Each upstream's `dial_addr` and `bootstrap` are applied, along with the `outbound` profile you enter; DoQ and DoH3 are covered too. Query timeout is selectable (2/5/10/20 s, default 5 s, the core default). When a pinned `dial_addr` times out, the probe retries once without it and labels the fallback in `Details`, so a stale pin is not reported as a dead upstream. The core's full JSON report (target / query / serial / pipeline / results / errors / recommendation) is passed through verbatim; `Details` lays out every counter, per-query result and the raw report. The existing `Upstream probe` below keeps the `dig` path: UDP/TCP/DoT/DoH return answers, TTL and latency, while DoQ/DoH3 and hostnames the router cannot resolve are re-checked by the core; its `Details` shows the full dig output and parsed fields.
 
 > Basic Auth sends credentials as Base64, not encryption. Keep the management API on loopback; use TLS or a VPN before exposing it remotely.
 

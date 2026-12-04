@@ -903,7 +903,7 @@ resolved_path /var/lib/oxidns/config.yaml")" || FOLD_OUT=''
 }
 rm -rf "$FOLD_TMP"
 # [prewarm] Keep the LuCI panel, ACL endpoint, helper script and default list
-# wired together. The panel is now the third tab of the Configuration view.
+# wired together. The panel is now the fourth tab of the Configuration view.
 grep -q 'parts.prewarm' htdocs/luci-static/resources/view/oxidns/config.js
 test -s htdocs/luci-static/resources/view/oxidns/parts/prewarm.js
 grep -q '"prewarm_read"' root/usr/share/rpcd/acl.d/luci-app-oxidns.json
@@ -1147,7 +1147,12 @@ grep -q '/etc/init.d/oxidns.apk-new' Makefile || {
 # [r17] DNS hijack, CodeMirror editor and Geo data must stay wired:
 # consolidated tabs + ACL methods + rpcd emitters + frontend panels. A missing
 # piece leaves a dead tab or a page whose buttons all fail.
-grep -q 'parts.hijack' htdocs/luci-static/resources/view/oxidns/overview.js
+# DNS hijack belongs under Configuration now; Runtime stays read-only status.
+grep -q 'parts.hijack' htdocs/luci-static/resources/view/oxidns/config.js
+if grep -q 'parts.hijack' htdocs/luci-static/resources/view/oxidns/overview.js; then
+	echo "DNS hijack must not be nested under Runtime" >&2
+	exit 1
+fi
 grep -q 'parts.geo' htdocs/luci-static/resources/view/oxidns/data.js
 test -s htdocs/luci-static/resources/view/oxidns/parts/hijack.js
 test -s htdocs/luci-static/resources/view/oxidns/parts/geo.js
