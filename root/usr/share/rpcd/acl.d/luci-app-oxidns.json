@@ -10,7 +10,6 @@
 					"config_read",
 					"settings_read",
 					"logs_recent",
-					"stats",
 					"rules_status",
 					"rules_check",
 					"prewarm_read",
