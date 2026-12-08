@@ -25,7 +25,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=oxidns-rules-baseline
-PKG_VERSION:=2026.12.07.0117
+PKG_VERSION:=2026.12.08.0628
 # r2: the payload shrank from five lists to two. The archive is unchanged, so
 # without a release bump apk keeps the installed copy -- which still installs the
 # three dropped lists -- and fresh images and upgraded routers end up with
@@ -45,7 +45,7 @@ PKG_MAINTAINER:=NetForgeCN
 
 PKG_SOURCE:=oxidns-rules-baseline-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://github.com/NetForgeCN/luci-app-oxidns/releases/download/rules-v$(PKG_VERSION)/
-PKG_HASH:=0275ea748961011afb54375b9a7d9bb8b14f27c4ce5e9730196207b0b212d169
+PKG_HASH:=b9277072c3bd2c71de90c5aecd979acd60739d68c32f01394c1f0f888c1b84fd
 
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)
 
