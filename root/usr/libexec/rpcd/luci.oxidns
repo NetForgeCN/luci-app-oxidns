@@ -633,9 +633,8 @@ service_running() {
 	if [ -x "$INIT" ] && "$INIT" status >/dev/null 2>&1; then
 		return 0
 	fi
-	if command -v pgrep >/dev/null 2>&1 && pgrep -x oxidns >/dev/null 2>&1; then
-		return 0
-	fi
+	# Same /proc source as the process cards; no pgrep applet needed.
+	[ -n "$(find_core_pid)" ] && return 0
 	return 1
 }
 
@@ -977,52 +976,21 @@ detect_rust_target() {
 	esac
 }
 
-# Find the core PID without relying on pgrep alone. Some firmware builds ship
-# BusyBox without the pgrep applet, and procd can start the binary under a
-# path or a comm name that does not match `pgrep -x oxidns`. Fall back through
-# pidof, /proc/*/comm and /proc/*/cmdline so the process cards do not show
-# "not running" while the DNS service is clearly answering queries.
+# Find the core PID straight from /proc. The kernel sets /proc/<pid>/comm to
+# the executable name (oxidns -- six characters, well inside the 16-byte comm
+# limit), so matching comm is exact and needs no external applet. Walking
+# /proc is the single, universal path: pidof/pgrep are optional BusyBox applets
+# that are absent on some firmware builds, and cmdline adds nothing because a
+# process whose comm differs from oxidns is not the core we want to measure.
 find_core_pid() {
-	FCP_PID=''
-	if command -v pidof >/dev/null 2>&1; then
-		FCP_PID="$(pidof oxidns 2>/dev/null | awk '{ print $1 }')"
-	fi
-	case "$FCP_PID" in
-		''|*[!0-9]*)
-			FCP_PID=''
-			if command -v pgrep >/dev/null 2>&1; then
-				FCP_PID="$(pgrep -x oxidns 2>/dev/null | head -n 1)"
-			fi
-			;;
-	esac
-	case "$FCP_PID" in
-		''|*[!0-9]*)
-			FCP_PID=''
-			for FCP_DIR in /proc/[0-9]*; do
-				[ -r "$FCP_DIR/comm" ] || continue
-				IFS= read -r FCP_COMM < "$FCP_DIR/comm" 2>/dev/null || continue
-				[ "$FCP_COMM" = 'oxidns' ] || continue
-				FCP_PID="${FCP_DIR##*/}"
-				break
-			done
-			;;
-	esac
-	case "$FCP_PID" in
-		''|*[!0-9]*)
-			FCP_PID=''
-			for FCP_DIR in /proc/[0-9]*; do
-				[ -r "$FCP_DIR/cmdline" ] || continue
-				FCP_CMD="$(tr '\000' ' ' < "$FCP_DIR/cmdline" 2>/dev/null)" || continue
-				case "$FCP_CMD" in
-					*'/oxidns'*|*' oxidns '*|'oxidns '*)
-						FCP_PID="${FCP_DIR##*/}"
-						break
-						;;
-				esac
-			done
-			;;
-	esac
-	printf '%s' "$FCP_PID"
+	for FCP_DIR in /proc/[0-9]*; do
+		[ -r "$FCP_DIR/comm" ] || continue
+		IFS= read -r FCP_COMM < "$FCP_DIR/comm" 2>/dev/null || continue
+		[ "$FCP_COMM" = 'oxidns' ] || continue
+		printf '%s' "${FCP_DIR##*/}"
+		return
+	done
+	printf ''
 }
 
 # Process runtime for the status view. The core's /api/metrics exposes

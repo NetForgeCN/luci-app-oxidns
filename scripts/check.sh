@@ -161,13 +161,18 @@ grep -q '^core_log_file_path()' root/usr/libexec/rpcd/luci.oxidns
 grep -q '^read_core_log_file()' root/usr/libexec/rpcd/luci.oxidns
 grep -q 'read_core_log_file "\$LIMIT" "\$TMP_FILE"' root/usr/libexec/rpcd/luci.oxidns
 grep -q 'emit_log_lines_json "\$LOG_SOURCE"' root/usr/libexec/rpcd/luci.oxidns
-# [Process cards] pgrep is not present on every firmware build; keep the
-# pidof /proc fallbacks so uptime/CPU/RSS do not show "not running".
+# [Process cards] PID discovery is pure /proc: comm is the executable name,
+# so one walk of /proc/[0-9]*/comm is exact and needs no pidof/pgrep applet.
 grep -q '^find_core_pid()' root/usr/libexec/rpcd/luci.oxidns
-grep -q 'pidof oxidns' root/usr/libexec/rpcd/luci.oxidns
 grep -q '/proc/\[0-9\]\*' root/usr/libexec/rpcd/luci.oxidns
 grep -q 'FCP_DIR/comm' root/usr/libexec/rpcd/luci.oxidns
 grep -q 'PROC_PID="\$(find_core_pid)"' root/usr/libexec/rpcd/luci.oxidns
+# service_running() must reuse the same /proc path, not a pgrep fallback.
+grep -q '\[ -n "\$(find_core_pid)" \]' root/usr/libexec/rpcd/luci.oxidns
+if grep -qE 'pidof oxidns|pgrep -x oxidns' root/usr/libexec/rpcd/luci.oxidns; then
+	echo "error: process discovery must not use pidof/pgrep, only /proc" >&2
+	exit 1
+fi
 # [Metrics] blocked totals must survive a missing recorder row, and the
 # outbound2cn stage must outrank the earlier abroad log in domain filtering.
 grep -q 'blackhole_block_total' htdocs/luci-static/resources/view/oxidns/metrics.js
