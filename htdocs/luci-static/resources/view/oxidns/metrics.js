@@ -2,6 +2,7 @@
 'require rpc';
 'require ui';
 'require view.oxidns.tabs as tabs';
+'require view.oxidns.styles as styles';
 
 /*
  * OxiDNS metrics dashboard.
@@ -37,64 +38,8 @@ var callStatus = rpc.declare({
 });
 
 
-var METRICS_CSS = [
-	'.metric-section{margin:18px 0 8px;font-size:14px;font-weight:500}',
-	'.metric-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:8px}',
-	'.metric-card{background:var(--bg-secondary,rgba(0,0,0,.04));border-radius:10px;padding:14px 16px;min-height:112px}',
-	'.metric-label{font-size:12px;opacity:.65;margin-bottom:6px}',
-	'.metric-value{font-size:26px;font-weight:500;line-height:1.2}',
-	'.metric-sub{font-size:12px;opacity:.7;margin-top:6px;line-height:1.5}',
-	'.metric-badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:6px;margin-top:8px}',
-	'.badge-info{background:rgba(59,130,246,.12);color:#2563eb}',
-	'.badge-good{background:rgba(16,185,129,.12);color:#059669}',
-	'.badge-warn{background:rgba(245,158,11,.14);color:#b45309}',
-	'.badge-neutral{background:rgba(100,116,139,.12);color:#475569}',
-	'.metric-panels{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px;margin-top:12px}',
-	'.metric-panel{border:1px solid var(--border-color,#ddd);border-radius:10px;padding:14px 16px}',
-	'.metric-panel-title{font-size:13px;font-weight:500;margin-bottom:10px}',
-	'.metric-note{font-size:12px;opacity:.7;margin-top:10px;line-height:1.6}',
-	'.metric-chart{display:block}',
-	'.chart-grid{stroke:var(--border-color,#ddd);stroke-width:1}',
-	'.chart-axis{fill:currentColor;font-size:11px;opacity:.6}',
-	'.chart-line{fill:none;stroke:#3b82f6;stroke-width:2}',
-	'.chart-dot{fill:#3b82f6}',
-	'.stack-bar{display:flex;height:22px;border-radius:4px;overflow:hidden;background:rgba(0,0,0,.05)}',
-	'.stack-seg{min-width:1px}',
-	'.stack-legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:10px;font-size:12px;opacity:.8}',
-	'.legend-item{display:inline-flex;align-items:center;gap:4px}',
-	'.legend-item i{width:8px;height:8px;border-radius:2px;display:inline-block}',
-	'.series-1{background:#3b82f6}.series-2{background:#14b8a6}.series-3{background:#f97316}',
-	'.series-4{background:#8b5cf6}.series-5{background:#ec4899}.series-6{background:#f59e0b}',
-	'.series-7{background:#10b981}.series-8{background:#ef4444}.series-9{background:#64748b}',
-	'.metric-table{width:100%;font-size:12px}',
-	'.metric-table th,.metric-table td{padding:6px 8px;border-bottom:1px solid var(--border-color,#eee);text-align:left}',
-	'.metric-k{opacity:.7}',
-	'.rate-cell{display:flex;align-items:center;gap:8px}',
-	'.rate-bar{width:90px;height:8px;background:rgba(0,0,0,.08);border-radius:4px;overflow:hidden}',
-	'.rate-fill{height:100%;border-radius:4px}',
-	'.domain-panel{margin-top:4px}',
-	'.domain-filters{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin-bottom:12px}',
-	'.domain-filter{display:flex;flex-direction:column;gap:4px;font-size:12px}',
-	'.domain-filter span{opacity:.7}',
-	'.domain-table-wrap{overflow-x:auto}',
-	'.domain-table{width:100%;font-size:12px;border-collapse:collapse}',
-	'.domain-table th,.domain-table td{padding:6px 8px;border-bottom:1px solid var(--border-color,#eee);text-align:left;white-space:nowrap}',
-	'.domain-name{font-family:monospace;max-width:360px;overflow:hidden;text-overflow:ellipsis}',
-	'.domain-cat{font-size:11px;padding:2px 6px;border-radius:4px;background:rgba(100,116,139,.12)}',
-	'.cat-block,.cat-security{background:rgba(239,68,68,.12);color:#dc2626}',
-	'.cat-no_wanted{background:rgba(245,158,11,.14);color:#b45309}',
-	'.cat-cn_geo,.cat-cn_learned{background:rgba(16,185,129,.12);color:#059669}'
-].join('\n');
-
-function injectMetricsStyle() {
-	if (document.getElementById('oxidns-metrics-style')) return;
-	var style = document.createElement('style');
-	style.id = 'oxidns-metrics-style';
-	style.type = 'text/css';
-	style.appendChild(document.createTextNode(METRICS_CSS));
-	document.head.appendChild(style);
-}
-injectMetricsStyle();
+/* All OxiDNS view CSS is injected once from view.oxidns.styles. */
+styles.inject();
 
 var DAY_MS = 86400000;
 var ROUTING = [
@@ -447,7 +392,10 @@ function buildDomainPanel() {
 		limitSel.appendChild(E('option', { 'value': String(n) }, '最近 ' + fmt(n) + ' 条'));
 	});
 	limitSel.value = '500';
-	var refreshBtn = E('button', { 'class': 'btn' }, '刷新');
+	var refreshBtn = E('button', {
+		'type': 'button',
+		'class': 'btn cbi-button cbi-button-neutral'
+	}, '刷新');
 
 	filterBar.appendChild(E('label', { 'class': 'domain-filter' }, [E('span', {}, '类别 '), catSel]));
 	filterBar.appendChild(E('label', { 'class': 'domain-filter' }, [E('span', {}, '类型 '), qtypeSel]));
