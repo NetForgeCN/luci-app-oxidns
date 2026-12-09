@@ -121,6 +121,9 @@ msgstr "构建信息"
 msgid "Bundle"
 msgstr "Bundle"
 
+msgid "Cache"
+msgstr "缓存"
+
 msgid "Cancel"
 msgstr "取消"
 
@@ -325,6 +328,9 @@ msgstr "丢弃本地修改？"
 msgid "Domain"
 msgstr "域名"
 
+msgid "Domains"
+msgstr "域名"
+
 msgid "Download core archive"
 msgstr "下载内核压缩包"
 
@@ -442,6 +448,9 @@ msgstr "生成凭据"
 msgid "GitHub token"
 msgstr "GitHub Token"
 
+msgid "Health"
+msgstr "健康"
+
 msgid "Inconclusive"
 msgstr "无法判定"
 
@@ -517,6 +526,9 @@ msgstr "在 LuCI 中管理 OxiDNS 运行时、服务、配置和日志。"
 msgid "Max upstreams"
 msgstr "上游数量上限"
 
+msgid "Metrics"
+msgstr "指标"
+
 msgid "Migrate UCI password"
 msgstr "迁移 UCI 密码"
 
@@ -591,6 +603,9 @@ msgstr "出站配置（可选）"
 
 msgid "Overrides config.yaml for this run."
 msgstr "本次运行覆盖 config.yaml 中的对应值。"
+
+msgid "Overview"
+msgstr "概览"
 
 msgid "OxiDNS"
 msgstr "OxiDNS"

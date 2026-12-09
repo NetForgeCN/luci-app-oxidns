@@ -119,6 +119,9 @@ msgstr ""
 msgid "Bundle"
 msgstr ""
 
+msgid "Cache"
+msgstr ""
+
 msgid "Cancel"
 msgstr ""
 
@@ -323,6 +326,9 @@ msgstr ""
 msgid "Domain"
 msgstr ""
 
+msgid "Domains"
+msgstr ""
+
 msgid "Download core archive"
 msgstr ""
 
@@ -440,6 +446,9 @@ msgstr ""
 msgid "GitHub token"
 msgstr ""
 
+msgid "Health"
+msgstr ""
+
 msgid "Inconclusive"
 msgstr ""
 
@@ -515,6 +524,9 @@ msgstr ""
 msgid "Max upstreams"
 msgstr ""
 
+msgid "Metrics"
+msgstr ""
+
 msgid "Migrate UCI password"
 msgstr ""
 
@@ -588,6 +600,9 @@ msgid "Outbound profile (optional)"
 msgstr ""
 
 msgid "Overrides config.yaml for this run."
+msgstr ""
+
+msgid "Overview"
 msgstr ""
 
 msgid "OxiDNS"
