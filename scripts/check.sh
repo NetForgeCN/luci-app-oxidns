@@ -165,7 +165,8 @@ grep -q 'emit_log_lines_json "\$LOG_SOURCE"' root/usr/libexec/rpcd/luci.oxidns
 # pidof /proc fallbacks so uptime/CPU/RSS do not show "not running".
 grep -q '^find_core_pid()' root/usr/libexec/rpcd/luci.oxidns
 grep -q 'pidof oxidns' root/usr/libexec/rpcd/luci.oxidns
-grep -q '/proc/\[0-9\]\*/comm' root/usr/libexec/rpcd/luci.oxidns
+grep -q '/proc/\[0-9\]\*' root/usr/libexec/rpcd/luci.oxidns
+grep -q 'FCP_DIR/comm' root/usr/libexec/rpcd/luci.oxidns
 grep -q 'PROC_PID="\$(find_core_pid)"' root/usr/libexec/rpcd/luci.oxidns
 # [Metrics] blocked totals must survive a missing recorder row, and the
 # outbound2cn stage must outrank the earlier abroad log in domain filtering.
