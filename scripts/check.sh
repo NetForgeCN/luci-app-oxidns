@@ -1000,10 +1000,20 @@ if ! awk '/^load_prewarm_settings\(\) \{/{f=1} f{print} f&&/^}/{exit}' \
 fi
 test -s root/usr/share/oxidns/prewarm.default.txt
 # The shipped general-purpose config must stay installable and generic.
+# A device's real config (LAN addresses, privacy/ad domain lists, blacklist)
+# must never be committed: config.full.yaml is the only tracked YAML.
 test -s root/usr/share/oxidns/config.full.yaml
+if find . -path ./.git -prune -o -name '*v12*.yaml' -print | grep -q .; then
+	echo "a device-specific v12 config must not be committed" >&2
+	exit 1
+fi
 grep -q 'response_selection: consensus' root/usr/share/oxidns/config.full.yaml
 grep -q 'type: learn_domain' root/usr/share/oxidns/config.full.yaml
 grep -q 'type: has_wanted_ans' root/usr/share/oxidns/config.full.yaml
+grep -q 'qname \$learned_cn' root/usr/share/oxidns/config.full.yaml || {
+	echo "the generic config must route learned domains to the CN upstream" >&2
+	exit 1
+}
 if grep -qE 'missav|jable|my-home|corp\.example|2026-12-04' root/usr/share/oxidns/config.full.yaml; then
 	echo "config.full.yaml must not contain personal or revision-only content" >&2
 	exit 1
