@@ -53,6 +53,17 @@
 			"acl": [ "luci-app-oxidns" ]
 		}
 	},
+	"admin/services/oxidns/metrics": {
+		"title": "Metrics",
+		"order": 50,
+		"action": {
+			"type": "view",
+			"path": "oxidns/metrics"
+		},
+		"depends": {
+			"acl": [ "luci-app-oxidns" ]
+		}
+	},
 
 	"admin/services/oxidns/core": {
 		"action": {
