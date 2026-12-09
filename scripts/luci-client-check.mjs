@@ -155,6 +155,10 @@ function ubusReply(obj, method, params) {
 		return { ok: true, body: JSON.stringify({ ok: true, record }) };
 	}
 	case 'luci.oxidns.metrics_snapshot': return { ok: true, text: PROM };
+	case 'luci.oxidns.logs_core': return { ok: true, body: JSON.stringify({ ok: true, entries: [
+		{ timestamp: '2026-01-01T00:00:00Z', message: 'query_summary plugin=log_security title=安全拦截 qname=api.miwifi.com qtype=A' }
+	] }) };
+	case 'luci.oxidns.logs_recent': return { ok: true, source: 'logread', lines: [] };
 	case 'luci.oxidns.status': return { ok: true, core: { installed: true, version: '1.7.1' },
 		process: { pid: 42, uptime_ms: 3600000, cpu_percent: 1.5, memory_mb: 42.5 } };
 	default: return { ok: true };

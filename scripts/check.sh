@@ -161,6 +161,13 @@ grep -q '^core_log_file_path()' root/usr/libexec/rpcd/luci.oxidns
 grep -q '^read_core_log_file()' root/usr/libexec/rpcd/luci.oxidns
 grep -q 'read_core_log_file "\$LIMIT" "\$TMP_FILE"' root/usr/libexec/rpcd/luci.oxidns
 grep -q 'emit_log_lines_json "\$LOG_SOURCE"' root/usr/libexec/rpcd/luci.oxidns
+# [Diagnostics] v1.7.x keeps per-query INFO in an in-memory ring exposed at
+# /api/logs, which is the only reliable source when syslog/log.file are empty.
+grep -q '^emit_logs_core()' root/usr/libexec/rpcd/luci.oxidns
+grep -q 'metrics_core_get "/api/logs"' root/usr/libexec/rpcd/luci.oxidns
+grep -q '"logs_core"' root/usr/share/rpcd/acl.d/luci-app-oxidns.json
+grep -q 'callLogsCore' htdocs/luci-static/resources/view/oxidns/logs.js
+grep -q 'parseCoreLogBody' htdocs/luci-static/resources/view/oxidns/logs.js
 # [Process cards] PID discovery is pure /proc: comm is the executable name,
 # so one walk of /proc/[0-9]*/comm is exact and needs no pidof/pgrep applet.
 grep -q '^find_core_pid()' root/usr/libexec/rpcd/luci.oxidns
