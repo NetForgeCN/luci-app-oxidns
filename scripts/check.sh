@@ -1784,19 +1784,36 @@ for BW_STEP in 'config_bootstrap_warnings()' 'emit_bootstrap_warnings_json()' \
 	fi
 done
 
-# [Region aggregation] The overview must regroup the exclusive routing tags
-# into abroad/domestic path shares with an in-path cache hit rate, and render
-# them in the split panel. Domestic request count covers geosite + learned.
+# [Region aggregation] The overview regroups the exclusive routing tags into
+# three totals (abroad / domestic / other) as donut charts. Each total shows a
+# count and a share of the overall total; abroad/domestic further split into
+# cache vs request percentages summing to 100. Other is derived by subtraction.
 METRICS='htdocs/luci-static/resources/view/oxidns/metrics.js'
 for REGION_STEP in 'function regionShares(stats, total)' \
 	"statTag(stats, 'log_cache_abroad')" "statTag(stats, 'log_abroad_req')" \
 	"statTag(stats, 'log_cache_cn')" "statTag(stats, 'log_cn_geo_req')" \
 	"statTag(stats, 'log_cn_learned_req')" \
 	'var cnReq       = cnGeoReq + cnLearned' \
-	"card('国外缓存占比'" "card('国内缓存占比'" \
-	"'路径缓存命中 '" 'regionBox'; do
+	'var otherTotal  = total - abroadTotal - cnTotal' \
+	'cachePct: t ? cache / t * 100 : 0' 'reqPct: t ? req / t * 100 : 0' \
+	'function svgDonut(slices, centerValue, centerSub, opts)' \
+	'function splitBlock(title, sup, r, cacheColor, reqColor)' \
+	"splitBlock('国外 total', '1', region.abroad, 3, 4)" \
+	"splitBlock('国内 total', '2', region.cn, 2, 1)" \
+	'国外 total = 国外缓存 + 国外请求' \
+	'国内 total = 国内缓存 + 国内请求（geosite 命中 + 动态学习）' \
+	'其他 total = 拦截 + 安全拦截 + 本地应答 + 内网组 + 内网缓存'; do
 	grep -qF "$REGION_STEP" "$METRICS" || {
 		echo "metrics.js lost region-aggregation step: $REGION_STEP" >&2
+		exit 1
+	}
+done
+# Donut stroke classes and layout must exist in the shared stylesheet.
+STYLES='htdocs/luci-static/resources/view/oxidns/styles.js'
+for DONUT_CSS in '.metric-donut{' '.donut-track{' '.donut-seg-3{stroke:#f97316}' \
+	'.donut-center-value{' '.region-splits{' '.region-footnotes{'; do
+	grep -qF "$DONUT_CSS" "$STYLES" || {
+		echo "styles.js lost donut CSS: $DONUT_CSS" >&2
 		exit 1
 	}
 done
