@@ -1808,12 +1808,23 @@ for REGION_STEP in 'function regionShares(stats, total)' \
 		exit 1
 	}
 done
-# Donut stroke classes and layout must exist in the shared stylesheet.
+# Donut stroke classes and layout must exist in the shared stylesheet, scoped
+# under the design-system root so the skin cannot leak into the LuCI theme.
 STYLES='htdocs/luci-static/resources/view/oxidns/styles.js'
-for DONUT_CSS in '.metric-donut{' '.donut-track{' '.donut-seg-3{stroke:#f97316}' \
-	'.donut-center-value{' '.region-splits{' '.region-footnotes{'; do
+for DONUT_CSS in '.oxidns-ui .metric-donut{' '.oxidns-ui .donut-track{' \
+	'.oxidns-ui .donut-seg-3{stroke:var(--ox-warm)}' \
+	'.oxidns-ui .donut-center-value{' '.oxidns-ui .region-splits{' \
+	'.oxidns-ui .region-footnotes{'; do
 	grep -qF "$DONUT_CSS" "$STYLES" || {
 		echo "styles.js lost donut CSS: $DONUT_CSS" >&2
+		exit 1
+	}
+done
+# Design tokens and the scope function must be present.
+for TOKEN_CSS in '--ox-canvas:#0b1220' '--ox-oxy:#3dd9c4' '--ox-warm:#f6a45b' \
+	'--ox-mono:' 'function scope(node)' 'var STYLES_CSS = ['; do
+	grep -qF -- "$TOKEN_CSS" "$STYLES" || {
+		echo "styles.js lost design-system token: $TOKEN_CSS" >&2
 		exit 1
 	}
 done
