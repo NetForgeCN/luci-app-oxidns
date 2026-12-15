@@ -1784,6 +1784,23 @@ for BW_STEP in 'config_bootstrap_warnings()' 'emit_bootstrap_warnings_json()' \
 	fi
 done
 
+# [Region aggregation] The overview must regroup the exclusive routing tags
+# into abroad/domestic path shares with an in-path cache hit rate, and render
+# them in the split panel. Domestic request count covers geosite + learned.
+METRICS='htdocs/luci-static/resources/view/oxidns/metrics.js'
+for REGION_STEP in 'function regionShares(stats, total)' \
+	"statTag(stats, 'log_cache_abroad')" "statTag(stats, 'log_abroad_req')" \
+	"statTag(stats, 'log_cache_cn')" "statTag(stats, 'log_cn_geo_req')" \
+	"statTag(stats, 'log_cn_learned_req')" \
+	'var cnReq       = cnGeoReq + cnLearned' \
+	"card('国外缓存占比'" "card('国内缓存占比'" \
+	"'路径缓存命中 '" 'regionBox'; do
+	grep -qF "$REGION_STEP" "$METRICS" || {
+		echo "metrics.js lost region-aggregation step: $REGION_STEP" >&2
+		exit 1
+	}
+done
+
 # The shell guards above run unconditionally. If node was absent, report that
 # with a distinct exit code (2 = tooling missing, 1 = assertion failed) so a
 # skipped assertion can never be read as a pass.

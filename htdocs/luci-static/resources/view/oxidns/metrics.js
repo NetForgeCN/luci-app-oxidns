@@ -208,6 +208,36 @@ function blockedCounts(metrics, stats) {
 	};
 }
 
+/* Region aggregation over the same mutually-exclusive routing tags. Each
+ * query lands in exactly one bucket, so abroad path + domestic path + local /
+ * internal / blocked === total. "Cache share" here really means the share of
+ * a whole path (cache hit + upstream request); the in-path cache hit rate is
+ * returned alongside so the two readings are never confused. Domestic request
+ * count includes both geosite hits and dynamically learned domains. */
+function regionShares(stats, total) {
+	var abroadCache = statTag(stats, 'log_cache_abroad');
+	var abroadReq   = statTag(stats, 'log_abroad_req');
+	var cnCache     = statTag(stats, 'log_cache_cn');
+	var cnGeoReq    = statTag(stats, 'log_cn_geo_req');
+	var cnLearned   = statTag(stats, 'log_cn_learned_req');
+	var cnReq       = cnGeoReq + cnLearned;
+
+	var abroadPath = abroadCache + abroadReq;
+	var cnPath     = cnCache + cnReq;
+	return {
+		abroad: {
+			cache: abroadCache, req: abroadReq, path: abroadPath,
+			share: total ? abroadPath / total * 100 : 0,
+			hit: abroadPath ? abroadCache / abroadPath * 100 : 0
+		},
+		cn: {
+			cache: cnCache, geoReq: cnGeoReq, learnedReq: cnLearned, req: cnReq, path: cnPath,
+			share: total ? cnPath / total * 100 : 0,
+			hit: cnPath ? cnCache / cnPath * 100 : 0
+		}
+	};
+}
+
 function fmt(n) { return (n || 0).toLocaleString('en-US'); }
 function pct(n) { return (n || 0).toFixed(1) + '%'; }
 function dur(ms) {
@@ -339,11 +369,47 @@ function buildOverview(stats, metrics, system, latency, timeseries) {
 		]));
 	});
 
+	/* Same exclusive buckets, regrouped into abroad vs. domestic paths. This
+	 * is a second reading of the data above, not another slice of the bar. */
+	var region = regionShares(stats.stats, total);
+	var regionOther = Math.max(0, 100 - region.abroad.share - region.cn.share);
+	var regionBar = E('div', { 'class': 'stack-bar', 'style': 'margin-top:4px' });
+	[
+		{ name: '国外', v: region.abroad.share, color: 3 },
+		{ name: '国内', v: region.cn.share, color: 2 },
+		{ name: '其余', v: regionOther, color: 9 }
+	].forEach(function(r) {
+		regionBar.appendChild(E('div', {
+			'class': 'stack-seg series-' + r.color,
+			'style': 'width:' + r.v.toFixed(2) + '%',
+			'title': r.name + ' ' + pct(r.v)
+		}));
+	});
+	var regionLegend = E('div', { 'class': 'stack-legend' }, [
+		E('span', { 'class': 'legend-item' }, [E('i', { 'class': 'series-3' }), document.createTextNode('国外 ' + pct(region.abroad.share))]),
+		E('span', { 'class': 'legend-item' }, [E('i', { 'class': 'series-2' }), document.createTextNode('国内 ' + pct(region.cn.share))]),
+		E('span', { 'class': 'legend-item' }, [E('i', { 'class': 'series-9' }), document.createTextNode('其余 ' + pct(regionOther) + '（拦截/本地/内网）')])
+	]);
+	var regionCards = cardGrid([
+		card('国外缓存占比', pct(region.abroad.share),
+			'国外缓存 ' + pct(total ? region.abroad.cache / total * 100 : 0) + ' + 国外请求 ' + pct(total ? region.abroad.req / total * 100 : 0),
+			'路径缓存命中 ' + pct(region.abroad.hit), 'badge-info'),
+		card('国内缓存占比', pct(region.cn.share),
+			'国内缓存 ' + pct(total ? region.cn.cache / total * 100 : 0) + ' + 国内请求 ' + pct(total ? region.cn.req / total * 100 : 0) + '（geosite + 动态学习）',
+			'路径缓存命中 ' + pct(region.cn.hit), 'badge-good')
+	]);
+	var regionBox = E('div', { 'style': 'margin-top:14px;padding-top:12px;border-top:1px solid var(--border-color,#ddd)' }, [
+		E('div', { 'class': 'metric-panel-title' }, '区域汇总（国外 / 国内）'),
+		E('div', { 'class': 'metric-note', 'style': 'margin-top:0' },
+			'同一批互斥明细二次归并：缓存 + 请求 = 整条路径占比；徽标为该路径内的缓存命中率'),
+		regionBar, regionLegend, regionCards
+	]);
+
 	return E('div', {}, [
 		E('h3', { 'class': 'metric-section' }, '核心指标'), cardGrid(cards),
 		E('h3', { 'class': 'metric-section' }, '观测卡'), cardGrid(observation),
 		E('div', { 'class': 'metric-panels' }, [
-			chartPanel('分流占比（互斥）', E('div', {}, [bar, legend]),
+			chartPanel('分流占比（互斥）', E('div', {}, [bar, legend, regionBox]),
 				'附加观测不进占比：应答缺目标记录 ' + fmt(noWanted) + ' / 出口转内销 ' + fmt(outbound)),
 			chartPanel('查询量趋势', svgLine(pts), '30 分钟聚合桶，末桶可能未完成')
 		])
