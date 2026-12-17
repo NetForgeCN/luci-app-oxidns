@@ -281,7 +281,41 @@ function warmHealthClass(health) {
 		return 'metric-badge badge-good';
 	if (health === 'DEGRADED')
 		return 'metric-badge badge-warn';
-	return 'metric-badge badge-neutral';
+	return 'metric-badge badge-bad';
+}
+
+/* Turn the three raw probe flags into a readable health chip per check. Each
+ * chip states pass/fail explicitly so a degraded badge always shows which
+ * probe is holding it back. */
+function healthChip(name, ok) {
+	return E('span', {
+		'class': 'health-chip ' + (ok ? 'health-chip-ok' : 'health-chip-fail'),
+		'title': name + ': ' + (ok ? _('pass') : _('fail'))
+	}, name + ' ' + (ok ? '\u2713' : '\u2717'));
+}
+
+/* Explain the health badge in words. The state machine is:
+ *   - DOWN      local resolver probe failed (core not answering)
+ *   - DEGRADED  first full pass, or only part of local/TCP/UDP is up
+ *   - READY     two consecutive full passes
+ * `passes` is the consecutive full-pass count from the keeper. */
+function warmHealthReason(status) {
+	function flag(v) { return v === true || v === 1; }
+	var health = (status && status.health) || 'DOWN';
+	var local = flag(status && status.health_local);
+	var tcp = flag(status && status.health_tcp);
+	var udp = flag(status && status.health_udp);
+	var passes = parseInt(status && status.health_passes, 10) || 0;
+
+	if (health === 'READY')
+		return _('Three checks passed in two consecutive rounds; current status is healthy');
+	if (!local)
+		return _('Local resolver probe failed; warming is paused');
+	if (local && !tcp && !udp)
+		return _('Neither external probe passed; waiting for TCP or UDP');
+	if (passes >= 1 && tcp && udp)
+		return _('First round fully passed (%s of 2); waiting for the second round').format(passes);
+	return _('One or more checks failed; two consecutive full rounds are required for healthy');
 }
 
 function lastRunText(ts) {
@@ -334,10 +368,15 @@ function warmKeeperStatusPanel(status) {
 				E('span', {}, '%s / %s'.format(
 					enabled ? _('Enabled') : _('Disabled'),
 					running ? _('Running') : _('Stopped')))),
-			row(_('Health'), E('span', { 'class': warmHealthClass(health) }, healthLabel)),
-			row(_('Health checks'),
-				E('span', {}, '%s / %s / %s'.format(
-					localOk ? 'local' : '-', tcpOk ? 'TCP' : '-', udpOk ? 'UDP' : '-'))),
+			row(_('Health'), E('span', {}, [
+				E('span', { 'class': warmHealthClass(health) }, healthLabel),
+				E('span', { 'class': 'health-reason' }, warmHealthReason(status))
+			])),
+			row(_('Health checks'), E('span', {}, [
+				healthChip('local', localOk), ' ',
+				healthChip('TCP', tcpOk), ' ',
+				healthChip('UDP', udpOk)
+			])),
 			row(_('Last cold-domain check'),
 				E('span', {}, expiryDate ? '%s / %s / %s'.format(expiryDate,
 					expiryDropped, expiryState || 'COMPLETE') : _('Never'))),
@@ -350,7 +389,7 @@ function warmKeeperStatusPanel(status) {
 			row(_('Hottest candidates'), E('span', { 'class': 'oxidns-mono-input' }, heatText))
 		]),
 		description('oxidns-warm-status-description',
-			_('This pool is discovered automatically from query history every 5 minutes; only foreign domains are warmed. Run now prewarms the fixed list only and does not update this pool. Cold-domain cleanup runs once a day automatically and needs no manual action.'))
+			_('This pool is discovered automatically from query history every 5 minutes; only foreign domains are warmed. Run now prewarms the fixed list only and does not update this pool. Cold-domain cleanup runs once a day automatically and needs no manual action. Health: a failed local probe is not ready; a partial pass is degraded; two consecutive full passes are healthy.'))
 	]);
 }
 
