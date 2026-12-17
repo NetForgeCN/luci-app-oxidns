@@ -1169,6 +1169,65 @@ WK_STATE_DIR="$WK_T/state" WK_FIXTURE_RECORDS="$WK_T/fixture.json" WK_FIXED_POOL
 	sh "$WK" --build >/dev/null 2>&1 || { echo "warm keeper build failed" >&2; exit 1; }
 grep -q '^chatgpt.com$' "$WK_T/state/promoted.txt" || \
 	{ echo "warm keeper promotion test: chatgpt.com should be promoted" >&2; exit 1; }
+
+# --- M4 tiering + pre-expiry refresh + expiry (phase-2 completion) ---
+grep -q 'load_cache_state()' "$WK" || { echo "warm keeper: load_cache_state missing" >&2; exit 1; }
+grep -q 'plan_refresh()' "$WK" || { echo "warm keeper: plan_refresh missing" >&2; exit 1; }
+grep -q 'observe_expiry()' "$WK" || { echo "warm keeper: observe_expiry missing" >&2; exit 1; }
+grep -q 'api_delete_entry()' "$WK" || { echo "warm keeper: api_delete_entry missing" >&2; exit 1; }
+# Correctness bug guards: trailing dot for qname_exact, pool fallback to default.
+grep -qF 'fqdn="$name."' "$WK" || { echo "warm keeper: is_domestic must append trailing dot" >&2; exit 1; }
+grep -qF 'FIXED_POOL_DEFAULT' "$WK" || { echo "warm keeper: fixed-pool fallback missing" >&2; exit 1; }
+# Threshold changes: promote 3 days, expire 15 days, no discover cap, preflush 80%.
+grep -qF 'PROMOTE_HOT_DAYS:-3' "$WK" || { echo "warm keeper: promote days should be 3" >&2; exit 1; }
+grep -qF 'EXPIRE_COLD_DAYS:-15' "$WK" || { echo "warm keeper: expire days should be 15" >&2; exit 1; }
+grep -qF 'WK_DISCOVER_LIMIT:-0' "$WK" || { echo "warm keeper: discover cap should be 0 (unlimited)" >&2; exit 1; }
+
+# M4 plan test: cache with fresh-far / stale / fresh-near-expiry + a cold domain.
+python3 - > "$WK_T/cache.json" 2>/dev/null <<'PY'
+import json
+e=[
+ {"id":"A1","domain":"freshfar.test","record_type":"A","ttl":600,"remaining_ttl":590,"fresh":True,"stale":False},
+ {"id":"S1","domain":"stale.test","record_type":"A","ttl":300,"remaining_ttl":120,"fresh":False,"stale":True},
+ {"id":"P1","domain":"preflush.test","record_type":"A","ttl":1925,"remaining_ttl":300,"fresh":True,"stale":False},
+]
+print(json.dumps({"ok":True,"entries":e,"next_cursor":"","total_entries":len(e)}))
+PY
+printf 'freshfar.test\nstale.test\npreflush.test\ncold.test\n' > "$WK_T/state/active.txt"
+: > "$WK_T/state/heat.tsv"
+WK_STATE_DIR="$WK_T/state" WK_FIXTURE_CACHE="$WK_T/cache.json" \
+	sh "$WK" --plan > "$WK_T/plan.tsv" 2>/dev/null || \
+	{ echo "warm keeper --plan failed" >&2; exit 1; }
+# fresh-far A must be skipped entirely; stale.test A must be dig; preflush.test A
+# must be preflush with id P1; cold.test must get 3 digs.
+awk -F'\t' '$2=="A" && $3=="preflush.test" && $4=="preflush" && $5=="P1"{f=1} END{exit f?0:1}' "$WK_T/plan.tsv" || \
+	{ echo "warm keeper M4: expected preflush.test A -> preflush P1" >&2; cat "$WK_T/plan.tsv" >&2; exit 1; }
+awk -F'\t' '$2=="A" && $3=="stale.test" && $4=="dig"{f=1} END{exit f?0:1}' "$WK_T/plan.tsv" || \
+	{ echo "warm keeper M4: expected stale.test A -> dig" >&2; cat "$WK_T/plan.tsv" >&2; exit 1; }
+if awk -F'\t' '$2=="A" && $3=="freshfar.test"{f=1} END{exit f?0:1}' "$WK_T/plan.tsv"; then
+	echo "warm keeper M4: freshfar.test A should be single-flight skipped" >&2; cat "$WK_T/plan.tsv" >&2; exit 1; fi
+colds="$(awk -F'\t' '$3=="cold.test"{n++} END{print n+0}' "$WK_T/plan.tsv")"
+[ "$colds" = 3 ] || { echo "warm keeper M4: cold.test should get 3 digs, got $colds" >&2; exit 1; }
+
+# Cold-expiry test: one genuinely-used, one self-warmed, one already at 14 days.
+WK_E="$(mktemp -d)"; : > "$WK_E/.expiry-check"
+NOW_E="$(date +%s)"; NOW_MS=$((NOW_E*1000))
+python3 - "$NOW_MS" > "$WK_E/records.json" 2>/dev/null <<'PY'
+import json,sys
+now=int(sys.argv[1])
+def r(n,a): return {"id":1,"created_at_ms":now-a*1000,"questions_json":[{"name":n+".","qtype":"A"}]}
+print(json.dumps({"ok":True,"next_cursor":"","records":[r("used.test",3600),r("warmed.test",120),r("cold14.test",100000)]}))
+PY
+printf 'used.test\nwarmed.test\ncold14.test\n' > "$WK_E/promoted.txt"
+printf 'warmed.test\t%d\n' $((NOW_E-120)) > "$WK_E/warm-stamp.tsv"
+printf 'cold14.test\t0\t14\t2026-12-16\nused.test\t0\t0\t2026-12-16\nwarmed.test\t0\t5\t2026-12-16\n' > "$WK_E/observations.tsv"
+WK_STATE_DIR="$WK_E" WK_FIXTURE_RECORDS="$WK_E/records.json" \
+	sh "$WK" --expiry >/dev/null 2>&1 || { echo "warm keeper --expiry failed" >&2; exit 1; }
+grep -q '^used.test$' "$WK_E/promoted.txt" || { echo "warm keeper expiry: used domain must stay" >&2; exit 1; }
+grep -q '^warmed.test$' "$WK_E/promoted.txt" || { echo "warm keeper expiry: self-warmed domain must stay" >&2; exit 1; }
+grep -q 'cold14.test' "$WK_E/promoted.txt" && { echo "warm keeper expiry: cold14 must be dropped" >&2; exit 1; }
+rm -rf "$WK_E"
+
 rm -rf "$WK_T"
 echo "ok   warm keeper phase-2 offline tests"
 # [regression guards] Three defects that only showed up on a real device.
