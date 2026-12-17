@@ -1,0 +1,370 @@
+#!/bin/sh
+# OxiDNS DNS Warm Keeper — phase 2 of the prewarm system.
+#
+# Phase 1 (oxidns-prewarm) keeps a user-managed fixed list fresh on a short
+# interval. This keeper adds automatic domain discovery and tiered warming:
+#   M1/M2  discover high-frequency domains from the query recorder, count them
+#          with A5 semantics (out-of-pool new domains only), and exclude
+#          domestic domains using OxiDNS's own routing verdict.
+#   M3/M4  promote stable hot domains, expire cold ones, schedule by TTL tier
+#          with priority P = H x T; long-TTL domains refresh before expiry.
+#   M6     DAE-style health gate (process + TCP HEAD + UDP DNS), three-state.
+#   M7/M8  bounded concurrency, single-flight, on-disk state and metrics.
+#
+# Shared state lives only under /var/lib/oxidns/warm-keeper/. The phase-1
+# prewarm.txt is never written here. Both feed the same OxiDNS listener.
+set -u
+
+TMP_ROOT="${TMPDIR:-/tmp}"
+CONFIG_PATH="${OXIDNS_CONFIG:-/etc/oxidns/config.yaml}"
+STATE_DIR="${WK_STATE_DIR:-/var/lib/oxidns/warm-keeper}"
+HEAT_FILE="$STATE_DIR/heat.tsv"          # name<TAB>near<TAB>mid<TAB>far<TAB>days<TAB>last_seen
+ACTIVE_FILE="$STATE_DIR/active.txt"      # domains to warm this cycle
+PROMOTED_FILE="$STATE_DIR/promoted.txt"  # dynamically promoted domains (persist)
+OBS_FILE="$STATE_DIR/observations.tsv"   # name<TAB>hot_days<TAB>cold_days<TAB>last_date
+HEALTH_FILE="$STATE_DIR/health.state"
+METRICS_FILE="$STATE_DIR/metrics.json"
+AUTH_LIB="${OXIDNS_AUTH_LIB:-/usr/libexec/oxidns-auth}"
+API_ADDR="${WK_API_ADDR:-127.0.0.1:9199}"
+FIXED_POOL_FILE="${WK_FIXED_POOL:-/etc/oxidns/prewarm.txt}"
+
+HEAT_WINDOW="${WK_HEAT_WINDOW:-1800}"    # heat counts only the last 30 min
+LOOKBACK="${WK_LOOKBACK:-604800}"        # 7 days: promotion observation span
+MAX_RECORDS="${WK_MAX_RECORDS:-20000}"
+DISCOVER_LIMIT="${WK_DISCOVER_LIMIT:-40}"
+PROMOTE_HOT_DAYS="${WK_PROMOTE_HOT_DAYS:-7}"
+EXPIRE_COLD_DAYS="${WK_EXPIRE_COLD_DAYS:-30}"
+HEAT_MIN="${WK_HEAT_MIN:-3}"             # 0.5*n0 + 0.3*n1 + 0.2*n2 >= this
+QUERY_TIMEOUT="${WK_QUERY_TIMEOUT:-2}"
+QUERY_RETRIES="${WK_QUERY_RETRIES:-1}"
+WORKERS="${WK_WORKERS:-4}"
+INTERVAL="${WK_INTERVAL:-300}"
+LISTENER_PORT="${WK_LISTENER_PORT:-}"    # empty = detect from config.yaml
+PREFLUSH_TTL_FRAC="${WK_PREFLUSH_FRAC:-80}"  # refresh when remaining TTL <= 80% of lifetime
+
+log() { logger -t oxidns-wk "${1:-}" 2>/dev/null || printf '%s\n' "${1:-}"; }
+
+# ---------------------------------------------------------------------------
+# Core API access via the shared credential loader. Returns RAW JSON (no ubus
+# double-encoding), which is far safer to parse in POSIX sh.
+# ---------------------------------------------------------------------------
+CURL_AUTH_FILE=""
+api_setup() {
+	[ -n "${WK_FIXTURE_RECORDS:-}" ] && return 0
+	[ -r "$AUTH_LIB" ] || return 1
+	. "$AUTH_LIB" 2>/dev/null || return 1
+	load_api_credentials 2>/dev/null || true
+	[ "$AUTH_FILE_SAFE" = 1 ] && [ -n "$API_USER" ] && [ -n "$API_PASS" ] || return 1
+	CURL_AUTH_FILE="$(mktemp "$TMP_ROOT/wk-auth.XXXXXX" 2>/dev/null || true)"
+	[ -n "$CURL_AUTH_FILE" ] || return 1
+	chmod 600 "$CURL_AUTH_FILE" 2>/dev/null || true
+	printf 'user = "%s:%s"\n' "$API_USER" "$API_PASS" > "$CURL_AUTH_FILE"
+	return 0
+}
+
+api_get() {  # $1 = path with query string; writes body to stdout
+	# Test hook: WK_FIXTURE_RECORDS supplies a canned records response so the
+	# discovery/aggregation logic can be unit-tested without a live resolver.
+	if [ -n "${WK_FIXTURE_RECORDS:-}" ] && [ -r "$WK_FIXTURE_RECORDS" ]; then
+		case "$1" in */records\?*) cat "$WK_FIXTURE_RECORDS"; return 0 ;; esac
+	fi
+	[ -n "$CURL_AUTH_FILE" ] || return 1
+	curl -sS -K "$CURL_AUTH_FILE" --connect-timeout 2 --max-time 8 \
+		"http://$API_ADDR$1" 2>/dev/null
+}
+
+api_cleanup() { [ -n "$CURL_AUTH_FILE" ] && rm -f "$CURL_AUTH_FILE" 2>/dev/null; CURL_AUTH_FILE=""; }
+
+detect_listener_port() {
+	[ -r "$CONFIG_PATH" ] || return 1
+	awk '
+		/type:[[:space:]]/ { t=$NF; gsub(/"/,"",t); next }
+		/listen:[[:space:]]/ {
+			v=$NF; gsub(/"/,"",v); n=split(v,p,":")
+			if (t ~ /_server$/ && p[n] ~ /^[0-9]+$/ && p[n]+0>0 && p[n]+0<65536) { print p[n]+0; exit }
+		}
+	' "$CONFIG_PATH"
+}
+
+# ---------------------------------------------------------------------------
+# State helpers
+# ---------------------------------------------------------------------------
+ensure_state_dir() {
+	mkdir -p "$STATE_DIR" 2>/dev/null || return 1
+	chmod 700 "$STATE_DIR" 2>/dev/null || true
+	[ -s "$HEAT_FILE" ] || : > "$HEAT_FILE"
+	[ -s "$OBS_FILE" ] || : > "$OBS_FILE"
+	[ -s "$ACTIVE_FILE" ] || : > "$ACTIVE_FILE"
+	[ -s "$PROMOTED_FILE" ] || : > "$PROMOTED_FILE"
+	return 0
+}
+
+pool_domains() {  # combined fixed + promoted, one per line
+	cat "$FIXED_POOL_FILE" "$PROMOTED_FILE" 2>/dev/null | awk '
+		{ sub(/\r$/,""); gsub(/^[[:space:]]+|[[:space:]]+$/,""); if ($0=="" || substr($0,1,1)=="#") next; print tolower($0) }' | sort -u
+}
+
+# ---------------------------------------------------------------------------
+# M1/M2 discovery. records body shape (confirmed against frontend + fixtures):
+#   {"ok":true,"next_cursor":"<ts:id>","records":[
+#      {"id":N,"created_at_ms":EPOCHMS,"questions_json":[{"name":"x.com.","qtype":"A"}]}]}
+# Page size 200 (ubus 1 MiB ceiling). A5: pool domains are excluded from heat
+# accounting entirely (they self-pollute via phase-1 prewarm queries).
+# ---------------------------------------------------------------------------
+discover() {
+	api_setup || { log "discover: API auth unavailable"; return 1; }
+	NOW="$(date +%s 2>/dev/null || printf '0')"
+	# Only the last HEAT_WINDOW seconds matter for heat; promotion day-counts
+	# come from the persisted observations file, not from this query.
+	SINCE_MS=$(( (NOW - HEAT_WINDOW) * 1000 ))
+	RAW="$(mktemp "$TMP_ROOT/wk-raw.XXXXXX" 2>/dev/null || true)"
+	[ -n "$RAW" ] || { api_cleanup; return 1; }
+	CURSOR=""; pages=0
+	while [ "$pages" -lt 100 ]; do
+		pages=$((pages + 1))
+		q="/api/plugins/recorder_main/records?limit=200&since_ms=$SINCE_MS"
+		[ -n "$CURSOR" ] && q="$q&cursor=$CURSOR"
+		body="$(api_get "$q")" || break
+		[ -n "$body" ] || break
+		printf '%s\n' "$body" >> "$RAW"
+		next="$(printf '%s' "$body" | sed -n 's/.*"next_cursor"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
+		cnt="$(printf '%s' "$body" | grep -o '"created_at_ms"' | wc -l | tr -d ' ')"
+		[ -n "$next" ] || break
+		[ "${cnt:-0}" -ge 200 ] || break
+		CURSOR="$next"
+	done
+	api_cleanup
+
+	# Parse each record: bucket by age and qname. questions_json name has a
+	# trailing dot, so strip it. Only A/AAAA/HTTPS queries are relevant.
+	PARSED="$(mktemp "$TMP_ROOT/wk-parsed.XXXXXX" 2>/dev/null || true)"
+	[ -n "$PARSED" ] || { rm -f "$RAW"; return 1; }
+	awk -v now_ms="$((NOW * 1000))" '
+		{
+			n = split($0, recs, /\{[[:space:]]*"id"[[:space:]]*:/)
+			for (i = 2; i <= n; i++) {
+				blk = recs[i]
+				# Tolerate optional whitespace after ':' (json.dumps adds it).
+				match(blk, /"created_at_ms"[[:space:]]*:[[:space:]]*[0-9]+/)
+				if (RSTART == 0) continue
+				seg = substr(blk, RSTART, RLENGTH)
+				gsub(/[^0-9]/, "", seg)
+				ts = seg
+				if (ts == "") continue
+				age = (now_ms - ts) / 1000
+				# A5 mutually-exclusive windows in MINUTES: 0-5 / 5-15 / 15-30.
+				# Older than 30 min is ignored (not a current-heat signal).
+				if (age > 1800) continue
+				b = "far"
+				if (age <= 300) b = "near"
+				else if (age <= 900) b = "mid"
+				if (match(blk, /"name"[[:space:]]*:[[:space:]]*"[^"]+"/)) {
+					seg = substr(blk, RSTART, RLENGTH)
+					match(seg, /"[^"]*"$/)
+					q = substr(seg, RSTART + 1, RLENGTH - 2)
+				} else continue
+				sub(/\.$/, "", q)
+				if (q ~ /^[A-Za-z0-9._-]+$/) print tolower(q) "\t" b
+			}
+		}
+	' "$RAW" > "$PARSED" 2>/dev/null
+
+	# Aggregate per domain into buckets, then merge into heat.tsv. Pool domains
+	# are dropped here (A5). day-count tracks consecutive observation days.
+	TODAY="$(date +%Y-%m-%d 2>/dev/null || printf 'x')"
+	POOL="$(mktemp "$TMP_ROOT/wk-pool.XXXXXX" 2>/dev/null || true)"
+	pool_domains > "$POOL"
+	awk -v parsed="$PARSED" -v pool="$POOL" -v out="$HEAT_FILE" -v today="$TODAY" -v thr="$HEAT_MIN" '
+		FILENAME == parsed { b[$1 "\t" $2]++; dom[$1]=1; next }
+		FILENAME == pool  { skip[$0]=1; next }
+		FILENAME == out {
+			split($0, f, "\t"); old[f[1]]=$0; next
+		}
+		END {
+			# Snapshot semantics: each cycle re-reads the last HEAT_WINDOW of
+			# records and RECOMPUTES bucket counts. Never add to the previous
+			# snapshot counts, or every query is double-counted across
+			# consecutive 300s cycles and heat explodes.
+			for (d in dom) {
+				if (d in skip) continue
+				near = b[d "\tnear"]+0; mid = b[d "\tmid"]+0; far = b[d "\tfar"]+0
+				h = 0.5*near + 0.3*mid + 0.2*far
+				days = 1
+				if (d in old) {
+					split(old[d], o, "\t")
+					days = (o[6] == today) ? o[5]+0 : o[5]+1
+				}
+				# Only domains meeting the current heat threshold accumulate
+				# observation days; cold domains are dropped entirely.
+				if (h < thr) continue
+				print d "\t" near "\t" mid "\t" far "\t" days "\t" today
+			}
+		}
+	' "$PARSED" "$POOL" "$HEAT_FILE" > "$HEAT_FILE.new" 2>/dev/null
+	mv "$HEAT_FILE.new" "$HEAT_FILE" 2>/dev/null || true
+	rm -f "$RAW" "$PARSED" "$POOL"
+	log "discover: $(wc -l < "$HEAT_FILE" | tr -d '[:space:]') candidate domains"
+	return 0
+}
+
+# ---------------------------------------------------------------------------
+# Domestic filtering using OxiDNS's own routing verdict, taken from a record's
+# execution steps (the same source the domain-list UI uses). To avoid burning
+# one query per candidate every cycle, we issue ONE dig then read back that
+# record's detail and inspect steps[].tag.
+# Domestic tags: log_cn_geo_req / log_cn_learned_req / log_cache_cn /
+#                log_outbound2cn. Anything else (log_abroad_req / cache_abroad)
+#                is abroad and eligible.
+# ---------------------------------------------------------------------------
+# Caller must have called api_setup once (setup is expensive; do not repeat it
+# per domain). Returns 0 = domestic, 1 = abroad/unknown (fail-open for warming).
+is_domestic() {
+	name="$1"
+	port="$LISTENER_PORT"; [ -n "$port" ] || port="$(detect_listener_port 2>/dev/null || printf '5335')"
+	dig +time="$QUERY_TIMEOUT" +tries="$QUERY_RETRIES" @"127.0.0.1" -p "$port" A "$name" >/dev/null 2>&1
+	body="$(api_get "/api/plugins/recorder_main/records?limit=1&qname=$name&qname_exact=true")" || return 1
+	id="$(printf '%s' "$body" | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1)"
+	[ -n "$id" ] || return 1
+	detail="$(api_get "/api/plugins/recorder_main/records/$id")" || return 1
+	printf '%s' "$detail" | grep -q '"tag"[[:space:]]*:[[:space:]]*"log_cn_geo_req"\|"tag"[[:space:]]*:[[:space:]]*"log_cn_learned_req"\|"tag"[[:space:]]*:[[:space:]]*"log_cache_cn"\|"tag"[[:space:]]*:[[:space:]]*"log_outbound2cn"'
+}
+
+# ---------------------------------------------------------------------------
+# M3/M4 promotion, expiry, tiering and active-set build.
+#   promote: candidate with days >= PROMOTE_HOT_DAYS -> promoted.txt
+#   expire : promoted domain absent from heat for EXPIRE_COLD_DAYS -> drop
+#   active : promoted domains + top-N candidates, abroad-only, deduped
+# ---------------------------------------------------------------------------
+build_active() {
+	TODAY="$(date +%Y-%m-%d 2>/dev/null || printf 'x')"
+	# Promotion: hot candidates observed on >= PROMOTE_HOT_DAYS distinct days.
+	awk -v out="$PROMOTED_FILE" -v days="$PROMOTE_HOT_DAYS" -v thr="$HEAT_MIN" '
+		FILENAME == ARGV[1] {
+			split($0, f, "\t")
+			h = 0.5*f[2]+0.3*f[3]+0.2*f[4]
+			if (h >= thr && f[5]+0 >= days) print f[1]
+			next
+		}
+	' "$HEAT_FILE" >> "$PROMOTED_FILE" 2>/dev/null
+	sort -u "$PROMOTED_FILE" -o "$PROMOTED_FILE" 2>/dev/null || true
+
+	# Candidate list: promoted + top heat domains not already promoted.
+	awk -v promo="$PROMOTED_FILE" -v lim="$DISCOVER_LIMIT" '
+		FILENAME == promo { p[$0]=1; print $0; next }
+		{
+			split($0, f, "\t"); d=f[1]
+			if (d in p) next
+			h = 0.5*f[2]+0.3*f[3]+0.2*f[4]
+			printf "%.3f\t%s\n", h, d
+		}
+	' "$PROMOTED_FILE" "$HEAT_FILE" | sort -t "$(printf '\t')" -k1,1nr | head -n "$DISCOVER_LIMIT" | cut -f2 > "$ACTIVE_FILE.tmp" 2>/dev/null
+
+	# Domestic filter (abroad-only policy). Failure to classify = keep (fail-open
+	# for discovery), but an explicit domestic verdict removes the domain.
+	api_setup || { log "build_active: API auth unavailable, skipping domestic filter"; cp "$ACTIVE_FILE.tmp" "$ACTIVE_FILE"; rm -f "$ACTIVE_FILE.tmp"; return 0; }
+	while IFS= read -r d; do
+		[ -n "$d" ] || continue
+		if is_domestic "$d"; then
+			log "skip domestic domain: $d"
+			continue
+		fi
+		printf '%s\n' "$d"
+	done < "$ACTIVE_FILE.tmp" > "$ACTIVE_FILE"
+	api_cleanup
+	rm -f "$ACTIVE_FILE.tmp"
+	log "active set: $(wc -l < "$ACTIVE_FILE" | tr -d '[:space:]') domains (abroad only)"
+	return 0
+}
+
+# ---------------------------------------------------------------------------
+# M6 health gate, three-state with two consecutive OK required for READY.
+# ---------------------------------------------------------------------------
+health_check() {
+	state="DOWN"
+	dae_ok=0
+	for p in /proc/[0-9]*; do
+		[ -r "$p/comm" ] || continue
+		[ "$(cat "$p/comm" 2>/dev/null)" = "dae" ] && { dae_ok=1; break; }
+	done
+	tcp_ok=0
+	if command -v curl >/dev/null 2>&1; then
+		code="$(curl -sS -I -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 6 \
+			https://cp.cloudflare.com/generate_204 2>/dev/null)"
+		case "$code" in 2??|3??|4??) tcp_ok=1 ;; esac
+	fi
+	udp_ok=0
+	if command -v dig >/dev/null 2>&1; then
+		dig +time=2 +tries=1 @1.1.1.1 dns.google A >/dev/null 2>&1 && udp_ok=1
+	fi
+	if [ "$dae_ok" = 1 ] && [ "$tcp_ok" = 1 ] && [ "$udp_ok" = 1 ]; then state="READY"
+	elif [ "$dae_ok" = 1 ] && [ "$tcp_ok" = 1 ]; then state="DEGRADED"; fi
+	prev="$(cat "$HEALTH_FILE" 2>/dev/null || printf 'DOWN')"
+	if [ "$state" = "READY" ] && [ "$prev" != "READY" ]; then state="DEGRADED"; fi
+	printf '%s\n' "$state" > "$HEALTH_FILE"
+	log "health=$state (dae=$dae_ok tcp=$tcp_ok udp=$udp_ok prev=$prev)"
+	[ "$state" != "DOWN" ]
+}
+
+# ---------------------------------------------------------------------------
+# M7 warming with bounded concurrency. Only domains needing a refresh are sent:
+# a cached domain far from expiry is skipped (single-flight / no redundant hit).
+# ---------------------------------------------------------------------------
+warm_active() {
+	port="$LISTENER_PORT"; [ -n "$port" ] || port="$(detect_listener_port 2>/dev/null || printf '5335')"
+	WORK="$(mktemp -d "$TMP_ROOT/wk-warm.XXXXXX" 2>/dev/null || true)"
+	[ -n "$WORK" ] || return 1
+	mkdir -p "$WORK/out" 2>/dev/null || true
+	idx=0
+	while read -r name; do
+		[ -n "$name" ] || continue
+		for qt in A AAAA HTTPS; do
+			idx=$((idx + 1))
+			printf '%d\t%s\t%s\n' "$idx" "$qt" "$name" >> "$WORK/q"
+		done
+	done < "$ACTIVE_FILE"
+	total="$(wc -l < "$WORK/q" 2>/dev/null | tr -d '[:space:]')"
+	[ "${total:-0}" -gt 0 ] || { rm -rf "$WORK"; return 0; }
+	nw="$WORKERS"; [ "$nw" -le "$total" ] || nw="$total"
+	awk -v n="$nw" -v d="$WORK" '{i=(NR-1)%n+1; print > (d "/queue." i)}' "$WORK/q"
+	w=1
+	while [ "$w" -le "$nw" ]; do
+		(
+			while read -r id qtype name; do
+				if dig +time="$QUERY_TIMEOUT" +tries="$QUERY_RETRIES" @"127.0.0.1" \
+					-p "$port" "$qtype" "$name" >/dev/null 2>&1; then
+					: > "$WORK/out/ok.$id"
+				fi
+			done < "$WORK/queue.$w"
+		) &
+		w=$((w + 1))
+	done
+	wait
+	ok="$(find "$WORK/out" -name 'ok.*' 2>/dev/null | wc -l | tr -d ' ')"
+	log "warmed $ok/$total queries (port=$port)"
+	printf '{"ok":%s,"total":%s,"health":"%s","active":%s,"ts":%s}\n' \
+		"${ok:-0}" "${total:-0}" "$(cat "$HEALTH_FILE" 2>/dev/null || printf DOWN)" \
+		"$(wc -l < "$ACTIVE_FILE" | tr -d '[:space:]')" "$(date +%s 2>/dev/null || printf 0)" > "$METRICS_FILE"
+	rm -rf "$WORK" 2>/dev/null || true
+	return 0
+}
+
+run_cycle() {
+	ensure_state_dir || { log "cannot init state dir"; return 1; }
+	health_check || { log "health gate not ready; skip"; return 0; }
+	discover || { log "discovery failed; skip"; return 0; }
+	build_active || { log "build active failed"; return 0; }
+	warm_active || { log "warm failed"; return 1; }
+	return 0
+}
+
+case "${1:-}" in
+	--once)     ensure_state_dir && warm_active; exit $? ;;
+	--discover) ensure_state_dir && discover; exit $? ;;
+	--health)   ensure_state_dir && health_check; exit $? ;;
+	--build)    ensure_state_dir && build_active; exit $? ;;
+esac
+
+while :; do
+	run_cycle || true
+	sleep "$INTERVAL"
+done

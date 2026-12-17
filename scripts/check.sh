@@ -1131,6 +1131,46 @@ grep -q 'PREWARM_INTERVAL=300' root/usr/libexec/rpcd/luci.oxidns
 # the option so later config.yaml changes are picked up automatically.
 grep -q 'uci -q delete oxidns.prewarm.port' root/usr/libexec/rpcd/luci.oxidns
 grep -q 'CLEAR_PORT=1' root/usr/libexec/rpcd/luci.oxidns
+# --- Warm Keeper (phase 2) structural guards ---
+WK=root/usr/libexec/oxidns-warm-keeper
+test -x "$WK" || { echo "warm keeper script missing/not executable" >&2; exit 1; }
+sh -n "$WK" || { echo "warm keeper syntax error" >&2; exit 1; }
+grep -q 'WARM_KEEPER_BIN' root/etc/init.d/oxidns
+grep -q 'oxidns-warm-keeper' scripts/build-luci-package.sh
+# A5: pool domains must be excluded from heat; domestic verdict tags present.
+grep -q 'd in skip' "$WK"
+grep -q 'log_cn_geo_req' "$WK"
+# Offline functional test: A5 exclusion + minute buckets + heat threshold.
+# Build a fixture relative to NOW so the 0-5/5-15/15-30 min windows are stable.
+WK_T="$(mktemp -d)"
+NOW_S="$(date +%s)"
+python3 - "$NOW_S" > "$WK_T/fixture.json" 2>/dev/null <<'PY'
+import json,sys
+now_ms=int(sys.argv[1])*1000; recs=[]
+def add(name,age_s):
+	recs.append({"id":len(recs)+1,"created_at_ms":now_ms-age_s*1000,"questions_json":[{"name":name+".","qtype":"HTTPS"}]})
+for i in range(12): add("github.com",60+i)   # in pool -> excluded
+for i in range(10): add("chatgpt.com",60+i)  # pool-external near -> heat 5.0
+for i in range(4): add("cloudflare.com",600+i)  # mid -> heat 1.2, below 3
+print(json.dumps({"ok":True,"next_cursor":"","records":recs}))
+PY
+printf 'github.com\ngoogle.com\n' > "$WK_T/pool.txt"
+WK_STATE_DIR="$WK_T/state" WK_FIXTURE_RECORDS="$WK_T/fixture.json" WK_FIXED_POOL="$WK_T/pool.txt" \
+	sh "$WK" --discover >/dev/null 2>&1 || { echo "warm keeper discover failed" >&2; exit 1; }
+grep -q '^chatgpt.com	10	0	0' "$WK_T/state/heat.tsv" || \
+	{ echo "warm keeper A5/bucket test: expected chatgpt.com near=10" >&2; cat "$WK_T/state/heat.tsv" >&2; exit 1; }
+grep -q 'github.com' "$WK_T/state/heat.tsv" && \
+	{ echo "warm keeper A5 test: pool domain github.com must be excluded" >&2; exit 1; }
+grep -q 'cloudflare.com' "$WK_T/state/heat.tsv" && \
+	{ echo "warm keeper heat threshold test: cloudflare.com below 3 must be dropped" >&2; exit 1; }
+# Promotion after N hot days.
+printf 'chatgpt.com	10	0	0	7	2026-12-17\n' > "$WK_T/state/heat.tsv"
+WK_STATE_DIR="$WK_T/state" WK_FIXTURE_RECORDS="$WK_T/fixture.json" WK_FIXED_POOL="$WK_T/pool.txt" \
+	sh "$WK" --build >/dev/null 2>&1 || { echo "warm keeper build failed" >&2; exit 1; }
+grep -q '^chatgpt.com$' "$WK_T/state/promoted.txt" || \
+	{ echo "warm keeper promotion test: chatgpt.com should be promoted" >&2; exit 1; }
+rm -rf "$WK_T"
+echo "ok   warm keeper phase-2 offline tests"
 # [regression guards] Three defects that only showed up on a real device.
 # 1) version_sort() compared in the wrong direction, so `version_sort | tail -n 1`
 #    picked the OLDEST rules tag whenever `sort -V` was unavailable (busybox).
