@@ -171,7 +171,7 @@ function savePrewarm() {
 	if (port === null)
 		return Promise.resolve();
 
-	var interval = numericField('oxidns-prewarm-interval', 1200, 0, 86400);
+	var interval = numericField('oxidns-prewarm-interval', 300, 0, 86400);
 	if (interval === null)
 		return Promise.resolve();
 	/* The backend accepts 0 (once) or 60..86400. Reject 1..59 here so the
@@ -260,7 +260,7 @@ return baseclass.extend({
 		var lazyTtl = settings.lazy_cache_ttl || '';
 		var interval = parseInt(settings.interval, 10);
 		if (isNaN(interval))
-			interval = 1200;
+			interval = 300;
 
 		// Advanced target fields: empty / auto means "follow config.yaml".
 		// Show the resolved value in the label so the operator knows what auto

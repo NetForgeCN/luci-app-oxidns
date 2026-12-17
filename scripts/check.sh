@@ -1121,11 +1121,12 @@ if grep -q 'refreshed \$OK_COUNT' root/usr/libexec/oxidns-prewarm; then
 	echo "prewarm must not claim 'refreshed' — a dig reply may be a cache hit" >&2
 	exit 1
 fi
-# The default period must stay below the bundled cache lazy_cache_ttl (1800s),
+# The default period must stay below the bundled cache lazy_cache_ttl (900s),
 # otherwise entries expire before the next pass and leave a cold gap.
-grep -q "option interval '1200'" root/etc/config/oxidns
-grep -q 'INTERVAL=1200' root/usr/libexec/oxidns-prewarm
-grep -q 'PREWARM_INTERVAL=1200' root/usr/libexec/rpcd/luci.oxidns
+# 300 = 900/3: tolerates 2 failed passes, stale age bounded to 15 minutes.
+grep -q "option interval '300'" root/etc/config/oxidns
+grep -q 'INTERVAL=300' root/usr/libexec/oxidns-prewarm
+grep -q 'PREWARM_INTERVAL=300' root/usr/libexec/rpcd/luci.oxidns
 # An empty/0 protocol/server/port means "follow config": the backend deletes
 # the option so later config.yaml changes are picked up automatically.
 grep -q 'uci -q delete oxidns.prewarm.port' root/usr/libexec/rpcd/luci.oxidns

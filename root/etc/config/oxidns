@@ -34,6 +34,7 @@ config prewarm 'prewarm'
 	option protocol ''
 	option server ''
 	option port ''
-	# 预热周期需小于 cache 的 lazy_cache_ttl（模板为 1800 秒），否则条目在
-	# 下一轮预热前就过期，出现冷真空期。1200 秒落在 stale 窗口内可触发后台刷新。
-	option interval '1200'
+	# 预热周期需小于 cache 的 lazy_cache_ttl（模板为 900 秒），否则条目在
+	# 下一轮预热前就过期，出现冷真空期。300 秒落在 stale 窗口内可触发后台刷新。
+	# 900 = 3 x 300，可容忍连续 2 轮预热失败，陈旧上限 15 分钟。
+	option interval '300'

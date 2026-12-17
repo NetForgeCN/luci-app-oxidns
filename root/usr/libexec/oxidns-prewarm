@@ -38,10 +38,10 @@ ENABLED=1
 PROTOCOL=auto
 SERVER=
 PORT=
-# Keep the prewarm period below the cache's lazy_cache_ttl (1800s in the
+# Keep the prewarm period below the cache's lazy_cache_ttl (900s in the
 # bundled template) so each pass lands inside the stale window and triggers a
-# background refresh. 3000s left a 1200s cold gap.
-INTERVAL=1200
+# background refresh. 3000s left a cold gap; 300s = 900/3 tolerates 2 failed passes.
+INTERVAL=300
 # Two one-shot startup passes shortly after process start (boot reliability).
 # WAN / proxy may not be ready at t=0; these give a late network two more
 # chances. On a machine that was ready immediately they land inside the
@@ -260,7 +260,7 @@ load_settings() {
 	PROTOCOL=auto
 	SERVER=
 	PORT=
-	INTERVAL=1200
+	INTERVAL=300
 
 	command -v uci >/dev/null 2>&1 || {
 		# Even without uci, follow the listener instead of hardcoded values.
@@ -276,7 +276,7 @@ load_settings() {
 	PROTOCOL="$(uci -q get oxidns.prewarm.protocol 2>/dev/null || true)"
 	SERVER="$(uci -q get oxidns.prewarm.server 2>/dev/null || true)"
 	PORT="$(uci -q get oxidns.prewarm.port 2>/dev/null || true)"
-	INTERVAL="$(uci -q get oxidns.prewarm.interval 2>/dev/null || printf '1200')"
+	INTERVAL="$(uci -q get oxidns.prewarm.interval 2>/dev/null || printf '300')"
 
 	[ -n "$PROTOCOL" ] || PROTOCOL=auto
 	[ -n "$SERVER" ] || SERVER="$(detect_listener_server 2>/dev/null || true)"
@@ -313,11 +313,11 @@ load_settings() {
 	esac
 	[ -n "$PORT" ] || PORT=5333
 	case "$INTERVAL" in
-		''|*[!0-9]*) INTERVAL=1200 ;;
+		''|*[!0-9]*) INTERVAL=300 ;;
 		*)
 			# Mirror rpcd prewarm_save: 0 = run once, otherwise 60..86400.
 			if [ "$INTERVAL" -ne 0 ] && [ "$INTERVAL" -lt 60 ]; then
-				INTERVAL=1200
+				INTERVAL=300
 			elif [ "$INTERVAL" -gt 86400 ]; then
 				INTERVAL=86400
 			fi
