@@ -1168,7 +1168,7 @@ grep -q 'HEAT_DAYS_FILE' "$WK" || { echo "warm keeper: distinct-day history miss
 grep -qF 'keeper_dig A "$name" || return 2' "$WK" || { echo "warm keeper: classification must fail closed" >&2; exit 1; }
 grep -qF 'grep -q -x -F -- "$d" "$PROMOTED_FILE"' "$WK" || \
 	{ echo "warm keeper: promoted domains must not be re-classified" >&2; exit 1; }
-grep -qF 'fetch_ok=1' "$WK" || { echo "warm keeper: expiry day marker must wait for a successful fetch" >&2; exit 1; }
+grep -qF 'partial recorder snapshot; retry next cycle' "$WK" || { echo "warm keeper: expiry day marker must wait for a complete fetch" >&2; exit 1; }
 # Offline functional test: A5 exclusion + minute buckets + heat threshold.
 # Build a fixture relative to NOW so the 0-5/5-15/15-30 min windows are stable.
 WK_T="$(mktemp -d)"
@@ -1207,6 +1207,30 @@ grep -q 'observe_expiry()' "$WK" || { echo "warm keeper: observe_expiry missing"
 grep -q 'api_delete_entry()' "$WK" || { echo "warm keeper: api_delete_entry missing" >&2; exit 1; }
 grep -qF 'preflush dig failed, retry once' "$WK" || \
 	{ echo "warm keeper: preflush must retry after a successful delete when dig fails" >&2; exit 1; }
+# preflush DELETE needs the same auth context as the cache snapshot; a cleanup
+# inside load_cache_state() made every real preflush fail silently.
+grep -qF '[ -n "$CURL_AUTH_FILE" ] && return 0' "$WK" || \
+	{ echo "warm keeper: api_setup must reuse the auth file within a cycle" >&2; exit 1; }
+if awk '/^load_cache_state\(\)/{f=1} f{print} f&&/^}/{exit}' "$WK" | grep -q 'api_cleanup'; then
+	echo "warm keeper: load_cache_state must not drop auth before preflush" >&2; exit 1
+fi
+grep -qF 'preflush_planned' "$WK" || \
+	{ echo "warm keeper: planned/executed preflush metrics must be separated" >&2; exit 1; }
+# Partial pagination must never be treated as a complete snapshot.
+for wkn_fn in discover observe_expiry load_cache_state; do
+	awk -v fn="$wkn_fn" '$0 ~ "^" fn "\\(\\)" {f=1} f{print} f&&/^}/{exit}' "$WK" | \
+		grep -q 'complete=0' || \
+		{ echo "warm keeper: $wkn_fn must mark partial pagination" >&2; exit 1; }
+done
+# Health gate is path-based, not process-based.
+grep -qF 'health_local' root/usr/libexec/rpcd/luci.oxidns || \
+	{ echo "warm keeper status: health_local missing" >&2; exit 1; }
+if grep -q 'dae_ok' "$WK"; then
+	echo "warm keeper: DAE process health gate must be removed" >&2; exit 1
+fi
+if grep -q 'gate_dae_running' root/usr/libexec/oxidns-prewarm; then
+	echo "phase 1: DAE process readiness gate must be removed" >&2; exit 1
+fi
 # Correctness bug guards: trailing dot for qname_exact, pool fallback to default.
 grep -qF 'fqdn="$name."' "$WK" || { echo "warm keeper: is_domestic must append trailing dot" >&2; exit 1; }
 grep -qF 'FIXED_POOL_DEFAULT' "$WK" || { echo "warm keeper: fixed-pool fallback missing" >&2; exit 1; }
@@ -1223,10 +1247,11 @@ e=[
  {"id":"A1","domain":"freshfar.test","record_type":"A","ttl":600,"remaining_ttl":590,"fresh":True,"stale":False},
  {"id":"S1","domain":"stale.test","record_type":"A","ttl":300,"remaining_ttl":120,"fresh":False,"stale":True},
  {"id":"P1","domain":"preflush.test","record_type":"A","ttl":1925,"remaining_ttl":300,"fresh":True,"stale":False},
+ {"id":"F1","domain":"freshshort.test","record_type":"A","ttl":300,"remaining_ttl":10,"fresh":True,"stale":False},
 ]
 print(json.dumps({"ok":True,"entries":e,"next_cursor":"","total_entries":len(e)}))
 PY
-printf 'freshfar.test\nstale.test\npreflush.test\ncold.test\n' > "$WK_T/state/active.txt"
+printf 'freshfar.test\nstale.test\npreflush.test\ncold.test\nfreshshort.test\n' > "$WK_T/state/active.txt"
 : > "$WK_T/state/heat.tsv"
 WK_STATE_DIR="$WK_T/state" WK_FIXTURE_CACHE="$WK_T/cache.json" \
 	sh "$WK" --plan > "$WK_T/plan.tsv" 2>/dev/null || \
@@ -1237,8 +1262,8 @@ awk -F'\t' '$2=="A" && $3=="preflush.test" && $4=="preflush" && $5=="P1"{f=1} EN
 	{ echo "warm keeper M4: expected preflush.test A -> preflush P1" >&2; cat "$WK_T/plan.tsv" >&2; exit 1; }
 awk -F'\t' '$2=="A" && $3=="stale.test" && $4=="dig"{f=1} END{exit f?0:1}' "$WK_T/plan.tsv" || \
 	{ echo "warm keeper M4: expected stale.test A -> dig" >&2; cat "$WK_T/plan.tsv" >&2; exit 1; }
-if awk -F'\t' '$2=="A" && $3=="freshfar.test"{f=1} END{exit f?0:1}' "$WK_T/plan.tsv"; then
-	echo "warm keeper M4: freshfar.test A should be single-flight skipped" >&2; cat "$WK_T/plan.tsv" >&2; exit 1; fi
+if awk -F'\t' '$2=="A" && ($3=="freshfar.test" || $3=="freshshort.test"){f=1} END{exit f?0:1}' "$WK_T/plan.tsv"; then
+	echo "warm keeper M4: fresh entries inside the stale window must not be deleted/refreshed" >&2; cat "$WK_T/plan.tsv" >&2; exit 1; fi
 colds="$(awk -F'\t' '$3=="cold.test"{n++} END{print n+0}' "$WK_T/plan.tsv")"
 [ "$colds" = 3 ] || { echo "warm keeper M4: cold.test should get 3 digs, got $colds" >&2; exit 1; }
 
@@ -1307,15 +1332,15 @@ rm -rf "$WK_I"
 # on-disk state, and must degrade to a zero/DOWN snapshot on a fresh install.
 WK_S=$(mktemp -d "${TMPDIR:-/tmp}/wk-status.XXXXXX") || exit 1
 printf 'READY\n' > "$WK_S/health.state"
-printf 'dae=1 tcp=1 udp=1\n' > "$WK_S/health.detail"
-printf '2026-12-17\t2\t1\n' > "$WK_S/expiry.state"
+printf 'local=1 tcp=1 udp=1\n' > "$WK_S/health.detail"
+printf '2026-12-17\t2\t1\tCOMPLETE\n' > "$WK_S/expiry.state"
 printf 'github.com\nchatgpt.com\n' > "$WK_S/promoted.txt"
 printf 'github.com\n' > "$WK_S/active.txt"
 printf 'chatgpt.com\t10\t3\t1\t4\t2026-12-17\n' > "$WK_S/heat.tsv"
-printf '{"ok":42,"total":45,"health":"READY","active":1,"preflush":3,"ts":1797487200}\n' > "$WK_S/metrics.json"
+printf '{"ok":42,"total":45,"health":"READY","active":1,"preflush":3,"preflush_planned":5,"ts":1797487200}\n' > "$WK_S/metrics.json"
 WK_S_JSON="$(printf '{}\n' | OXIDNS_WK_STATE_DIR="$WK_S" \
 	sh root/usr/libexec/rpcd/luci.oxidns call warm_keeper_status 2>/dev/null)"
-printf '%s' "$WK_S_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["enabled"]==1 and d["health"]=="READY" and d["health_dae"]==1 and d["health_tcp"]==1 and d["health_udp"]==1 and d["last_expiry_date"]=="2026-12-17" and d["last_expiry_dropped"]==2 and d["active"]==1 and d["promoted"]==2 and d["last_warm_ok"]==42 and d["promoted_domains"][0]=="github.com" and d["top_heat"][0]["name"]=="chatgpt.com"' || \
+printf '%s' "$WK_S_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["enabled"]==1 and d["health"]=="READY" and d["health_local"]==1 and d["health_tcp"]==1 and d["health_udp"]==1 and d["last_expiry_date"]=="2026-12-17" and d["last_expiry_dropped"]==2 and d["last_expiry_state"]=="COMPLETE" and d["last_preflush"]==3 and d["last_preflush_planned"]==5 and d["active"]==1 and d["promoted"]==2 and d["last_warm_ok"]==42 and d["promoted_domains"][0]=="github.com" and d["top_heat"][0]["name"]=="chatgpt.com"' || \
 	{ echo "warm keeper status: unexpected snapshot: $WK_S_JSON" >&2; exit 1; }
 WK_EMPTY=$(mktemp -d "${TMPDIR:-/tmp}/wk-status-empty.XXXXXX") || exit 1
 WK_E_JSON="$(printf '{}\n' | OXIDNS_WK_STATE_DIR="$WK_EMPTY" \

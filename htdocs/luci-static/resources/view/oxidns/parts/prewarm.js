@@ -277,7 +277,9 @@ function warmKeeperStatusPanel(status) {
 	var lastOk = parseInt(status && status.last_warm_ok, 10) || 0;
 	var lastTotal = parseInt(status && status.last_warm_total, 10) || 0;
 	var lastPreflush = parseInt(status && status.last_preflush, 10) || 0;
+	var plannedPreflush = parseInt(status && status.last_preflush_planned, 10) || 0;
 	var lastRun = lastRunText(status && status.last_run);
+	var expiryState = (status && status.last_expiry_state) || '';
 	var promotedDomains = (status && Array.isArray(status.promoted_domains)) ? status.promoted_domains : [];
 	var topHeat = (status && Array.isArray(status.top_heat)) ? status.top_heat : [];
 	/* rpcd emits these as 0/1 numbers; accept booleans too for older fixtures. */
@@ -286,7 +288,7 @@ function warmKeeperStatusPanel(status) {
 	}
 	var enabled = !!(status && isOn(status.enabled));
 	var running = !!(status && isOn(status.running));
-	var daeOk = !!(status && isOn(status.health_dae));
+	var localOk = !!(status && isOn(status.health_local));
 	var tcpOk = !!(status && isOn(status.health_tcp));
 	var udpOk = !!(status && isOn(status.health_udp));
 	var expiryDate = (status && status.last_expiry_date) || '';
@@ -311,14 +313,15 @@ function warmKeeperStatusPanel(status) {
 			row(_('Health'), E('span', { 'class': warmHealthClass(health) }, healthLabel)),
 			row(_('Health checks'),
 				E('span', {}, '%s / %s / %s'.format(
-					daeOk ? 'dae' : '-', tcpOk ? 'TCP' : '-', udpOk ? 'UDP' : '-'))),
+					localOk ? 'local' : '-', tcpOk ? 'TCP' : '-', udpOk ? 'UDP' : '-'))),
 			row(_('Last cold-domain check'),
-				E('span', {}, expiryDate ? '%s / %s'.format(expiryDate, expiryDropped) : _('Never'))),
+				E('span', {}, expiryDate ? '%s / %s / %s'.format(expiryDate,
+					expiryDropped, expiryState || 'COMPLETE') : _('Never'))),
 			row(_('Active / promoted / candidates'),
 				E('span', {}, '%s / %s / %s'.format(active, promoted, heat))),
 			row(_('Last warm pass'),
 				E('span', {}, _('%s of %s queries, %s refreshed before expiry, at %s').format(
-					lastOk, lastTotal, lastPreflush, lastRun))),
+					lastOk, lastTotal, '%s/%s'.format(lastPreflush, plannedPreflush), lastRun))),
 			row(_('Promoted domains'), E('span', { 'class': 'oxidns-mono-input' }, promotedText)),
 			row(_('Hottest candidates'), E('span', { 'class': 'oxidns-mono-input' }, heatText))
 		]),

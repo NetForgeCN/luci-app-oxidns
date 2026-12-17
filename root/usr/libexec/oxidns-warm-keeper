@@ -8,7 +8,7 @@
 #          domestic domains using OxiDNS's own routing verdict.
 #   M3/M4  promote stable hot domains, expire cold ones, schedule by TTL tier
 #          with priority P = H x T; long-TTL domains refresh before expiry.
-#   M6     DAE-style health gate (process + TCP HEAD + UDP DNS), three-state.
+#   M6     health gate (local listener + TCP HEAD + UDP DNS), three-state.
 #   M7/M8  bounded concurrency, single-flight, on-disk state and metrics.
 #
 # Shared state lives only under /var/lib/oxidns/warm-keeper/. The phase-1
@@ -48,10 +48,41 @@ WORKERS="${WK_WORKERS:-4}"
 INTERVAL="${WK_INTERVAL:-300}"
 LISTENER_PORT="${WK_LISTENER_PORT:-}"    # empty = detect from config.yaml
 PREFLUSH_TTL_FRAC="${WK_PREFLUSH_FRAC:-80}"  # refresh when remaining TTL <= 80% of lifetime
+LAZY_TTL="${WK_LAZY_TTL:-}"               # empty = detect from config.yaml
+# Health probes are configurable so restricted networks are not misjudged.
+HEALTH_TCP_URL="${WK_HEALTH_TCP_URL:-https://cp.cloudflare.com/generate_204}"
+HEALTH_UDP_TARGETS="${WK_HEALTH_UDP_TARGETS:-1.1.1.1 8.8.8.8}"
+HEALTH_UDP_NAME="${WK_HEALTH_UDP_NAME:-dns.google}"
+HEALTH_PROBE_NAME="${WK_HEALTH_PROBE_NAME:-oxidns-health.invalid}"
 case "$HEAT_HISTORY_DAYS" in ''|*[!0-9]*) HEAT_HISTORY_DAYS=30 ;; esac
 [ "$HEAT_HISTORY_DAYS" -ge "$PROMOTE_HOT_DAYS" ] || HEAT_HISTORY_DAYS="$PROMOTE_HOT_DAYS"
+case "$PREFLUSH_TTL_FRAC" in ''|*[!0-9]*) PREFLUSH_TTL_FRAC=80 ;; esac
+[ "$PREFLUSH_TTL_FRAC" -ge 1 ] && [ "$PREFLUSH_TTL_FRAC" -le 99 ] || PREFLUSH_TTL_FRAC=80
 
 log() { logger -t oxidns-wk "${1:-}" 2>/dev/null || printf '%s\n' "${1:-}"; }
+
+# Small atomic writer for state files read concurrently by rpcd.
+write_state() {  # $1 = path, $2 = content
+	wst="$1"; [ -n "$wst" ] || return 1
+	wtmp="$wst.tmp.$$"
+	printf '%s\n' "$2" > "$wtmp" 2>/dev/null || return 1
+	mv "$wtmp" "$wst" 2>/dev/null || { rm -f "$wtmp" 2>/dev/null; return 1; }
+	return 0
+}
+
+# Effective stale window from the cache config. When TTL >= lazy_cache_ttl
+# there is NO stale window, so the only safe refresh is a pre-expiry delete.
+detect_lazy_ttl() {
+	[ -n "$LAZY_TTL" ] && { printf '%s\n' "$LAZY_TTL"; return 0; }
+	[ -r "$CONFIG_PATH" ] || return 1
+	awk '
+		/type:[[:space:]]/ { t = $NF; gsub(/"/, "", t); next }
+		t == "cache" && /lazy_cache_ttl:[[:space:]]/ {
+			v = $NF; gsub(/"/, "", v)
+			if (v ~ /^[0-9]+$/) { print v + 0; exit }
+		}
+	' "$CONFIG_PATH"
+}
 
 # ---------------------------------------------------------------------------
 # Core API access via the shared credential loader. Returns RAW JSON (no ubus
@@ -61,6 +92,7 @@ CURL_AUTH_FILE=""
 api_setup() {
 	# Any fixture mode short-circuits credential loading so offline tests run.
 	{ [ -n "${WK_FIXTURE_RECORDS:-}" ] || [ -n "${WK_FIXTURE_CACHE:-}" ] || [ -n "${WK_FIXTURE_DETAIL:-}" ]; } && return 0
+	[ -n "$CURL_AUTH_FILE" ] && return 0  # reuse the same auth context within a cycle
 	[ -r "$AUTH_LIB" ] || return 1
 	. "$AUTH_LIB" 2>/dev/null || return 1
 	load_api_credentials 2>/dev/null || true
@@ -192,21 +224,27 @@ discover() {
 	SINCE_MS=$(( (NOW - HEAT_WINDOW) * 1000 ))
 	RAW="$(mktemp "$TMP_ROOT/wk-raw.XXXXXX" 2>/dev/null || true)"
 	[ -n "$RAW" ] || { api_cleanup; return 1; }
-	CURSOR=""; pages=0
+	CURSOR=""; pages=0; complete=1
 	while [ "$pages" -lt 100 ]; do
 		pages=$((pages + 1))
 		q="/api/plugins/recorder_main/records?limit=200&since_ms=$SINCE_MS"
 		[ -n "$CURSOR" ] && q="$q&cursor=$CURSOR"
-		body="$(api_get "$q")" || break
-		[ -n "$body" ] || break
+		body="$(api_get "$q")" || { complete=0; break; }
+		[ -n "$body" ] || { complete=0; break; }
 		printf '%s\n' "$body" >> "$RAW"
 		next="$(printf '%s' "$body" | sed -n 's/.*"next_cursor"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
 		cnt="$(printf '%s' "$body" | grep -o '"created_at_ms"' | wc -l | tr -d ' ')"
+		if [ "$pages" -ge 100 ] && [ -n "$next" ]; then complete=0; fi
 		[ -n "$next" ] || break
 		[ "${cnt:-0}" -ge 200 ] || break
 		CURSOR="$next"
 	done
 	api_cleanup
+	if [ "$complete" != 1 ]; then
+		log "discover: partial recorder snapshot; keep previous heat state"
+		rm -f "$RAW"
+		return 1
+	fi
 
 	# Parse each record: bucket by age and qname. questions_json name has a
 	# trailing dot, so strip it. Only A/AAAA/HTTPS (TYPE65) queries are relevant
@@ -377,26 +415,27 @@ observe_expiry() {
 	SINCE_MS=$(( (NOW - 86400) * 1000 ))
 	RAW="$(mktemp "$TMP_ROOT/wk-exp-raw.XXXXXX" 2>/dev/null || true)"
 	[ -n "$RAW" ] || { api_cleanup; rm -rf "$WORK_EXP"; return 0; }
-	cursor=""; pages=0; fetch_ok=0
+	cursor=""; pages=0; complete=1
 	while [ "$pages" -lt 100 ]; do
 		pages=$((pages + 1))
 		q="/api/plugins/recorder_main/records?limit=200&since_ms=$SINCE_MS"
 		[ -n "$cursor" ] && q="$q&cursor=$cursor"
-		body="$(api_get "$q")" || break
-		[ -n "$body" ] || break
-		fetch_ok=1
+		body="$(api_get "$q")" || { complete=0; break; }
+		[ -n "$body" ] || { complete=0; break; }
 		printf '%s\n' "$body" >> "$RAW"
 		next="$(printf '%s' "$body" | sed -n 's/.*"next_cursor"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
 		cnt="$(printf '%s' "$body" | grep -o '"created_at_ms"' | wc -l | tr -d ' ')"
+		if [ "$pages" -ge 100 ] && [ -n "$next" ]; then complete=0; fi
 		[ -n "$next" ] || break
 		[ "${cnt:-0}" -ge 200 ] || break
 		cursor="$next"
 	done
 	api_cleanup
-	# Only mark the day as checked after at least one page was actually read;
-	# a transient API failure must be retried in the next cycle, not tomorrow.
-	if [ "$fetch_ok" != 1 ]; then
-		log "observe_expiry: no records fetched; retry next cycle"
+	# Never make expiry decisions from a partial 24h window: a transient API
+	# failure must be retried in the next cycle, not silently drop live domains.
+	if [ "$complete" != 1 ]; then
+		log "observe_expiry: partial recorder snapshot; retry next cycle"
+		write_state "$EXPIRY_STATE_FILE" "$TODAY	0	0	PARTIAL" 2>/dev/null || true
 		rm -f "$RAW"; rm -rf "$WORK_EXP"
 		return 0
 	fi
@@ -464,8 +503,8 @@ observe_expiry() {
 	mv "$OBS_FILE.new" "$OBS_FILE" 2>/dev/null || true
 	mv "$PROMOTED_FILE.new" "$PROMOTED_FILE" 2>/dev/null || true
 	dropped="$(grep -c '^DROP' "$WORK_EXP/decision" 2>/dev/null | tr -d ' ')"
-	printf '%s\n' "$TODAY" > "$STATE_DIR/.expiry-check"
-	printf '%s\t%s\t1\n' "$TODAY" "${dropped:-0}" > "$EXPIRY_STATE_FILE"
+	write_state "$STATE_DIR/.expiry-check" "$TODAY" || true
+	write_state "$EXPIRY_STATE_FILE" "$TODAY	${dropped:-0}	1	COMPLETE" || true
 	log "expiry check: dropped ${dropped:-0} cold promoted domains"
 	rm -f "$RAW"; rm -rf "$WORK_EXP"
 	return 0
@@ -545,28 +584,32 @@ build_active() {
 # ---------------------------------------------------------------------------
 health_check() {
 	state="DOWN"
-	dae_ok=0
-	for p in /proc/[0-9]*; do
-		[ -r "$p/comm" ] || continue
-		[ "$(cat "$p/comm" 2>/dev/null)" = "dae" ] && { dae_ok=1; break; }
-	done
+	port="$LISTENER_PORT"; [ -n "$port" ] || port="$(detect_listener_port 2>/dev/null || printf '5335')"
+	DIG_PORT="$port"
+	# The resolver we actually query must answer. No process-presence proxy:
+	# dae may be absent while OxiDNS still has working cached/upstream paths.
+	local_ok=0
+	keeper_dig A "$HEALTH_PROBE_NAME" >/dev/null 2>&1 && local_ok=1
 	tcp_ok=0
 	if command -v curl >/dev/null 2>&1; then
 		code="$(curl -sS -I -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 6 \
-			https://cp.cloudflare.com/generate_204 2>/dev/null)"
+			"$HEALTH_TCP_URL" 2>/dev/null)"
 		case "$code" in 2??|3??|4??) tcp_ok=1 ;; esac
 	fi
 	udp_ok=0
 	if command -v dig >/dev/null 2>&1; then
-		dig +time=2 +tries=1 @1.1.1.1 dns.google A >/dev/null 2>&1 && udp_ok=1
+		for target in $HEALTH_UDP_TARGETS; do
+			[ -n "$target" ] || continue
+			dig +time=2 +tries=1 @"$target" "$HEALTH_UDP_NAME" A >/dev/null 2>&1 && { udp_ok=1; break; }
+		done
 	fi
-	if [ "$dae_ok" = 1 ] && [ "$tcp_ok" = 1 ] && [ "$udp_ok" = 1 ]; then state="READY"
-	elif [ "$dae_ok" = 1 ] && [ "$tcp_ok" = 1 ]; then state="DEGRADED"; fi
+	if [ "$local_ok" = 1 ] && [ "$tcp_ok" = 1 ] && [ "$udp_ok" = 1 ]; then state="READY"
+	elif [ "$local_ok" = 1 ] && { [ "$tcp_ok" = 1 ] || [ "$udp_ok" = 1 ]; }; then state="DEGRADED"; fi
 	prev="$(cat "$HEALTH_FILE" 2>/dev/null || printf 'DOWN')"
 	if [ "$state" = "READY" ] && [ "$prev" != "READY" ]; then state="DEGRADED"; fi
-	printf '%s\n' "$state" > "$HEALTH_FILE"
-	printf 'dae=%s tcp=%s udp=%s\n' "$dae_ok" "$tcp_ok" "$udp_ok" > "$HEALTH_DETAIL_FILE"
-	log "health=$state (dae=$dae_ok tcp=$tcp_ok udp=$udp_ok prev=$prev)"
+	write_state "$HEALTH_FILE" "$state" || true
+	write_state "$HEALTH_DETAIL_FILE" "local=$local_ok tcp=$tcp_ok udp=$udp_ok" || true
+	log "health=$state (local=$local_ok tcp=$tcp_ok udp=$udp_ok prev=$prev)"
 	[ "$state" != "DOWN" ]
 }
 
@@ -585,14 +628,14 @@ health_check() {
 load_cache_state() {  # $1 = output index file
 	out="$1"
 	: > "$out"
-	api_setup || return 1
-	cursor=""; pages=0
+	api_setup || return 1  # auth is intentionally kept until the cycle ends
+	cursor=""; pages=0; complete=1
 	while [ "$pages" -lt 200 ]; do
 		pages=$((pages + 1))
 		q="/api/plugins/cache_main/entries?limit=200"
 		[ -n "$cursor" ] && q="$q&cursor=$cursor"
-		body="$(api_get "$q")" || break
-		[ -n "$body" ] || break
+		body="$(api_get "$q")" || { complete=0; break; }
+		[ -n "$body" ] || { complete=0; break; }
 		# Each entry is a {...} object; extract fields in a single awk pass.
 		printf '%s\n' "$body" | awk '
 			function str(s, key,   pat, seg) {
@@ -622,11 +665,12 @@ load_cache_state() {  # $1 = output index file
 		' >> "$out"
 		next="$(printf '%s' "$body" | sed -n 's/.*"next_cursor"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
 		cnt="$(printf '%s' "$body" | grep -o '"domain"[[:space:]]*:' | wc -l | tr -d ' ')"
+		if [ "$pages" -ge 200 ] && [ -n "$next" ]; then complete=0; fi
 		[ -n "$next" ] || break
 		[ "${cnt:-0}" -ge 200 ] || break
 		cursor="$next"
 	done
-	api_cleanup
+	[ "$complete" = 1 ] || { log "load_cache_state: partial snapshot; skip M4 scheduling"; return 1; }
 	return 0
 }
 
@@ -643,11 +687,16 @@ ttl_tier() {
 
 # Build the refresh plan. One line per query, five tab-separated fields:
 #   priority  qtype  domain  action  id
-# action = "dig" (stale or missing) | "preflush" (fresh but near expiry; the id
-# is the cache entry to delete first). A fresh, far-from-expiry entry emits
-# nothing (single-flight skip).
+# action = "dig" (stale/missing; no cache is deleted) | "preflush" (fresh AND
+# no stale window because TTL >= lazy_cache_ttl, so delete near expiry first).
+# Hybrid policy: TTL < lazy_cache_ttl leaves a valid fresh cache untouched and
+# refreshes only after it turns stale; TTL >= lazy_cache_ttl has no stale phase
+# and needs the pre-expiry delete to avoid a cold gap.
 plan_refresh() {  # $1 = cache index file, $2 = plan output
 	cache_idx="$1"; plan_out="$2"
+	cache_lazy="$(detect_lazy_ttl 2>/dev/null || printf '900')"
+	case "$cache_lazy" in ''|*[!0-9]*) cache_lazy=900 ;; esac
+	[ "$cache_lazy" -gt 0 ] || cache_lazy=900
 	: > "$plan_out"
 	# Correlate H (heat) per domain from heat.tsv. Promoted domains may be absent
 	# there (A5 excludes pool domains), so give them a floor heat of 1.
@@ -668,13 +717,18 @@ plan_refresh() {  # $1 = cache index file, $2 = plan output
 			id="$(printf '%s' "$row" | cut -f6)"
 			t="$(ttl_tier "$ttl")"
 			if [ "$fresh" = 1 ]; then
-				# Pre-expiry threshold: remaining <= ttl*(100-FRAC)/100. FRAC=80
-				# refreshes when ~20% of TTL remains. Requires a valid id to delete.
+				# TTL below the lazy window still has a stale phase: never
+				# delete a valid cache in Fresh. The next stale dig refreshes it.
+				if [ "$ttl" -lt "$cache_lazy" ]; then
+					continue
+				fi
+				# No stale phase: refresh before full expiry. FRAC=80 means
+				# ~20% of TTL remains. Requires a valid id to delete.
 				thresh=$(( ttl * (100 - PREFLUSH_TTL_FRAC) / 100 ))
 				if [ "$rem" -le "$thresh" ] && [ -n "$id" ]; then
 					printf '%s\t%s\t%s\tpreflush\t%s\n' "$t" "$qt" "$name" "$id"
 				fi
-				# fresh and not near expiry -> single-flight skip (emit nothing)
+				# fresh and not near expiry -> single-flight skip
 			else
 				# stale: a dig lands in the stale window and triggers a refresh.
 				printf '%s\t%s\t%s\tdig\t\n' "$t" "$qt" "$name"
@@ -720,8 +774,8 @@ warm_active() {
 	fi
 
 	total="$(wc -l < "$PLAN" 2>/dev/null | tr -d '[:space:]')"
-	pre="$(awk -F'\t' '$4=="preflush"{n++} END{print n+0}' "$PLAN")"
-	[ "${total:-0}" -gt 0 ] || { rm -rf "$WORK"; return 0; }
+	pre_plan="$(awk -F'\t' '$4=="preflush"{n++} END{print n+0}' "$PLAN")"
+	[ "${total:-0}" -gt 0 ] || { api_cleanup; rm -rf "$WORK"; return 0; }
 	nw="$WORKERS"; [ "$nw" -le "$total" ] || nw="$total"
 	DIG_PORT="$port"   # keeper_dig stamps every query it issues
 	awk -v n="$nw" -v d="$WORK" '{i=(NR-1)%n+1; print > (d "/queue." i)}' "$PLAN"
@@ -741,6 +795,7 @@ warm_active() {
 						log "preflush dig failed, retry once: $name $qtype"
 						keeper_dig "$qtype" "$name" || continue
 					fi
+					: > "$WORK/out/preok.$w.$qidx"
 				else
 					keeper_dig "$qtype" "$name" || continue
 				fi
@@ -751,10 +806,13 @@ warm_active() {
 	done
 	wait
 	ok="$(find "$WORK/out" -name 'ok.*' 2>/dev/null | wc -l | tr -d ' ')"
-	log "warmed $ok/$total queries (port=$port, preflush=${pre:-0})"
-	printf '{"ok":%s,"total":%s,"health":"%s","active":%s,"preflush":%s,"ts":%s}\n' \
+	pre_done="$(find "$WORK/out" -name 'preok.*' 2>/dev/null | wc -l | tr -d ' ')"
+	log "warmed $ok/$total queries (port=$port, preflush planned=${pre_plan:-0} done=${pre_done:-0})"
+	write_state "$METRICS_FILE" "$(printf '{"ok":%s,"total":%s,"health":"%s","active":%s,"preflush":%s,"preflush_planned":%s,"ts":%s}' \
 		"${ok:-0}" "${total:-0}" "$(cat "$HEALTH_FILE" 2>/dev/null || printf DOWN)" \
-		"$(wc -l < "$ACTIVE_FILE" | tr -d '[:space:]')" "${pre:-0}" "$(date +%s 2>/dev/null || printf 0)" > "$METRICS_FILE"
+		"$(wc -l < "$ACTIVE_FILE" | tr -d '[:space:]')" "${pre_done:-0}" "${pre_plan:-0}" \
+		"$(date +%s 2>/dev/null || printf 0)")" || true
+	api_cleanup
 	rm -rf "$WORK" 2>/dev/null || true
 	return 0
 }
@@ -780,7 +838,7 @@ case "${1:-}" in
 	--plan)     ensure_state_dir || exit 1
 	            P="$STATE_DIR/.plan.test"; I="$STATE_DIR/.idx.test"
 	            load_cache_state "$I" && plan_refresh "$I" "$P" && cat "$P"
-	            rc=$?; rm -f "$P" "$I"; exit $rc ;;
+	            rc=$?; api_cleanup; rm -f "$P" "$I"; exit $rc ;;
 esac
 
 # The UCI switch is read every loop, not only at process start. This makes a
