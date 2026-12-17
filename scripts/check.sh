@@ -1156,6 +1156,19 @@ grep -q 'emit_warm_keeper_status()' root/usr/libexec/rpcd/luci.oxidns
 grep -q '"warm_keeper_status":{}' root/usr/libexec/rpcd/luci.oxidns
 grep -q '"warm_keeper_status"' root/usr/share/rpcd/acl.d/luci-app-oxidns.json
 grep -q 'callWarmKeeperStatus' htdocs/luci-static/resources/view/oxidns/parts/prewarm.js
+# r53: save and Run now must reload the view so status/switch fields are re-read;
+# the success notice is carried across the reload and consumed on the next load.
+PW_JS='htdocs/luci-static/resources/view/oxidns/parts/prewarm.js'
+grep -q 'function reloadView(message)' "$PW_JS" || \
+	{ echo "prewarm: reloadView helper missing" >&2; exit 1; }
+[ "$(grep -c 'reloadView(' "$PW_JS")" -ge 3 ] || \
+	{ echo "prewarm: save and Run now must both trigger reloadView" >&2; exit 1; }
+grep -qF "sessionStorage.setItem('oxidns-prewarm-notice', message)" "$PW_JS" || \
+	{ echo "prewarm: success notice must survive reload" >&2; exit 1; }
+grep -qF "sessionStorage.getItem('oxidns-prewarm-notice')" "$PW_JS" || \
+	{ echo "prewarm: load() must consume the flash notice" >&2; exit 1; }
+grep -q 'settings.flash_notice' "$PW_JS" || \
+	{ echo "prewarm: render() must display the flash notice" >&2; exit 1; }
 # A5: pool domains must be excluded from heat; domestic verdict tags present.
 grep -q 'd in skip' "$WK"
 grep -q 'log_cn_geo_req' "$WK"
@@ -1169,6 +1182,10 @@ grep -qF 'keeper_dig A "$name" || return 2' "$WK" || { echo "warm keeper: classi
 grep -qF 'grep -q -x -F -- "$d" "$PROMOTED_FILE"' "$WK" || \
 	{ echo "warm keeper: promoted domains must not be re-classified" >&2; exit 1; }
 grep -qF 'partial recorder snapshot; retry next cycle' "$WK" || { echo "warm keeper: expiry day marker must wait for a complete fetch" >&2; exit 1; }
+# r53: an empty dynamic pool must still emit a heartbeat so the status panel
+# shows a real last-run time instead of "Never" (which looks like a dead keeper).
+grep -qF '0 entries scheduled; pool empty or all fresh' "$WK" || \
+	{ echo "warm keeper: empty pool must emit a metrics heartbeat" >&2; exit 1; }
 # Offline functional test: A5 exclusion + minute buckets + heat threshold.
 # Build a fixture relative to NOW so the 0-5/5-15/15-30 min windows are stable.
 WK_T="$(mktemp -d)"

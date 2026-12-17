@@ -1365,7 +1365,7 @@ msgstr ""
 msgid "Hottest candidates"
 msgstr ""
 
-msgid "This pool is discovered automatically from query history. Only foreign domains are warmed; the counters update each cycle."
+msgid "This pool is discovered automatically from query history every 5 minutes; only foreign domains are warmed. Run now prewarms the fixed list only and does not update this pool. Cold-domain cleanup runs once a day automatically and needs no manual action."
 msgstr ""
 
 msgid "Enable dynamic warm keeper"

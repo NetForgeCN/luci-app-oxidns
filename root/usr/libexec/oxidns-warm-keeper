@@ -775,7 +775,20 @@ warm_active() {
 
 	total="$(wc -l < "$PLAN" 2>/dev/null | tr -d '[:space:]')"
 	pre_plan="$(awk -F'\t' '$4=="preflush"{n++} END{print n+0}' "$PLAN")"
-	[ "${total:-0}" -gt 0 ] || { api_cleanup; rm -rf "$WORK"; return 0; }
+	if [ "${total:-0}" -eq 0 ]; then
+		# An empty dynamic pool is a legitimate steady state (no hot foreign
+		# candidates yet). Still record a heartbeat so the status panel shows a
+		# real "last run" time instead of "Never" — otherwise a healthy keeper
+		# looks like it never ran at all.
+		log "warm pass: 0 entries scheduled; pool empty or all fresh"
+		write_state "$METRICS_FILE" "$(printf '{"ok":0,"total":0,"health":"%s","active":%s,"preflush":0,"preflush_planned":0,"ts":%s}' \
+			"$(cat "$HEALTH_FILE" 2>/dev/null || printf DOWN)" \
+			"$(wc -l < "$ACTIVE_FILE" | tr -d '[:space:]')" \
+			"$(date +%s 2>/dev/null || printf 0)")" || true
+		api_cleanup
+		rm -rf "$WORK" 2>/dev/null || true
+		return 0
+	fi
 	nw="$WORKERS"; [ "$nw" -le "$total" ] || nw="$total"
 	DIG_PORT="$port"   # keeper_dig stamps every query it issues
 	awk -v n="$nw" -v d="$WORK" '{i=(NR-1)%n+1; print > (d "/queue." i)}' "$PLAN"

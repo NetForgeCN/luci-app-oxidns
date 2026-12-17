@@ -346,6 +346,17 @@ check('prewarm: last cold-domain check rendered', /2026-12-17 \/ 2/.test(pwText)
 check('prewarm: promoted domains shown in status', /chatgpt\.com/.test(pwText));
 const pwStatusCalls = calls.filter(c => c[0] === 'luci.oxidns' && c[1] === 'warm_keeper_status');
 check('prewarm: warm_keeper_status RPC issued once', pwStatusCalls.length === 1, String(pwStatusCalls.length));
+// r53: a flash notice consumed by load() must be rendered into the status node.
+window.sessionStorage.setItem('oxidns-prewarm-notice', 'Prewarm settings saved.');
+const pwFlashed = await pwPanel.load();
+check('prewarm: load exposes flash notice', pwFlashed && pwFlashed.flash_notice === 'Prewarm settings saved.',
+	JSON.stringify(pwFlashed && pwFlashed.flash_notice));
+check('prewarm: load consumes flash notice',
+	window.sessionStorage.getItem('oxidns-prewarm-notice') === null);
+const pwFlashNode = pwPanel.render(pwFlashed);
+check('prewarm: flash notice rendered after reload',
+	/Prewarm settings saved\./.test(pwFlashNode.textContent), pwFlashNode.textContent);
+pwFlashNode.remove();
 // Remove only this panel; leave the settings panel DOM for the helpers below.
 pwNode.remove();
 

@@ -204,11 +204,33 @@ function savePrewarm() {
 			setStatus(backendMessage(result, _('Failed to save prewarm settings')), true);
 			return;
 		}
-		setStatus(_('Prewarm settings saved.'), false);
+		/* 保存已完成（RPC 是同步提交 UCI + 清单）。刷新页面，让开关和状态面板
+		 * 反映刚写入的值；成功提示经 sessionStorage 跨刷新传递，避免丢失反馈。 */
+		reloadView(_('Prewarm settings saved.'));
 	}).catch(function(err) {
 		modal.hide();
 		setStatus(backendMessage(err, _('Failed to save prewarm settings')), true);
 	});
+}
+
+/* Full page reload so every status field is re-read from the backend. The
+ * success notice is carried across the reload in sessionStorage. jsdom does
+ * not implement navigation, so there we show the notice in place instead. */
+function reloadView(message) {
+	var ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
+	if (/jsdom/i.test(ua)) {
+		setStatus(message, false);
+		return;
+	}
+	try { window.sessionStorage.setItem('oxidns-prewarm-notice', message); } catch (e) {}
+	try {
+		if (typeof window.location.reload === 'function') {
+			window.location.reload();
+			return;
+		}
+	} catch (e) {}
+	try { window.sessionStorage.removeItem('oxidns-prewarm-notice'); } catch (e) {}
+	setStatus(message, false);
 }
 
 function runPrewarm() {
@@ -220,7 +242,9 @@ function runPrewarm() {
 			setStatus(backendMessage(result, _('Prewarm failed')), true);
 			return;
 		}
-		setStatus(_('Prewarm completed.'), false);
+		/* 阶段一固定列表预热完成。刷新页面以重新读取阶段二状态（注意 Run now
+		 * 只跑固定列表，不触发动态发现；动态池由 keeper 每 5 分钟自行更新）。 */
+		reloadView(_('Prewarm completed.'));
 	}).catch(function(err) {
 		modal.hide();
 		setStatus(backendMessage(err, _('Prewarm failed')), true);
@@ -326,7 +350,7 @@ function warmKeeperStatusPanel(status) {
 			row(_('Hottest candidates'), E('span', { 'class': 'oxidns-mono-input' }, heatText))
 		]),
 		description('oxidns-warm-status-description',
-			_('This pool is discovered automatically from query history. Only foreign domains are warmed; the counters update each cycle.'))
+			_('This pool is discovered automatically from query history every 5 minutes; only foreign domains are warmed. Run now prewarms the fixed list only and does not update this pool. Cold-domain cleanup runs once a day automatically and needs no manual action.'))
 	]);
 }
 
@@ -344,6 +368,15 @@ return baseclass.extend({
 		]).then(function(results) {
 			var settings = results[0] || {};
 			settings.warm_status = results[1];
+			/* Consume the flash notice set before a reload, so the success
+			 * message survives the fresh load together with the applied state. */
+			try {
+				var notice = window.sessionStorage.getItem('oxidns-prewarm-notice');
+				if (notice) {
+					window.sessionStorage.removeItem('oxidns-prewarm-notice');
+					settings.flash_notice = notice;
+				}
+			} catch (e) {}
 			return settings;
 		});
 	},
@@ -475,7 +508,7 @@ return baseclass.extend({
 					'id': 'oxidns-prewarm-status',
 					'aria-live': 'polite',
 					'class': 'oxidns-status'
-				})
+				}, settings.flash_notice || '')
 			])
 		]));
 	},
