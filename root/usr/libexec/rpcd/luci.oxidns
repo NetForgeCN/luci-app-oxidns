@@ -4210,6 +4210,48 @@ emit_warm_keeper_status() {
 		READY|DEGRADED|DOWN) ;;
 		*) WKSD_HEALTH=DOWN ;;
 	esac
+	# UCI switch and procd instance state are shown separately: a process may be
+	# running while disabled (self-gated), so "running" alone is misleading.
+	WKSD_ENABLED=1
+	if command -v uci >/dev/null 2>&1; then
+		WKSD_ENABLED="$(uci -q get oxidns.prewarm.warm_keeper 2>/dev/null || true)"
+		[ -n "$WKSD_ENABLED" ] || WKSD_ENABLED="$(uci -q get oxidns.prewarm.enabled 2>/dev/null || printf '1')"
+	fi
+	case "$WKSD_ENABLED" in
+		0|1) ;;
+		*) WKSD_ENABLED=1 ;;
+	esac
+	WKSD_RUNNING=0
+	for WKSD_PROC in /proc/[0-9]*; do
+		[ -r "$WKSD_PROC/cmdline" ] || continue
+		WKSD_CMD="$(tr '\0' ' ' < "$WKSD_PROC/cmdline" 2>/dev/null || true)"
+		case "$WKSD_CMD" in
+			*"/usr/libexec/oxidns-warm-keeper"*) WKSD_RUNNING=1; break ;;
+		esac
+	done
+	# Health sub-checks are written by the keeper on every cycle.
+	WKSD_DAE=0; WKSD_TCP=0; WKSD_UDP=0
+	if [ -r "$WKSD_STATE_DIR/health.detail" ]; then
+		case "$(cat "$WKSD_STATE_DIR/health.detail" 2>/dev/null)" in
+			*dae=1*) WKSD_DAE=1 ;;
+		esac
+		case "$(cat "$WKSD_STATE_DIR/health.detail" 2>/dev/null)" in
+			*tcp=1*) WKSD_TCP=1 ;;
+		esac
+		case "$(cat "$WKSD_STATE_DIR/health.detail" 2>/dev/null)" in
+			*udp=1*) WKSD_UDP=1 ;;
+		esac
+	fi
+	# Last cold-expiry run: date<TAB>dropped<TAB>ok.
+	WKSD_EXPIRY_DATE=''; WKSD_EXPIRY_DROPPED=0; WKSD_EXPIRY_OK=0
+	if [ -r "$WKSD_STATE_DIR/expiry.state" ]; then
+		WKSD_EXPIRY_LINE="$(cat "$WKSD_STATE_DIR/expiry.state" 2>/dev/null)"
+		WKSD_EXPIRY_DATE="$(printf '%s' "$WKSD_EXPIRY_LINE" | cut -f1)"
+		WKSD_EXPIRY_DROPPED="$(printf '%s' "$WKSD_EXPIRY_LINE" | cut -f2)"
+		WKSD_EXPIRY_OK="$(printf '%s' "$WKSD_EXPIRY_LINE" | cut -f3)"
+	fi
+	case "$WKSD_EXPIRY_DROPPED" in ''|*[!0-9]*) WKSD_EXPIRY_DROPPED=0 ;; esac
+	case "$WKSD_EXPIRY_OK" in ''|*[!0-9]*) WKSD_EXPIRY_OK=0 ;; esac
 	WKSD_ACTIVE=0; WKSD_PROMOTED=0; WKSD_HEAT=0
 	[ -f "$WKSD_STATE_DIR/active.txt" ] && \
 		WKSD_ACTIVE="$(wc -l < "$WKSD_STATE_DIR/active.txt" 2>/dev/null | awk '{print $1+0}')"
@@ -4257,12 +4299,19 @@ emit_warm_keeper_status() {
 
 	printf '{'
 	printf '"ok":true,'
-	printf '"health":'
+	printf '"enabled":%s,"running":%s' "$WKSD_ENABLED" "$WKSD_RUNNING"
+	printf ',"health":'
 	json_string "$WKSD_HEALTH"
+	printf ',"health_dae":%s,"health_tcp":%s,"health_udp":%s' \
+		"$WKSD_DAE" "$WKSD_TCP" "$WKSD_UDP"
 	printf ',"active":%s,"promoted":%s,"heat_candidates":%s' \
 		"${WKSD_ACTIVE:-0}" "${WKSD_PROMOTED:-0}" "${WKSD_HEAT:-0}"
 	printf ',"last_warm_ok":%s,"last_warm_total":%s,"last_preflush":%s,"last_run":%s' \
 		"${WKSD_LAST_OK:-0}" "${WKSD_LAST_TOTAL:-0}" "${WKSD_LAST_PREFLUSH:-0}" "${WKSD_LAST_TS:-0}"
+	printf ',"last_expiry_date":'
+	json_string "$WKSD_EXPIRY_DATE"
+	printf ',"last_expiry_dropped":%s,"last_expiry_ok":%s' \
+		"$WKSD_EXPIRY_DROPPED" "$WKSD_EXPIRY_OK"
 	printf ',"promoted_domains":[%s],"top_heat":[%s]' \
 		"$WKSD_PROMOTED_JSON" "$WKSD_HEAT_JSON"
 	printf '}\n'

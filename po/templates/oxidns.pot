@@ -1373,3 +1373,12 @@ msgstr ""
 
 msgid "Phase 2: discovers frequently queried foreign domains and warms them automatically. Independent of the fixed list above; turn it off to keep only fixed-domain prewarming."
 msgstr ""
+
+msgid "Switch / process"
+msgstr ""
+
+msgid "Health checks"
+msgstr ""
+
+msgid "Last cold-domain check"
+msgstr ""

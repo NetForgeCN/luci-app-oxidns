@@ -167,9 +167,11 @@ function ubusReply(obj, method, params) {
 		protocol: 'auto', server: '127.0.0.1', port: '5335', interval: '300',
 		listener_port: '5335', listener_server: '127.0.0.1', lazy_cache_ttl: '900',
 		content: 'github.com\n' };
-	case 'luci.oxidns.warm_keeper_status': return { ok: true, health: 'READY', active: 3,
-		promoted: 2, heat_candidates: 5, last_warm_ok: 8, last_warm_total: 9,
-		last_preflush: 1, last_run: 1760000000,
+	case 'luci.oxidns.warm_keeper_status': return { ok: true, enabled: true, running: true,
+		health: 'READY', health_dae: 1, health_tcp: 1, health_udp: 1,
+		active: 3, promoted: 2, heat_candidates: 5, last_warm_ok: 8, last_warm_total: 9,
+		last_preflush: 1, last_run: 1760000000, last_expiry_date: '2026-12-17',
+		last_expiry_dropped: 2, last_expiry_ok: 1,
 		promoted_domains: [ 'chatgpt.com', 'cloudflare.com' ],
 		top_heat: [ { name: 'chatgpt.com', heat: 6.1 } ] };
 	default: return { ok: true };
@@ -337,6 +339,9 @@ check('prewarm: warm keeper toggle reflects saved value',
 	document.getElementById('oxidns-prewarm-warm-keeper')?.checked === true);
 const pwText = document.getElementById('view').textContent;
 check('prewarm: dynamic pool status rendered', /Dynamic warm keeper status/.test(pwText));
+check('prewarm: switch and process state rendered', /Enabled \/ Running/.test(pwText), pwText);
+check('prewarm: health sub-checks rendered', /dae \/ TCP \/ UDP/.test(pwText), pwText);
+check('prewarm: last cold-domain check rendered', /2026-12-17 \/ 2/.test(pwText), pwText);
 check('prewarm: promoted domains shown in status', /chatgpt\.com/.test(pwText));
 const pwStatusCalls = calls.filter(c => c[0] === 'luci.oxidns' && c[1] === 'warm_keeper_status');
 check('prewarm: warm_keeper_status RPC issued once', pwStatusCalls.length === 1, String(pwStatusCalls.length));

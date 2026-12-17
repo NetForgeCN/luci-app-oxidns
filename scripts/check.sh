@@ -1141,6 +1141,12 @@ grep -q 'oxidns-warm-keeper' scripts/build-luci-package.sh
 # on WARM_KEEPER_ENABLED (not PREWARM_ENABLED), and rpcd must read/write it.
 grep -q 'WARM_KEEPER_ENABLED' root/etc/init.d/oxidns
 grep -q 'config_get WARM_KEEPER_ENABLED prewarm warm_keeper' root/etc/init.d/oxidns
+grep -qF 'if [ -x "$PREWARM_BIN" ]; then' root/etc/init.d/oxidns || \
+	{ echo "phase 1 must stay registered with procd; enable is self-gated" >&2; exit 1; }
+grep -qF 'if [ -x "$WARM_KEEPER_BIN" ]; then' root/etc/init.d/oxidns || \
+	{ echo "phase 2 must stay registered with procd; switch is self-gated" >&2; exit 1; }
+grep -qF 'load_keeper_settings' "$WK" || \
+	{ echo "warm keeper must read its UCI switch every loop" >&2; exit 1; }
 grep -q 'uci -q set "oxidns.prewarm.warm_keeper=' root/usr/libexec/rpcd/luci.oxidns
 grep -q '"warm_keeper":"boolean"' root/usr/libexec/rpcd/luci.oxidns
 grep -q 'option warm_keeper' root/etc/config/oxidns
@@ -1153,6 +1159,16 @@ grep -q 'callWarmKeeperStatus' htdocs/luci-static/resources/view/oxidns/parts/pr
 # A5: pool domains must be excluded from heat; domestic verdict tags present.
 grep -q 'd in skip' "$WK"
 grep -q 'log_cn_geo_req' "$WK"
+# r51 regression guards: every keeper query is stamped, distinct-day promotion
+# persists across gaps, classification is fail-closed, and promoted domains are
+# never re-classified every cycle (that used to make cold expiry impossible).
+grep -q 'keeper_dig()' "$WK" || { echo "warm keeper: keeper_dig missing" >&2; exit 1; }
+grep -q 'stamp_self_query()' "$WK" || { echo "warm keeper: self-query stamp missing" >&2; exit 1; }
+grep -q 'HEAT_DAYS_FILE' "$WK" || { echo "warm keeper: distinct-day history missing" >&2; exit 1; }
+grep -qF 'keeper_dig A "$name" || return 2' "$WK" || { echo "warm keeper: classification must fail closed" >&2; exit 1; }
+grep -qF 'grep -q -x -F -- "$d" "$PROMOTED_FILE"' "$WK" || \
+	{ echo "warm keeper: promoted domains must not be re-classified" >&2; exit 1; }
+grep -qF 'fetch_ok=1' "$WK" || { echo "warm keeper: expiry day marker must wait for a successful fetch" >&2; exit 1; }
 # Offline functional test: A5 exclusion + minute buckets + heat threshold.
 # Build a fixture relative to NOW so the 0-5/5-15/15-30 min windows are stable.
 WK_T="$(mktemp -d)"
@@ -1176,8 +1192,9 @@ grep -q 'github.com' "$WK_T/state/heat.tsv" && \
 	{ echo "warm keeper A5 test: pool domain github.com must be excluded" >&2; exit 1; }
 grep -q 'cloudflare.com' "$WK_T/state/heat.tsv" && \
 	{ echo "warm keeper heat threshold test: cloudflare.com below 3 must be dropped" >&2; exit 1; }
-# Promotion after N hot days.
+# Promotion after N distinct hot days.
 printf 'chatgpt.com	10	0	0	7	2026-12-17\n' > "$WK_T/state/heat.tsv"
+printf 'chatgpt.com	7	2026-12-17	%s\n' "$(date +%Y-%m-%d)" > "$WK_T/state/heat-days.tsv"
 WK_STATE_DIR="$WK_T/state" WK_FIXTURE_RECORDS="$WK_T/fixture.json" WK_FIXED_POOL="$WK_T/pool.txt" \
 	sh "$WK" --build >/dev/null 2>&1 || { echo "warm keeper build failed" >&2; exit 1; }
 grep -q '^chatgpt.com$' "$WK_T/state/promoted.txt" || \
@@ -1188,6 +1205,8 @@ grep -q 'load_cache_state()' "$WK" || { echo "warm keeper: load_cache_state miss
 grep -q 'plan_refresh()' "$WK" || { echo "warm keeper: plan_refresh missing" >&2; exit 1; }
 grep -q 'observe_expiry()' "$WK" || { echo "warm keeper: observe_expiry missing" >&2; exit 1; }
 grep -q 'api_delete_entry()' "$WK" || { echo "warm keeper: api_delete_entry missing" >&2; exit 1; }
+grep -qF 'preflush dig failed, retry once' "$WK" || \
+	{ echo "warm keeper: preflush must retry after a successful delete when dig fails" >&2; exit 1; }
 # Correctness bug guards: trailing dot for qname_exact, pool fallback to default.
 grep -qF 'fqdn="$name."' "$WK" || { echo "warm keeper: is_domestic must append trailing dot" >&2; exit 1; }
 grep -qF 'FIXED_POOL_DEFAULT' "$WK" || { echo "warm keeper: fixed-pool fallback missing" >&2; exit 1; }
@@ -1195,6 +1214,7 @@ grep -qF 'FIXED_POOL_DEFAULT' "$WK" || { echo "warm keeper: fixed-pool fallback 
 grep -qF 'PROMOTE_HOT_DAYS:-3' "$WK" || { echo "warm keeper: promote days should be 3" >&2; exit 1; }
 grep -qF 'EXPIRE_COLD_DAYS:-15' "$WK" || { echo "warm keeper: expire days should be 15" >&2; exit 1; }
 grep -qF 'WK_DISCOVER_LIMIT:-0' "$WK" || { echo "warm keeper: discover cap should be 0 (unlimited)" >&2; exit 1; }
+grep -qF 'qt != "A"' "$WK" || { echo "warm keeper: qtype filter missing (A/AAAA/HTTPS only)" >&2; exit 1; }
 
 # M4 plan test: cache with fresh-far / stale / fresh-near-expiry + a cold domain.
 python3 - > "$WK_T/cache.json" 2>/dev/null <<'PY'
@@ -1241,17 +1261,61 @@ grep -q '^warmed.test$' "$WK_E/promoted.txt" || { echo "warm keeper expiry: self
 grep -q 'cold14.test' "$WK_E/promoted.txt" && { echo "warm keeper expiry: cold14 must be dropped" >&2; exit 1; }
 rm -rf "$WK_E"
 
+# Self-pollution regression: a keeper classification dig must be stamped, so a
+# recovered 24h recorder query at that exact time must NOT count as client
+# interest. Without the stamp the same fixture keeps the domain forever.
+WK_I="$(mktemp -d)"; mkdir -p "$WK_I/state" "$WK_I/bin"
+printf '#!/bin/sh\nexit 0\n' > "$WK_I/bin/dig"; chmod +x "$WK_I/bin/dig"
+NOW_I="$(date +%s)"
+python3 - "$NOW_I" > "$WK_I/list.json" 2>/dev/null <<'PY'
+import json,sys
+ms=int(sys.argv[1])*1000
+print(json.dumps({"ok":True,"next_cursor":"","records":[{"id":77,"created_at_ms":ms,"questions_json":[{"name":"new.test.","qtype":"A"}]}]}))
+PY
+printf '%s\n' '{"id":77,"steps":[{"tag":"log_abroad_req"}]}' > "$WK_I/detail.json"
+: > "$WK_I/state/promoted.txt"
+printf 'new.test\t10\t0\t0\t1\t%s\n' "$(date +%Y-%m-%d)" > "$WK_I/state/heat.tsv"
+printf 'new.test\t1\t%s\t%s\n' "$(date +%Y-%m-%d)" "$(date +%Y-%m-%d)" > "$WK_I/state/heat-days.tsv"
+WK_STATE_DIR="$WK_I/state" WK_FIXTURE_RECORDS="$WK_I/list.json" \
+WK_FIXTURE_DETAIL="$WK_I/detail.json" PATH="$WK_I/bin:$PATH" \
+	sh "$WK" --build >/dev/null 2>&1 || { echo "warm keeper self-stamp build failed" >&2; exit 1; }
+STAMP_I="$(awk -F'\t' '$1=="new.test"{print $2; exit}' "$WK_I/state/warm-stamp.tsv")"
+[ -n "$STAMP_I" ] || { echo "warm keeper: classification dig was not stamped" >&2; exit 1; }
+python3 - "$STAMP_I" > "$WK_I/expiry.json" 2>/dev/null <<'PY'
+import json,sys
+print(json.dumps({"ok":True,"next_cursor":"","records":[{"id":1,"created_at_ms":int(sys.argv[1])*1000,"questions_json":[{"name":"new.test.","qtype":"A"}]}]}))
+PY
+printf 'new.test\n' > "$WK_I/state/promoted.txt"
+printf 'new.test\t0\t14\t2026-12-16\n' > "$WK_I/state/observations.tsv"
+: > "$WK_I/state/.expiry-check"
+WK_STATE_DIR="$WK_I/state" WK_FIXTURE_RECORDS="$WK_I/expiry.json" \
+	sh "$WK" --expiry >/dev/null 2>&1 || { echo "warm keeper stamped expiry failed" >&2; exit 1; }
+grep -q 'new.test' "$WK_I/state/promoted.txt" && \
+	{ echo "warm keeper: stamped self-query must not keep a cold domain alive" >&2; exit 1; }
+# Same fixture without the stamp is the old broken behaviour: domain stays.
+: > "$WK_I/state/warm-stamp.tsv"
+printf 'new.test\n' > "$WK_I/state/promoted.txt"
+printf 'new.test\t0\t14\t2026-12-16\n' > "$WK_I/state/observations.tsv"
+: > "$WK_I/state/.expiry-check"
+WK_STATE_DIR="$WK_I/state" WK_FIXTURE_RECORDS="$WK_I/expiry.json" \
+	sh "$WK" --expiry >/dev/null 2>&1 || { echo "warm keeper unstamped expiry failed" >&2; exit 1; }
+grep -q '^new.test$' "$WK_I/state/promoted.txt" || \
+	{ echo "warm keeper control case: unstamped query should reset cold days" >&2; exit 1; }
+rm -rf "$WK_I"
+
 # warm_keeper_status: read-only rpcd snapshot must render valid JSON from the
 # on-disk state, and must degrade to a zero/DOWN snapshot on a fresh install.
 WK_S=$(mktemp -d "${TMPDIR:-/tmp}/wk-status.XXXXXX") || exit 1
 printf 'READY\n' > "$WK_S/health.state"
+printf 'dae=1 tcp=1 udp=1\n' > "$WK_S/health.detail"
+printf '2026-12-17\t2\t1\n' > "$WK_S/expiry.state"
 printf 'github.com\nchatgpt.com\n' > "$WK_S/promoted.txt"
 printf 'github.com\n' > "$WK_S/active.txt"
 printf 'chatgpt.com\t10\t3\t1\t4\t2026-12-17\n' > "$WK_S/heat.tsv"
 printf '{"ok":42,"total":45,"health":"READY","active":1,"preflush":3,"ts":1797487200}\n' > "$WK_S/metrics.json"
 WK_S_JSON="$(printf '{}\n' | OXIDNS_WK_STATE_DIR="$WK_S" \
 	sh root/usr/libexec/rpcd/luci.oxidns call warm_keeper_status 2>/dev/null)"
-printf '%s' "$WK_S_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["health"]=="READY" and d["active"]==1 and d["promoted"]==2 and d["last_warm_ok"]==42 and d["promoted_domains"][0]=="github.com" and d["top_heat"][0]["name"]=="chatgpt.com"' || \
+printf '%s' "$WK_S_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["enabled"]==1 and d["health"]=="READY" and d["health_dae"]==1 and d["health_tcp"]==1 and d["health_udp"]==1 and d["last_expiry_date"]=="2026-12-17" and d["last_expiry_dropped"]==2 and d["active"]==1 and d["promoted"]==2 and d["last_warm_ok"]==42 and d["promoted_domains"][0]=="github.com" and d["top_heat"][0]["name"]=="chatgpt.com"' || \
 	{ echo "warm keeper status: unexpected snapshot: $WK_S_JSON" >&2; exit 1; }
 WK_EMPTY=$(mktemp -d "${TMPDIR:-/tmp}/wk-status-empty.XXXXXX") || exit 1
 WK_E_JSON="$(printf '{}\n' | OXIDNS_WK_STATE_DIR="$WK_EMPTY" \

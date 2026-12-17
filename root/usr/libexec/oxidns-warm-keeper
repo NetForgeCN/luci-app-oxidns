@@ -19,11 +19,15 @@ TMP_ROOT="${TMPDIR:-/tmp}"
 CONFIG_PATH="${OXIDNS_CONFIG:-/etc/oxidns/config.yaml}"
 STATE_DIR="${WK_STATE_DIR:-/var/lib/oxidns/warm-keeper}"
 HEAT_FILE="$STATE_DIR/heat.tsv"          # name<TAB>near<TAB>mid<TAB>far<TAB>days<TAB>last_seen
+HEAT_DAYS_FILE="$STATE_DIR/heat-days.tsv" # name<TAB>days<TAB>last_seen<TAB>YYYY-MM-DD[,...]
+HEAT_HISTORY_DAYS="${WK_HEAT_HISTORY_DAYS:-30}" # retain distinct-day history this long
 ACTIVE_FILE="$STATE_DIR/active.txt"      # domains to warm this cycle
 PROMOTED_FILE="$STATE_DIR/promoted.txt"  # dynamically promoted domains (persist)
 OBS_FILE="$STATE_DIR/observations.tsv"   # name<TAB>hot_days<TAB>cold_days<TAB>last_date
-WARM_STAMP_FILE="$STATE_DIR/warm-stamp.tsv"  # domain<TAB>epoch — when keeper warmed it
+WARM_STAMP_FILE="$STATE_DIR/warm-stamp.tsv"  # domain<TAB>epoch — every keeper-issued query
 HEALTH_FILE="$STATE_DIR/health.state"
+HEALTH_DETAIL_FILE="$STATE_DIR/health.detail"
+EXPIRY_STATE_FILE="$STATE_DIR/expiry.state"
 METRICS_FILE="$STATE_DIR/metrics.json"
 AUTH_LIB="${OXIDNS_AUTH_LIB:-/usr/libexec/oxidns-auth}"
 API_ADDR="${WK_API_ADDR:-127.0.0.1:9199}"
@@ -44,6 +48,8 @@ WORKERS="${WK_WORKERS:-4}"
 INTERVAL="${WK_INTERVAL:-300}"
 LISTENER_PORT="${WK_LISTENER_PORT:-}"    # empty = detect from config.yaml
 PREFLUSH_TTL_FRAC="${WK_PREFLUSH_FRAC:-80}"  # refresh when remaining TTL <= 80% of lifetime
+case "$HEAT_HISTORY_DAYS" in ''|*[!0-9]*) HEAT_HISTORY_DAYS=30 ;; esac
+[ "$HEAT_HISTORY_DAYS" -ge "$PROMOTE_HOT_DAYS" ] || HEAT_HISTORY_DAYS="$PROMOTE_HOT_DAYS"
 
 log() { logger -t oxidns-wk "${1:-}" 2>/dev/null || printf '%s\n' "${1:-}"; }
 
@@ -54,7 +60,7 @@ log() { logger -t oxidns-wk "${1:-}" 2>/dev/null || printf '%s\n' "${1:-}"; }
 CURL_AUTH_FILE=""
 api_setup() {
 	# Any fixture mode short-circuits credential loading so offline tests run.
-	{ [ -n "${WK_FIXTURE_RECORDS:-}" ] || [ -n "${WK_FIXTURE_CACHE:-}" ]; } && return 0
+	{ [ -n "${WK_FIXTURE_RECORDS:-}" ] || [ -n "${WK_FIXTURE_CACHE:-}" ] || [ -n "${WK_FIXTURE_DETAIL:-}" ]; } && return 0
 	[ -r "$AUTH_LIB" ] || return 1
 	. "$AUTH_LIB" 2>/dev/null || return 1
 	load_api_credentials 2>/dev/null || true
@@ -74,6 +80,9 @@ api_get() {  # $1 = path with query string; writes body to stdout
 	fi
 	if [ -n "${WK_FIXTURE_CACHE:-}" ] && [ -r "$WK_FIXTURE_CACHE" ]; then
 		case "$1" in */cache_main/entries\?*) cat "$WK_FIXTURE_CACHE"; return 0 ;; esac
+	fi
+	if [ -n "${WK_FIXTURE_DETAIL:-}" ] && [ -r "$WK_FIXTURE_DETAIL" ]; then
+		case "$1" in */records/[0-9]*) cat "$WK_FIXTURE_DETAIL"; return 0 ;; esac
 	fi
 	[ -n "$CURL_AUTH_FILE" ] || return 1
 	curl -sS -K "$CURL_AUTH_FILE" --connect-timeout 2 --max-time 8 \
@@ -116,11 +125,47 @@ ensure_state_dir() {
 	mkdir -p "$STATE_DIR" 2>/dev/null || return 1
 	chmod 700 "$STATE_DIR" 2>/dev/null || true
 	[ -s "$HEAT_FILE" ] || : > "$HEAT_FILE"
+	[ -s "$HEAT_DAYS_FILE" ] || : > "$HEAT_DAYS_FILE"
 	[ -s "$OBS_FILE" ] || : > "$OBS_FILE"
 	[ -s "$ACTIVE_FILE" ] || : > "$ACTIVE_FILE"
 	[ -s "$PROMOTED_FILE" ] || : > "$PROMOTED_FILE"
 	[ -s "$WARM_STAMP_FILE" ] || : > "$WARM_STAMP_FILE"
 	return 0
+}
+
+# Every query this daemon sends to the resolver is stamped at issue time.
+# observe_expiry() uses these stamps to tell keeper traffic apart from genuine
+# client traffic; without this, the classification dig in build_active() would
+# look like user interest and cold promoted domains would never expire.
+stamp_self_query() {
+	name="$1"
+	[ -n "$name" ] || return 0
+	epoch="$(date +%s 2>/dev/null || printf '0')"
+	printf '%s\t%s\n' "$name" "$epoch" >> "$WARM_STAMP_FILE" 2>/dev/null || true
+}
+
+# Single wrapper for all keeper-issued DNS queries. DIG_PORT is set once per
+# cycle so we do not re-parse config.yaml for every domain.
+keeper_dig() {
+	qtype="$1"
+	name="$2"
+	port="${DIG_PORT:-$LISTENER_PORT}"
+	[ -n "$port" ] || port="$(detect_listener_port 2>/dev/null || printf '5335')"
+	dig +time="$QUERY_TIMEOUT" +tries="$QUERY_RETRIES" @"127.0.0.1" \
+		-p "$port" "$qtype" "$name" >/dev/null 2>&1
+	rc=$?
+	stamp_self_query "$name"
+	return $rc
+}
+
+# Keep only recent stamps. Old stamps are useless for the 24h cold window and
+# would otherwise grow without bound.
+trim_stamps() {
+	[ -s "$WARM_STAMP_FILE" ] || return 0
+	now="$(date +%s 2>/dev/null || printf '0')"
+	cutoff=$((now - 172800))
+	awk -F'\t' -v cutoff="$cutoff" '$2+0 >= cutoff' "$WARM_STAMP_FILE" > "$WARM_STAMP_FILE.new" 2>/dev/null || return 0
+	mv "$WARM_STAMP_FILE.new" "$WARM_STAMP_FILE" 2>/dev/null || true
 }
 
 pool_domains() {  # combined fixed + promoted, one per line
@@ -164,10 +209,18 @@ discover() {
 	api_cleanup
 
 	# Parse each record: bucket by age and qname. questions_json name has a
-	# trailing dot, so strip it. Only A/AAAA/HTTPS queries are relevant.
+	# trailing dot, so strip it. Only A/AAAA/HTTPS (TYPE65) queries are relevant
+	# because those are the three record types the keeper actually warms.
 	PARSED="$(mktemp "$TMP_ROOT/wk-parsed.XXXXXX" 2>/dev/null || true)"
 	[ -n "$PARSED" ] || { rm -f "$RAW"; return 1; }
 	awk -v now_ms="$((NOW * 1000))" '
+		function quoted(s, key,   pat, seg) {
+			pat = "\"" key "\"[[:space:]]*:[[:space:]]*\""
+			if (!match(s, pat)) return ""
+			seg = substr(s, RSTART + RLENGTH)
+			if (!match(seg, /^[^"]*/)) return ""
+			return substr(seg, RSTART, RLENGTH)
+		}
 		{
 			n = split($0, recs, /\{[[:space:]]*"id"[[:space:]]*:/)
 			for (i = 2; i <= n; i++) {
@@ -186,11 +239,10 @@ discover() {
 				b = "far"
 				if (age <= 300) b = "near"
 				else if (age <= 900) b = "mid"
-				if (match(blk, /"name"[[:space:]]*:[[:space:]]*"[^"]+"/)) {
-					seg = substr(blk, RSTART, RLENGTH)
-					match(seg, /"[^"]*"$/)
-					q = substr(seg, RSTART + 1, RLENGTH - 2)
-				} else continue
+				qt = toupper(quoted(blk, "qtype"))
+				if (qt != "A" && qt != "AAAA" && qt != "HTTPS" && qt != "TYPE65") continue
+				q = quoted(blk, "name")
+				if (q == "") continue
 				sub(/\.$/, "", q)
 				if (q ~ /^[A-Za-z0-9._-]+$/) print tolower(q) "\t" b
 			}
@@ -198,38 +250,65 @@ discover() {
 	' "$RAW" > "$PARSED" 2>/dev/null
 
 	# Aggregate per domain into buckets, then merge into heat.tsv. Pool domains
-	# are dropped here (A5). day-count tracks consecutive observation days.
+	# are dropped here (A5). Distinct observation DAYS live in heat-days.tsv so
+	# a gap inside a day or between days does not reset promotion progress.
 	TODAY="$(date +%Y-%m-%d 2>/dev/null || printf 'x')"
 	POOL="$(mktemp "$TMP_ROOT/wk-pool.XXXXXX" 2>/dev/null || true)"
 	pool_domains > "$POOL"
-	awk -v parsed="$PARSED" -v pool="$POOL" -v out="$HEAT_FILE" -v today="$TODAY" -v thr="$HEAT_MIN" '
+	: > "$HEAT_DAYS_FILE.new" 2>/dev/null || true
+	awk -v parsed="$PARSED" -v pool="$POOL" -v daysfile="$HEAT_DAYS_FILE" \
+	    -v daysout="$HEAT_DAYS_FILE.new" -v today="$TODAY" -v thr="$HEAT_MIN" \
+	    -v history="$HEAT_HISTORY_DAYS" '
+		function daynum(s,   a, y, m, d) {
+			if (s !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/) return 0
+			split(s, a, "-"); y=a[1]+0; m=a[2]+0; d=a[3]+0
+			return int(365*y + int((y-1)/4) - int((y-1)/100) + int((y-1)/400) + (153*m-457)/5 + d)
+		}
+		function has_date(list, day,   a, n, i) {
+			n = split(list, a, ",")
+			for (i = 1; i <= n; i++) if (a[i] == day) return 1
+			return 0
+		}
 		FILENAME == parsed { b[$1 "\t" $2]++; dom[$1]=1; next }
 		FILENAME == pool  { skip[$0]=1; next }
-		FILENAME == out {
-			split($0, f, "\t"); old[f[1]]=$0; next
+		FILENAME == daysfile {
+			split($0, f, "\t")
+			if (f[1] == "") next
+			old_days[f[1]] = f[2]+0; old_last[f[1]] = f[3]; old_dates[f[1]] = f[4]
+			next
 		}
 		END {
 			# Snapshot semantics: each cycle re-reads the last HEAT_WINDOW of
 			# records and RECOMPUTES bucket counts. Never add to the previous
 			# snapshot counts, or every query is double-counted across
 			# consecutive 300s cycles and heat explodes.
+			cutoff = daynum(today) - history
+			for (d in old_days) {
+				nd[d] = old_dates[d]; nn[d] = old_days[d]; nlast[d] = old_last[d]
+			}
 			for (d in dom) {
 				if (d in skip) continue
 				near = b[d "\tnear"]+0; mid = b[d "\tmid"]+0; far = b[d "\tfar"]+0
 				h = 0.5*near + 0.3*mid + 0.2*far
-				days = 1
-				if (d in old) {
-					split(old[d], o, "\t")
-					days = (o[6] == today) ? o[5]+0 : o[5]+1
-				}
-				# Only domains meeting the current heat threshold accumulate
-				# observation days; cold domains are dropped entirely.
 				if (h < thr) continue
-				print d "\t" near "\t" mid "\t" far "\t" days "\t" today
+				dates = (d in nd) ? nd[d] : ""
+				n = (d in nn) ? nn[d] : 0
+				if (!has_date(dates, today)) {
+					dates = (dates == "") ? today : dates "," today
+					n++
+				}
+				nd[d] = dates; nn[d] = n; nlast[d] = today
+				hn[d] = near; hm[d] = mid; hf[d] = far; hot[d] = 1
+			}
+			for (d in nn) {
+				if (!(d in hot) && daynum(nlast[d]) < cutoff) continue
+				print d "\t" nn[d] "\t" nlast[d] "\t" nd[d] > daysout
+				if (d in hot) print d "\t" hn[d] "\t" hm[d] "\t" hf[d] "\t" nn[d] "\t" today
 			}
 		}
-	' "$PARSED" "$POOL" "$HEAT_FILE" > "$HEAT_FILE.new" 2>/dev/null
+	' "$PARSED" "$POOL" "$HEAT_DAYS_FILE" > "$HEAT_FILE.new" 2>/dev/null
 	mv "$HEAT_FILE.new" "$HEAT_FILE" 2>/dev/null || true
+	mv "$HEAT_DAYS_FILE.new" "$HEAT_DAYS_FILE" 2>/dev/null || true
 	rm -f "$RAW" "$PARSED" "$POOL"
 	log "discover: $(wc -l < "$HEAT_FILE" | tr -d '[:space:]') candidate domains"
 	return 0
@@ -245,12 +324,12 @@ discover() {
 #                is abroad and eligible.
 # ---------------------------------------------------------------------------
 # Caller must have called api_setup once (setup is expensive; do not repeat it
-# per domain). Returns 0 = domestic, 1 = abroad/unknown.
+# per domain). Returns 0 = domestic, 1 = abroad, 2 = unknown.
 #
-# Fail-open ("unknown" counts as abroad) is deliberate: an accidental prewarm
-# of a domestic domain costs one local dig, whereas skipping a real abroad
-# domain leaves a cold high-latency first query. Only an EXPLICIT domestic
-# verdict (cn_* step tag) removes a domain.
+# Fail-closed on unknown: the user asked for foreign domains only. Skipping an
+# unclassified candidate is safer than warming a domestic name against that
+# explicit policy. The classification dig itself is stamped so cold-expiry
+# never mistakes it for client interest.
 #
 # NOTE on the trailing dot: recorder stores questions_json[].name AND the
 # qname_exact SQL column as FQDN with a trailing dot (name_lc = 'github.com.'),
@@ -258,14 +337,22 @@ discover() {
 # re-append the dot or the lookup silently returns nothing.
 is_domestic() {
 	name="$1"
-	port="$LISTENER_PORT"; [ -n "$port" ] || port="$(detect_listener_port 2>/dev/null || printf '5335')"
-	dig +time="$QUERY_TIMEOUT" +tries="$QUERY_RETRIES" @"127.0.0.1" -p "$port" A "$name" >/dev/null 2>&1
+	keeper_dig A "$name" || return 2
 	fqdn="$name."
-	body="$(api_get "/api/plugins/recorder_main/records?limit=1&qname=$fqdn&qname_exact=true")" || return 1
-	id="$(printf '%s' "$body" | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1)"
-	[ -n "$id" ] || return 1
-	detail="$(api_get "/api/plugins/recorder_main/records/$id")" || return 1
-	printf '%s' "$detail" | grep -q '"tag"[[:space:]]*:[[:space:]]*"log_cn_geo_req"\|"tag"[[:space:]]*:[[:space:]]*"log_cn_learned_req"\|"tag"[[:space:]]*:[[:space:]]*"log_cache_cn"\|"tag"[[:space:]]*:[[:space:]]*"log_outbound2cn"'
+	body="$(api_get "/api/plugins/recorder_main/records?limit=1&qname=$fqdn&qname_exact=true")" || return 2
+	# First numeric top-level record id; avoid the greedy sed that could match
+	# a nested id later in the JSON line.
+	id="$(printf '%s' "$body" | awk '{
+		if (match($0, /"id"[[:space:]]*:[[:space:]]*[0-9]+/)) {
+			s = substr($0, RSTART, RLENGTH); gsub(/[^0-9]/, "", s); print s; exit
+		}
+	}')"
+	[ -n "$id" ] || return 2
+	detail="$(api_get "/api/plugins/recorder_main/records/$id")" || return 2
+	if printf '%s' "$detail" | grep -q '"tag"[[:space:]]*:[[:space:]]*"log_cn_geo_req"\|"tag"[[:space:]]*:[[:space:]]*"log_cn_learned_req"\|"tag"[[:space:]]*:[[:space:]]*"log_cache_cn"\|"tag"[[:space:]]*:[[:space:]]*"log_outbound2cn"'; then
+		return 0
+	fi
+	return 1
 }
 
 # ---------------------------------------------------------------------------
@@ -281,23 +368,23 @@ QUIET_WINDOW="${WK_QUIET_WINDOW:-15}"   # seconds around a warm stamp to ignore
 observe_expiry() {
 	NOW="$(date +%s 2>/dev/null || printf '0')"
 	TODAY="$(date +%Y-%m-%d 2>/dev/null || printf 'x')"
-	# Run at most once per day. last_check lives in a dedicated file so it is
-	# independent of the per-domain OBS rows (which are rewritten below).
+	# Run at most once per day. Nothing to expire is a successful no-op.
+	[ -s "$PROMOTED_FILE" ] || return 0
 	[ -r "$STATE_DIR/.expiry-check" ] && [ "$(cat "$STATE_DIR/.expiry-check" 2>/dev/null)" = "$TODAY" ] && return 0
 	api_setup || { log "observe_expiry: API unavailable, skip"; return 0; }
-	printf '%s\n' "$TODAY" > "$STATE_DIR/.expiry-check"
 	WORK_EXP="$(mktemp -d "$TMP_ROOT/wk-exp.XXXXXX" 2>/dev/null || true)"
 	[ -n "$WORK_EXP" ] || { api_cleanup; return 0; }
 	SINCE_MS=$(( (NOW - 86400) * 1000 ))
 	RAW="$(mktemp "$TMP_ROOT/wk-exp-raw.XXXXXX" 2>/dev/null || true)"
-	[ -n "$RAW" ] || { api_cleanup; return 0; }
-	cursor=""; pages=0
+	[ -n "$RAW" ] || { api_cleanup; rm -rf "$WORK_EXP"; return 0; }
+	cursor=""; pages=0; fetch_ok=0
 	while [ "$pages" -lt 100 ]; do
 		pages=$((pages + 1))
 		q="/api/plugins/recorder_main/records?limit=200&since_ms=$SINCE_MS"
 		[ -n "$cursor" ] && q="$q&cursor=$cursor"
 		body="$(api_get "$q")" || break
 		[ -n "$body" ] || break
+		fetch_ok=1
 		printf '%s\n' "$body" >> "$RAW"
 		next="$(printf '%s' "$body" | sed -n 's/.*"next_cursor"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
 		cnt="$(printf '%s' "$body" | grep -o '"created_at_ms"' | wc -l | tr -d ' ')"
@@ -306,6 +393,13 @@ observe_expiry() {
 		cursor="$next"
 	done
 	api_cleanup
+	# Only mark the day as checked after at least one page was actually read;
+	# a transient API failure must be retried in the next cycle, not tomorrow.
+	if [ "$fetch_ok" != 1 ]; then
+		log "observe_expiry: no records fetched; retry next cycle"
+		rm -f "$RAW"; rm -rf "$WORK_EXP"
+		return 0
+	fi
 
 	# For each promoted domain: count genuine (non-warm) queries in the window.
 	PARSED="$WORK_EXP/parsed"; : > "$PARSED"
@@ -370,6 +464,8 @@ observe_expiry() {
 	mv "$OBS_FILE.new" "$OBS_FILE" 2>/dev/null || true
 	mv "$PROMOTED_FILE.new" "$PROMOTED_FILE" 2>/dev/null || true
 	dropped="$(grep -c '^DROP' "$WORK_EXP/decision" 2>/dev/null | tr -d ' ')"
+	printf '%s\n' "$TODAY" > "$STATE_DIR/.expiry-check"
+	printf '%s\t%s\t1\n' "$TODAY" "${dropped:-0}" > "$EXPIRY_STATE_FILE"
 	log "expiry check: dropped ${dropped:-0} cold promoted domains"
 	rm -f "$RAW"; rm -rf "$WORK_EXP"
 	return 0
@@ -383,15 +479,23 @@ observe_expiry() {
 # ---------------------------------------------------------------------------
 build_active() {
 	TODAY="$(date +%Y-%m-%d 2>/dev/null || printf 'x')"
+	port="$LISTENER_PORT"; [ -n "$port" ] || port="$(detect_listener_port 2>/dev/null || printf '5335')"
+	DIG_PORT="$port"
 	# Promotion: hot candidates observed on >= PROMOTE_HOT_DAYS distinct days.
-	awk -v out="$PROMOTED_FILE" -v days="$PROMOTE_HOT_DAYS" -v thr="$HEAT_MIN" '
-		FILENAME == ARGV[1] {
-			split($0, f, "\t")
-			h = 0.5*f[2]+0.3*f[3]+0.2*f[4]
-			if (h >= thr && f[5]+0 >= days) print f[1]
+	# heat-days.tsv carries distinct calendar dates; heat.tsv column 5 is kept
+	# as a legacy fallback for state written by the previous release.
+	awk -v daysfile="$HEAT_DAYS_FILE" -v days="$PROMOTE_HOT_DAYS" -v thr="$HEAT_MIN" '
+		FILENAME == daysfile {
+			split($0, f, "\t"); if (f[1] != "") seen[f[1]] = f[2]+0
 			next
 		}
-	' "$HEAT_FILE" >> "$PROMOTED_FILE" 2>/dev/null
+		{
+			split($0, f, "\t")
+			h = 0.5*f[2]+0.3*f[3]+0.2*f[4]
+			n = (f[1] in seen) ? seen[f[1]] : f[5]+0
+			if (h >= thr && n >= days) print f[1]
+		}
+	' "$HEAT_DAYS_FILE" "$HEAT_FILE" >> "$PROMOTED_FILE" 2>/dev/null
 	sort -u "$PROMOTED_FILE" -o "$PROMOTED_FILE" 2>/dev/null || true
 
 	# Candidate list: promoted + top heat domains not already promoted.
@@ -406,16 +510,29 @@ build_active() {
 	' "$PROMOTED_FILE" "$HEAT_FILE" | sort -t "$(printf '\t')" -k1,1nr | cut -f2 | \
 		if [ "${DISCOVER_LIMIT:-0}" -gt 0 ]; then head -n "$DISCOVER_LIMIT"; else cat; fi > "$ACTIVE_FILE.tmp" 2>/dev/null
 
-	# Domestic filter (abroad-only policy). Failure to classify = keep (fail-open
-	# for discovery), but an explicit domestic verdict removes the domain.
-	api_setup || { log "build_active: API auth unavailable, skipping domestic filter"; cp "$ACTIVE_FILE.tmp" "$ACTIVE_FILE"; rm -f "$ACTIVE_FILE.tmp"; return 0; }
+	# Domestic filter (abroad-only policy). Promoted domains were classified
+	# before promotion, so re-checking them every cycle is wasted work AND
+	# self-pollutes the cold-expiry recorder window. Unknown = skip (fail-closed).
+	api_setup || {
+		log "build_active: API auth unavailable, skipping this cycle (foreign-only policy)"
+		: > "$ACTIVE_FILE"
+		rm -f "$ACTIVE_FILE.tmp"
+		return 0
+	}
 	while IFS= read -r d; do
 		[ -n "$d" ] || continue
-		if is_domestic "$d"; then
-			log "skip domestic domain: $d"
+		# Already promoted: the verdict was recorded before promotion.
+		if grep -q -x -F -- "$d" "$PROMOTED_FILE" 2>/dev/null; then
+			printf '%s\n' "$d"
 			continue
 		fi
-		printf '%s\n' "$d"
+		is_domestic "$d"
+		rc=$?
+		case "$rc" in
+			0) log "skip domestic domain: $d"; continue ;;
+			1) printf '%s\n' "$d" ;;
+			*) log "skip unclassified domain: $d"; continue ;;
+		esac
 	done < "$ACTIVE_FILE.tmp" > "$ACTIVE_FILE"
 	api_cleanup
 	rm -f "$ACTIVE_FILE.tmp"
@@ -448,6 +565,7 @@ health_check() {
 	prev="$(cat "$HEALTH_FILE" 2>/dev/null || printf 'DOWN')"
 	if [ "$state" = "READY" ] && [ "$prev" != "READY" ]; then state="DEGRADED"; fi
 	printf '%s\n' "$state" > "$HEALTH_FILE"
+	printf 'dae=%s tcp=%s udp=%s\n' "$dae_ok" "$tcp_ok" "$udp_ok" > "$HEALTH_DETAIL_FILE"
 	log "health=$state (dae=$dae_ok tcp=$tcp_ok udp=$udp_ok prev=$prev)"
 	[ "$state" != "DOWN" ]
 }
@@ -588,7 +706,6 @@ warm_active() {
 	# warming never silently stops just because the cache API is unavailable.
 	IDX="$WORK/cache.idx"; PLAN="$WORK/plan.tsv"
 	if load_cache_state "$IDX" && plan_refresh "$IDX" "$PLAN"; then
-		skipped="$(awk 'END{print NR+0}' "$ACTIVE_FILE")"
 		: # plan.tsv is authoritative
 	else
 		: > "$PLAN"
@@ -606,6 +723,7 @@ warm_active() {
 	pre="$(awk -F'\t' '$4=="preflush"{n++} END{print n+0}' "$PLAN")"
 	[ "${total:-0}" -gt 0 ] || { rm -rf "$WORK"; return 0; }
 	nw="$WORKERS"; [ "$nw" -le "$total" ] || nw="$total"
+	DIG_PORT="$port"   # keeper_dig stamps every query it issues
 	awk -v n="$nw" -v d="$WORK" '{i=(NR-1)%n+1; print > (d "/queue." i)}' "$PLAN"
 	w=1
 	while [ "$w" -le "$nw" ]; do
@@ -615,26 +733,24 @@ warm_active() {
 				[ -n "$name" ] || continue
 				qidx=$((qidx + 1))
 				# preflush: delete the near-expired entry first so the dig re-resolves.
-				# If the delete fails, skip this query rather than leave a cold hole.
+				# If the delete fails, skip. If the delete succeeded but the dig
+				# fails, retry once: leaving a deleted entry unrefilled is a cold hole.
 				if [ "$action" = "preflush" ]; then
 					api_delete_entry "$id" || continue
+					if ! keeper_dig "$qtype" "$name"; then
+						log "preflush dig failed, retry once: $name $qtype"
+						keeper_dig "$qtype" "$name" || continue
+					fi
+				else
+					keeper_dig "$qtype" "$name" || continue
 				fi
-				if dig +time="$QUERY_TIMEOUT" +tries="$QUERY_RETRIES" @"127.0.0.1" \
-					-p "$port" "$qtype" "$name" >/dev/null 2>&1; then
-					: > "$WORK/out/ok.$w.$qidx"
-				fi
+				: > "$WORK/out/ok.$w.$qidx"
 			done < "$WORK/queue.$w"
 		) &
 		w=$((w + 1))
 	done
 	wait
 	ok="$(find "$WORK/out" -name 'ok.*' 2>/dev/null | wc -l | tr -d ' ')"
-	# Record warm timestamps (one per domain) so observe_expiry can tell our own
-	# queries apart from genuine user traffic. Trim stamps older than 2 days.
-	warm_epoch="$(date +%s 2>/dev/null || printf '0')"
-	awk -F'\t' -v ts="$warm_epoch" '!seen[$3]++ {print $3 "\t" ts}' "$PLAN" >> "$WARM_STAMP_FILE"
-	awk -F'\t' -v cutoff="$((warm_epoch - 172800))" '$2+0 >= cutoff' "$WARM_STAMP_FILE" > "$WARM_STAMP_FILE.new" 2>/dev/null
-	mv "$WARM_STAMP_FILE.new" "$WARM_STAMP_FILE" 2>/dev/null || true
 	log "warmed $ok/$total queries (port=$port, preflush=${pre:-0})"
 	printf '{"ok":%s,"total":%s,"health":"%s","active":%s,"preflush":%s,"ts":%s}\n' \
 		"${ok:-0}" "${total:-0}" "$(cat "$HEALTH_FILE" 2>/dev/null || printf DOWN)" \
@@ -645,6 +761,7 @@ warm_active() {
 
 run_cycle() {
 	ensure_state_dir || { log "cannot init state dir"; return 1; }
+	trim_stamps
 	health_check || { log "health gate not ready; skip"; return 0; }
 	discover || { log "discovery failed; skip"; return 0; }
 	observe_expiry || { log "expiry check failed; continue"; }
@@ -666,7 +783,32 @@ case "${1:-}" in
 	            rc=$?; rm -f "$P" "$I"; exit $rc ;;
 esac
 
+# The UCI switch is read every loop, not only at process start. This makes a
+# Save in LuCI take effect within 5s without restarting the DNS service.
+load_keeper_settings() {
+	ENABLED=1
+	if command -v uci >/dev/null 2>&1; then
+		value="$(uci -q get oxidns.prewarm.warm_keeper 2>/dev/null || true)"
+		[ -n "$value" ] || value="$(uci -q get oxidns.prewarm.enabled 2>/dev/null || true)"
+		case "$value" in
+			0|1) ENABLED="$value" ;;
+			*)   ENABLED=1 ;;
+		esac
+	fi
+}
+
+NEXT_RUN=0
 while :; do
-	run_cycle || true
-	sleep "$INTERVAL"
+	load_keeper_settings
+	if [ "$ENABLED" != "1" ]; then
+		# Reset the due time so re-enabling triggers a cycle on the next poll.
+		NEXT_RUN=0
+	else
+		NOW="$(date +%s 2>/dev/null || printf '0')"
+		if [ "$NOW" -ge "$NEXT_RUN" ]; then
+			run_cycle || true
+			NEXT_RUN=$((NOW + INTERVAL))
+		fi
+	fi
+	sleep 5
 done
