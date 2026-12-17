@@ -1137,6 +1137,19 @@ test -x "$WK" || { echo "warm keeper script missing/not executable" >&2; exit 1;
 sh -n "$WK" || { echo "warm keeper syntax error" >&2; exit 1; }
 grep -q 'WARM_KEEPER_BIN' root/etc/init.d/oxidns
 grep -q 'oxidns-warm-keeper' scripts/build-luci-package.sh
+# Phase 2 has an independent UCI switch: init.d must gate the keeper instance
+# on WARM_KEEPER_ENABLED (not PREWARM_ENABLED), and rpcd must read/write it.
+grep -q 'WARM_KEEPER_ENABLED' root/etc/init.d/oxidns
+grep -q 'config_get WARM_KEEPER_ENABLED prewarm warm_keeper' root/etc/init.d/oxidns
+grep -q 'uci -q set "oxidns.prewarm.warm_keeper=' root/usr/libexec/rpcd/luci.oxidns
+grep -q '"warm_keeper":"boolean"' root/usr/libexec/rpcd/luci.oxidns
+grep -q 'option warm_keeper' root/etc/config/oxidns
+grep -q 'oxidns-prewarm-warm-keeper' htdocs/luci-static/resources/view/oxidns/parts/prewarm.js
+# Read-only status interface: rpcd method + ACL + frontend consumer.
+grep -q 'emit_warm_keeper_status()' root/usr/libexec/rpcd/luci.oxidns
+grep -q '"warm_keeper_status":{}' root/usr/libexec/rpcd/luci.oxidns
+grep -q '"warm_keeper_status"' root/usr/share/rpcd/acl.d/luci-app-oxidns.json
+grep -q 'callWarmKeeperStatus' htdocs/luci-static/resources/view/oxidns/parts/prewarm.js
 # A5: pool domains must be excluded from heat; domestic verdict tags present.
 grep -q 'd in skip' "$WK"
 grep -q 'log_cn_geo_req' "$WK"
@@ -1227,6 +1240,25 @@ grep -q '^used.test$' "$WK_E/promoted.txt" || { echo "warm keeper expiry: used d
 grep -q '^warmed.test$' "$WK_E/promoted.txt" || { echo "warm keeper expiry: self-warmed domain must stay" >&2; exit 1; }
 grep -q 'cold14.test' "$WK_E/promoted.txt" && { echo "warm keeper expiry: cold14 must be dropped" >&2; exit 1; }
 rm -rf "$WK_E"
+
+# warm_keeper_status: read-only rpcd snapshot must render valid JSON from the
+# on-disk state, and must degrade to a zero/DOWN snapshot on a fresh install.
+WK_S=$(mktemp -d "${TMPDIR:-/tmp}/wk-status.XXXXXX") || exit 1
+printf 'READY\n' > "$WK_S/health.state"
+printf 'github.com\nchatgpt.com\n' > "$WK_S/promoted.txt"
+printf 'github.com\n' > "$WK_S/active.txt"
+printf 'chatgpt.com\t10\t3\t1\t4\t2026-12-17\n' > "$WK_S/heat.tsv"
+printf '{"ok":42,"total":45,"health":"READY","active":1,"preflush":3,"ts":1797487200}\n' > "$WK_S/metrics.json"
+WK_S_JSON="$(printf '{}\n' | OXIDNS_WK_STATE_DIR="$WK_S" \
+	sh root/usr/libexec/rpcd/luci.oxidns call warm_keeper_status 2>/dev/null)"
+printf '%s' "$WK_S_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["health"]=="READY" and d["active"]==1 and d["promoted"]==2 and d["last_warm_ok"]==42 and d["promoted_domains"][0]=="github.com" and d["top_heat"][0]["name"]=="chatgpt.com"' || \
+	{ echo "warm keeper status: unexpected snapshot: $WK_S_JSON" >&2; exit 1; }
+WK_EMPTY=$(mktemp -d "${TMPDIR:-/tmp}/wk-status-empty.XXXXXX") || exit 1
+WK_E_JSON="$(printf '{}\n' | OXIDNS_WK_STATE_DIR="$WK_EMPTY" \
+	sh root/usr/libexec/rpcd/luci.oxidns call warm_keeper_status 2>/dev/null)"
+printf '%s' "$WK_E_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["health"]=="DOWN" and d["active"]==0 and d["promoted_domains"]==[]' || \
+	{ echo "warm keeper status: fresh install should be DOWN/zero: $WK_E_JSON" >&2; exit 1; }
+rm -rf "$WK_S" "$WK_EMPTY"
 
 rm -rf "$WK_T"
 echo "ok   warm keeper phase-2 offline tests"

@@ -27,6 +27,9 @@ config settings 'main'
 # empty, which breaks ${OXIDNS_API_PASS} expansion in the UI check.
 config prewarm 'prewarm'
 	option enabled '1'
+	# 阶段二动态预热（Warm Keeper）独立开关：关闭后阶段一固定域名预热照常运行。
+	# 未设置时回退到 enabled，兼容旧配置。
+	option warm_keeper '1'
 	# protocol / server / port 留空 = 全部跟随 config.yaml 里 udp_server/tcp_server
 	# 的 listen；protocol 默认 auto（先 UDP，整轮无应答才改 TCP 重试）。
 	# 只有在需要覆盖核心监听时才显式填写。旧版本写死 udp/127.0.0.1/5333，

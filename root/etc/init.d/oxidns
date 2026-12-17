@@ -125,8 +125,16 @@ load_oxidns_settings() {
 
 load_prewarm_settings() {
 	PREWARM_ENABLED=1
+	WARM_KEEPER_ENABLED=1
 	config_load oxidns
 	config_get PREWARM_ENABLED prewarm enabled 1
+	# Phase 2 has its own switch. When unset (legacy config), follow the
+	# prewarm enabled flag so existing installs keep their previous behaviour.
+	config_get WARM_KEEPER_ENABLED prewarm warm_keeper "$PREWARM_ENABLED"
+	case "$WARM_KEEPER_ENABLED" in
+		0|1) ;;
+		*) WARM_KEEPER_ENABLED="$PREWARM_ENABLED" ;;
+	esac
 }
 
 # Boot self-heal: the persistent copy of the core survives firmware upgrades
@@ -340,12 +348,13 @@ start_service() {
 		procd_close_instance
 	fi
 
-	# Warm Keeper (phase 2) follows the prewarm enabled flag. It discovers
-	# high-frequency abroad domains from the query recorder, promotes stable
-	# ones into its own active pool and warms them on a TTL-tiered schedule.
-	# Separate procd instance: stopping OxiDNS stops it too. It re-reads state
-	# every cycle, so no service restart is needed for pool changes.
-	if [ "$PREWARM_ENABLED" = "1" ] && [ -x "$WARM_KEEPER_BIN" ]; then
+	# Warm Keeper (phase 2) has its own UCI switch (warm_keeper), independent
+	# of phase 1: turning it off leaves fixed-domain prewarming running. It
+	# discovers high-frequency abroad domains from the query recorder, promotes
+	# stable ones into its own active pool and warms them on a TTL-tiered
+	# schedule. Separate procd instance: stopping OxiDNS stops it too. It
+	# re-reads UCI and state every cycle, so no restart is needed for edits.
+	if [ "$WARM_KEEPER_ENABLED" = "1" ] && [ -x "$WARM_KEEPER_BIN" ]; then
 		procd_open_instance
 		procd_set_param command "$WARM_KEEPER_BIN"
 		procd_set_param respawn 3600 5 5
