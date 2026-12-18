@@ -133,7 +133,7 @@ function settled(promise, name, errors) {
 			return null;
 		}
 		return res;
-	}, function(err) {
+	}).catch(function(err) {
 		errors.push(name + ': ' + (err && (err.message || err.code) || 'request failed'));
 		return null;
 	});
@@ -1110,7 +1110,7 @@ function buildDomainPanel(rangeState) {
 							state.entries = state.entries.filter(function(x) { return x.id !== e.id; });
 							state.total = Math.max(0, state.total - 1);
 							renderCache();
-						}, function(err) {
+						}).catch(function(err) {
 							summary.textContent = '删除失败：' + (err && err.message ? err.message : '未知错误');
 						});
 					}
@@ -1170,7 +1170,7 @@ function buildDomainPanel(rangeState) {
 			state.total = d.total_entries != null ? d.total_entries : state.entries.length;
 			state.cacheBusy = false;
 			renderCache();
-		}, function(err) {
+		}).catch(function(err) {
 			state.cacheBusy = false;
 			summary.textContent = '缓存条目加载失败：' + (err && err.message ? err.message : '未知错误');
 		});
@@ -1191,7 +1191,7 @@ function buildDomainPanel(rangeState) {
 			state.truncated = !!d.sample_truncated;
 			state.statsBusy = false;
 			renderStats();
-		}, function(err) {
+		}).catch(function(err) {
 			state.statsBusy = false;
 			summary.textContent = '查询统计加载失败：' + (err && err.message ? err.message : '未知错误');
 		});
@@ -1223,7 +1223,7 @@ function buildDomainPanel(rangeState) {
 				if (!d || d.ok === false) throw new Error((d && (d.code || d.message)) || 'request failed');
 				summary.textContent = '已删除 ' + (d.deleted_entries || 0) + ' 条缓存条目';
 				loadCache(false, undefined);
-			}, function(err) {
+			}).catch(function(err) {
 				summary.textContent = '按筛选删除失败：' + (err && err.message ? err.message : '未知错误');
 			});
 		});
@@ -1267,7 +1267,7 @@ function buildDomainPanel(rangeState) {
 				var d = parseBody(res);
 				if (!d || d.ok === false) throw new Error((d && (d.code || d.message)) || 'request failed');
 				loadCache(false, undefined);
-			}, function(err) {
+			}).catch(function(err) {
 				summary.textContent = '清空失败：' + (err && err.message ? err.message : '未知错误');
 			});
 		});

@@ -191,7 +191,7 @@ function build(opts) {
 			state.total = d.total || state.records.length;
 			state.busy = false;
 			render();
-		}, function(err) {
+		}).catch(function(err) {
 			state.busy = false;
 			summary.textContent = '记录加载失败：' + (err && err.message ? err.message : '未知错误');
 		});

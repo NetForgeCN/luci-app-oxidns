@@ -43,7 +43,7 @@ function loadPluginList() {
 			if (!res || res.ok === false || typeof res.content !== 'string')
 				throw new Error((res && (res.code || res.message)) || 'config_read: invalid response');
 			return parsePlugins(res.content);
-		}, function(err) {
+		}).catch(function(err) {
 			pluginListPromise = null;
 			throw err;
 		});
@@ -77,14 +77,14 @@ function addRuleDialog(domain, onDone) {
 				unwrap(res, 'rules_set');
 				if (onDone) onDone();
 				return true;
-			}, function(err) {
+			}).catch(function(err) {
 				modal.show('添加规则失败', [
 					E('div', {}, err && err.message ? err.message : '未知错误')
 				], { dismissible: true });
 				return false;
 			});
 		});
-	}, function(err) {
+	}).catch(function(err) {
 		modal.show('读取插件配置失败', [
 			E('div', {}, err && err.message ? err.message : '未知错误')
 		], { dismissible: true });
@@ -168,7 +168,7 @@ function build() {
 			notice(message || (action + ' 完成') + ' · ' + JSON.stringify(d).slice(0, 160), 'info');
 			if (onDone) onDone(d);
 			return d;
-		}, function(err) {
+		}).catch(function(err) {
 			notice((action + ' 失败：') + (err && err.message ? err.message : '未知错误'), 'error');
 			return null;
 		});
@@ -206,7 +206,7 @@ function build() {
 				]);
 			});
 			DOM.content(box, rows);
-		}, function(err) {
+		}).catch(function(err) {
 			DOM.content(box, E('div', { 'class': 'metric-note' }, '任务状态不可用：' + (err.message || '不支持')));
 		});
 		return panel('定时任务 · ' + p.tag, '手动触发一次，不改变 cron 计划。', [ box ]);
@@ -234,7 +234,7 @@ function build() {
 					runMutate('download', p.tag, {}, '已触发全部下载');
 				})
 			]) ].concat(rows));
-		}, function(err) {
+		}).catch(function(err) {
 			DOM.content(box, E('div', { 'class': 'metric-note' }, '下载状态不可用：' + (err.message || '不支持')));
 		});
 		return panel('下载 · ' + p.tag, '立即拉取 Geo 等数据文件，成功后再替换目标文件。', [ box ]);
@@ -277,7 +277,7 @@ function build() {
 				}));
 			});
 			DOM.content(box, row);
-		}, function(err) {
+		}).catch(function(err) {
 			DOM.content(box, E('div', { 'class': 'metric-note' }, '匹配模式不可用：' + (err.message || '不支持')));
 		});
 		return panel('匹配器 · ' + p.tag, '恒真 / 恒假仅供排障，仅运行时生效，重载后复原。', [ box ]);
@@ -321,7 +321,7 @@ function build() {
 				if (d.next_cursor !== undefined && d.next_cursor !== null)
 					rules.push(btn('加载更多', 'cbi-button-neutral', function() { load(String(d.next_cursor)); }));
 				DOM.content(list, rules);
-			}, function(err) {
+			}).catch(function(err) {
 				DOM.content(list, E('div', { 'class': 'metric-note' }, '规则不可用：' + (err.message || '不支持')));
 			});
 		}
@@ -370,7 +370,7 @@ function build() {
 
 		DOM.content(status, statusLine('已加载 ' + plugins.length + ' 个插件，运行态操作仅影响当前进程。', 'info'));
 		sections.forEach(function(s) { root.appendChild(s); });
-	}, function(err) {
+	}).catch(function(err) {
 		notice('配置读取失败：' + (err && err.message ? err.message : '未知错误'), 'error');
 	});
 
