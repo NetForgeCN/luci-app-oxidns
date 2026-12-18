@@ -54,7 +54,10 @@ jobs:
             --prefix "$RUNNER_TEMP/jsdom" jsdom
           ln -s "$RUNNER_TEMP/jsdom/node_modules" node_modules
 
-      - name: Static checks
+      - name: Static + Console architecture checks
+        # check.sh now also enforces the unified OxiDNS Console shell contract:
+        # the four workspaces, shell.wrap() wiring in every top-level view and
+        # the shell stylesheet, alongside the existing data/RPC contracts.
         run: scripts/check.sh
 
       - name: Service restart checks
