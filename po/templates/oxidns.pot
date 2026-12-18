@@ -716,6 +716,9 @@ msgstr ""
 msgid "Plugin"
 msgstr ""
 
+msgid "Plugins"
+msgstr ""
+
 msgid "Port"
 msgstr ""
 
