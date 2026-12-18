@@ -6084,9 +6084,14 @@ emit_plugin_api() {
 					PA_LIMIT="$(input_value limit "$INPUT")"
 					PA_CURSOR="$(input_value cursor "$INPUT")"
 					PA_QNAME="$(input_value qname "$INPUT")"
+					PA_ANSWER_IP="$(input_value answer_ip "$INPUT")"
 					case "$PA_LIMIT" in ''|*[!0-9]*) PA_LIMIT="" ;; esac
 					[ "${#PA_QNAME}" -le 253 ] || PA_QNAME=""
-					PA_QUERY="$(metrics_query_build limit "$PA_LIMIT" cursor "$PA_CURSOR" qname "$PA_QNAME")"
+					case "$PA_ANSWER_IP" in
+						''|*[!0-9A-Fa-f.:]*) PA_ANSWER_IP="" ;;
+					esac
+					[ "${#PA_ANSWER_IP}" -le 64 ] || PA_ANSWER_IP=""
+					PA_QUERY="$(metrics_query_build limit "$PA_LIMIT" cursor "$PA_CURSOR" qname "$PA_QNAME" answer_ip "$PA_ANSWER_IP")"
 					PA_PATH="/api/plugins/$PA_TAG/entries" ;;
 				*)
 					json_error "invalid_action" "unknown plugin read action"; return 1 ;;
@@ -6151,6 +6156,26 @@ emit_plugin_api() {
 					[ -n "$PA_SUB" ] || { json_error "missing_id" "cache entry id is required"; return 1; }
 					PA_METHOD="DELETE"
 					PA_PATH="/api/plugins/$PA_TAG/entries/$PA_SUB" ;;
+				cache_delete_filter)
+					PA_QNAME="$(input_value qname "$INPUT")"
+					PA_ANSWER_IP="$(input_value answer_ip "$INPUT")"
+					[ "${#PA_QNAME}" -le 253 ] || PA_QNAME=""
+					case "$PA_ANSWER_IP" in
+						''|*[!0-9A-Fa-f.:]*) PA_ANSWER_IP="" ;;
+					esac
+					[ "${#PA_ANSWER_IP}" -le 64 ] || PA_ANSWER_IP=""
+					if [ -z "$PA_QNAME" ] && [ -z "$PA_ANSWER_IP" ]; then
+						json_error "missing_filter" "qname or answer_ip is required"; return 1
+					fi
+					PA_FILTER=""
+					[ -z "$PA_QNAME" ] || PA_FILTER="$(printf '"qname":%s' "$(json_string "$PA_QNAME")")"
+					if [ -n "$PA_ANSWER_IP" ]; then
+						[ -z "$PA_FILTER" ] || PA_FILTER="$PA_FILTER,"
+						PA_FILTER="$PA_FILTER$(printf '"answer_ip":%s' "$(json_string "$PA_ANSWER_IP")")"
+					fi
+					PA_METHOD="POST"
+					PA_BODY="$(printf '{"filter":{%s}}' "$PA_FILTER")"
+					PA_PATH="/api/plugins/$PA_TAG/entries/delete" ;;
 				cache_flush)
 					PA_METHOD="GET"
 					PA_PATH="/api/plugins/$PA_TAG/flush" ;;
@@ -6210,8 +6235,8 @@ case "${1:-}" in
 		printf '"recorder_stats":{"kind":"string","since_ms":"number","until_ms":"number","bucket":"string","buckets":"number","limit":"number"},'
 		printf '"recorder_records":{"limit":"number","cursor":"string","since_ms":"number","until_ms":"number","qname":"string","qtype":"string","rcode":"string","status":"string","qname_exact":"string","client_ip":"string"},'
 		printf '"recorder_record_detail":{"id":"number"},'
-		printf '"plugin_api_get":{"action":"string","tag":"string","sub":"string","cursor":"string","limit":"number","qname":"string"},'
-		printf '"plugin_api_mutate":{"action":"string","tag":"string","sub":"string","mode":"string","index":"number","rules_text":"string"}'
+		printf '"plugin_api_get":{"action":"string","tag":"string","sub":"string","cursor":"string","limit":"number","qname":"string","answer_ip":"string"},'
+		printf '"plugin_api_mutate":{"action":"string","tag":"string","sub":"string","mode":"string","index":"number","rules_text":"string","qname":"string","answer_ip":"string"}'
 		printf '}\n'
 		;;
 	call)

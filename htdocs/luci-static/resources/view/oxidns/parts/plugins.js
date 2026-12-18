@@ -35,6 +35,63 @@ var PROVIDER_TYPES = {
 	adguard_rule: 1, hosts: 1
 };
 
+var pluginListPromise = null;
+
+function loadPluginList() {
+	if (!pluginListPromise)
+		pluginListPromise = callConfigRead().then(function(res) {
+			if (!res || res.ok === false || typeof res.content !== 'string')
+				throw new Error((res && (res.code || res.message)) || 'config_read: invalid response');
+			return parsePlugins(res.content);
+		}, function(err) {
+			pluginListPromise = null;
+			throw err;
+		});
+	return pluginListPromise;
+}
+
+/* Shared quick action: add a domain to the first dynamic_domain_set plugin.
+ * Runtime-only, matching the rules editor in the Plugins tab. Returns a
+ * promise resolving to true only when the rule was actually submitted. */
+function addRuleDialog(domain, onDone) {
+	domain = String(domain || '').trim().replace(/\.$/, '');
+	if (!domain)
+		return Promise.resolve(false);
+	var safeDomain = domain.replace(/[&<>"']/g, function(c) {
+		return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+	});
+	return loadPluginList().then(function(plugins) {
+		var targets = plugins.filter(function(p) { return p.type === 'dynamic_domain_set'; });
+		if (!targets.length) {
+			modal.show('无法添加规则', [
+				E('div', {}, '当前配置中没有 dynamic_domain_set 插件，无法一键添加域名规则。')
+			], { dismissible: true });
+			return false;
+		}
+		var tag = targets[0].tag;
+		return modal.confirm('添加域名规则？',
+			'将把 <code>' + safeDomain + '</code> 加入运行时动态域名集 <code>' + tag +
+			'</code>。<b>仅运行时生效，配置重载后复原。</b>').then(function(ok) {
+			if (!ok) return false;
+			return callPluginMutate('rules_set', tag, undefined, undefined, undefined, domain).then(function(res) {
+				unwrap(res, 'rules_set');
+				if (onDone) onDone();
+				return true;
+			}, function(err) {
+				modal.show('添加规则失败', [
+					E('div', {}, err && err.message ? err.message : '未知错误')
+				], { dismissible: true });
+				return false;
+			});
+		});
+	}, function(err) {
+		modal.show('读取插件配置失败', [
+			E('div', {}, err && err.message ? err.message : '未知错误')
+		], { dismissible: true });
+		return false;
+	});
+}
+
 function parsePlugins(content) {
 	var out = [], inPlugins = false, cur = null;
 	String(content || '').split('\n').forEach(function(line) {
@@ -321,5 +378,6 @@ function build() {
 }
 
 return baseclass.extend({
-	render: function() { return build(); }
+	render: function() { return build(); },
+	addRuleDialog: addRuleDialog
 });

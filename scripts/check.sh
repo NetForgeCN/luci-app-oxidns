@@ -185,6 +185,23 @@ fi
 grep -q 'blackhole_block_total' htdocs/luci-static/resources/view/oxidns/metrics.js
 grep -q "'log_outbound2cn': '出口转内销'" htdocs/luci-static/resources/view/oxidns/metrics.js
 grep -q 'callDetail(id)' htdocs/luci-static/resources/view/oxidns/metrics.js
+# [DNS analysis tabs] records/query must stay server-driven and connected to
+# the detail drawer and runtime rule action; no per-row detail N+1.
+grep -q "id: 'records'" htdocs/luci-static/resources/view/oxidns/metrics.js
+grep -q "id: 'query'" htdocs/luci-static/resources/view/oxidns/metrics.js
+grep -q 'recordsPanel.render' htdocs/luci-static/resources/view/oxidns/metrics.js
+grep -q 'queryPanel.render' htdocs/luci-static/resources/view/oxidns/metrics.js
+grep -q 'oxidns-record-filter' htdocs/luci-static/resources/view/oxidns/metrics.js
+grep -q 'addRuleDialog' htdocs/luci-static/resources/view/oxidns/parts/plugins.js
+grep -q 'failureRate' htdocs/luci-static/resources/view/oxidns/metrics.js
+grep -q 'function downloadCsv' htdocs/luci-static/resources/view/oxidns/parts/records.js
+grep -q 'callCoreProbe' htdocs/luci-static/resources/view/oxidns/parts/query.js
+# [Cache filter delete] browser sends only whitelisted fields; rpcd builds the
+# filter body and rejects empty selections before reaching the core.
+grep -q 'cache_delete_filter' root/usr/libexec/rpcd/luci.oxidns
+grep -q 'missing_filter' root/usr/libexec/rpcd/luci.oxidns
+grep -q 'answer_ip' root/usr/libexec/rpcd/luci.oxidns
+grep -q 'cache_delete_filter' htdocs/luci-static/resources/view/oxidns/metrics.js
 # [Metrics catalogue] last tab must reuse the Prometheus snapshot only, mark
 # families already shown on earlier tabs, and keep system basics collapsed.
 grep -q 'function buildAllMetrics' htdocs/luci-static/resources/view/oxidns/metrics.js

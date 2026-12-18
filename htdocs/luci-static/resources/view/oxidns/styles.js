@@ -289,6 +289,8 @@ var STYLES_CSS = [
 	'.oxidns-ui .oxidns-clickable:hover td{background:rgba(61,217,196,.06)}',
 	'.oxidns-ui .oxidns-hint{color:var(--ox-faint);font-size:11px;white-space:nowrap}',
 	'.oxidns-ui .oxidns-xs{padding:3px 8px;font-size:11px}',
+	'.oxidns-ui .oxidns-cluster{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap}',
+	'.oxidns-ui .oxidns-query-raw{max-height:60vh;overflow:auto;margin:0;font-family:var(--ox-mono);font-size:11px;line-height:1.5;white-space:pre-wrap;word-break:break-all}',
 	'.oxidns-ui .domain-foot{margin-top:10px;display:flex;gap:8px}',
 	'.oxidns-ui .oxidns-ttl{display:flex;align-items:center;gap:8px}',
 	'.oxidns-ui .oxidns-ttl-meter{width:64px;height:5px;border-radius:3px;background:var(--ox-line);overflow:hidden}',
