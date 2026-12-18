@@ -72,6 +72,44 @@ var ROUTING = [
 	{ tag: 'log_security',       name: '安全拦截',            color: 9 }
 ];
 var EXTRA_TAGS = { 'log_outbound2cn': '出口转内销', 'log_no_wanted': '应答缺目标记录' };
+/* The last primary log stage executed decides the displayed category. The
+ * outbound-to-cn re-query logs after the abroad log, so it wins naturally;
+ * log_no_wanted is an observation and is shown as a secondary badge. */
+var PRIMARY_TAGS = ROUTING.concat([ { tag: 'log_outbound2cn', name: '出口转内销', color: 4 } ]);
+
+function routeBadgeClass(tag) {
+	if (tag === 'log_outbound2cn' || tag === 'log_abroad_req' || tag === 'log_cache_abroad')
+		return 'badge-warn';
+	if (tag === 'log_blocked' || tag === 'log_security')
+		return 'badge-bad';
+	if (tag === 'log_cache_cn' || tag === 'log_cn_geo_req' || tag === 'log_cn_learned_req')
+		return 'badge-good';
+	return 'badge-neutral';
+}
+
+function routeBadges(rec) {
+	var steps = (rec && rec.steps) || [];
+	var primary = null;
+	var extras = [];
+	steps.forEach(function(s) {
+		if (!s || s.kind !== 'executor' || !/entered|executed/i.test(String(s.outcome || '')))
+			return;
+		var tag = String(s.tag || '');
+		PRIMARY_TAGS.forEach(function(p) {
+			if (p.tag === tag)
+				primary = p;
+		});
+		if (tag === 'log_no_wanted')
+			extras.push(EXTRA_TAGS[tag]);
+	});
+	var badges = [ E('span', { 'class': 'route-badge ' +
+		(primary ? routeBadgeClass(primary.tag) : 'badge-neutral') },
+		primary ? primary.name : '未归类') ];
+	extras.forEach(function(name) {
+		badges.push(E('span', { 'class': 'route-badge badge-neutral' }, name));
+	});
+	return badges;
+}
 
 /* rpc.declare(..., expect: { body: '' }) already unwraps the field, so the
  * promise resolves to the body string itself, not to { body: ... }. Reading
@@ -362,14 +400,16 @@ function showRecordDetail(opts) {
 	}
 	function render(rec) {
 		var q = rec.questions_json && rec.questions_json[0];
+		var detailTags = E('div', { 'class': 'oxidns-detail-tags' }, [
+			E('span', { 'class': 'badge-neutral' }, q ? q.qtype : '-'),
+			E('span', { 'class': rec.rcode === 'No Error' || rec.rcode === 'NOERROR' ? 'badge-good' : 'badge-warn' },
+				rec.rcode || '无应答'),
+			E('span', { 'class': 'metric-note' }, (rec.elapsed_ms || 0) + ' ms')
+		]);
+		routeBadges(rec).forEach(function(b) { detailTags.appendChild(b); });
 		var title = E('div', { 'class': 'oxidns-detail-head' }, [
 			E('div', { 'class': 'oxidns-detail-qname' }, trimDot(q && q.name)),
-			E('div', { 'class': 'oxidns-detail-tags' }, [
-				E('span', { 'class': 'badge-neutral' }, q ? q.qtype : '-'),
-				E('span', { 'class': rec.rcode === 'No Error' || rec.rcode === 'NOERROR' ? 'badge-good' : 'badge-warn' },
-					rec.rcode || '无应答'),
-				E('span', { 'class': 'metric-note' }, (rec.elapsed_ms || 0) + ' ms')
-			])
+			detailTags
 		]);
 		var kv = E('div', { 'class': 'oxidns-kv' }, [
 			E('div', {}, [ E('span', {}, '时间'), E('b', {}, fmtTime(rec.created_at_ms)) ]),
@@ -1272,8 +1312,10 @@ function buildDomainPanel(rangeState) {
 			]);
 			function paintDetail(rec) {
 				var path = routingSteps(rec);
-				var kids = [ E('div', { 'class': 'metric-panel-title' },
-					'分流标记 · ' + trimDot(r.key)) ];
+				var head = E('div', { 'class': 'metric-panel-title ox-split-title' },
+					E('span', {}, '分流标记 · ' + trimDot(r.key)));
+				routeBadges(rec).forEach(function(b) { head.appendChild(b); });
+				var kids = [ head ];
 				if (path)
 					kids.push(path);
 				else
