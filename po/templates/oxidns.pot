@@ -950,8 +950,6 @@ msgstr ""
 msgid "Filter changes are still loading; please wait before deleting"
 msgstr ""
 
-msgid "Fingerprint"
-msgstr ""
 
 msgid "Firmware pinned release"
 msgstr ""

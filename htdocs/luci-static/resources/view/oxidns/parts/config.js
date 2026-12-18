@@ -493,7 +493,7 @@ return baseclass.extend({
 						_('Install the OxiDNS core before editing the configuration.')),
 					E('a', {
 						'class': 'btn cbi-button cbi-button-action',
-						'href': L.url('admin/services/oxidns/data') + '#core'
+						'href': L.url('admin/services/oxidns/config') + '#core'
 					}, _('Install Core'))
 				])
 			]);

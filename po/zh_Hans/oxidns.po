@@ -952,8 +952,6 @@ msgstr "在域名列表筛选广告 / 安全拦截"
 msgid "Filter changes are still loading; please wait before deleting"
 msgstr "筛选条件仍在加载中，请等待加载完成后再删除"
 
-msgid "Fingerprint"
-msgstr "指纹"
 
 msgid "Firmware pinned release"
 msgstr "固件固定版本"

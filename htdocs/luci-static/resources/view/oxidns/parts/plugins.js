@@ -22,7 +22,7 @@ var callPluginGet = rpc.declare({
 });
 var callPluginMutate = rpc.declare({
 	object: 'luci.oxidns', method: 'plugin_api_mutate',
-	params: [ 'action', 'tag', 'sub', 'mode', 'index', 'rules_text' ], expect: {}
+	params: [ 'action', 'tag', 'sub', 'mode', 'index', 'rules_text', 'qname', 'answer_ip', 'ids' ], expect: {}
 });
 
 var MODE_LABELS = {

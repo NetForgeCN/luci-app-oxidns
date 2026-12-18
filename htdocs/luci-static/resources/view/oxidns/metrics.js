@@ -1436,13 +1436,16 @@ function buildDomainPanel(rangeState, initialView) {
 			if (token !== state.cacheSeq) return;
 			summary.textContent = _('Cache entries load failed: ') + (err && err.message ? err.message : _('unknown error'));
 		}).then(function() {
-			if (token !== state.cacheSeq) return;
+			/* Always release the in-flight slot and replay the newest intent,
+			 * even when this response was superseded (token mismatch). Only the
+			 * visual render is gated on still being the current request. */
+			var current = token === state.cacheSeq;
 			state.cacheBusy = false;
 			setBusy();
-			renderCache();
+			if (current) renderCache();
 			var pending = state.cachePending;
 			state.cachePending = null;
-			if (pending) loadCache(pending.append, pending.cursor);
+			if (pending) runCache(pending, ++state.cacheSeq);
 		});
 	}
 
@@ -1473,13 +1476,13 @@ function buildDomainPanel(rangeState, initialView) {
 			if (token !== state.statsSeq) return;
 			summary.textContent = _('Query stats load failed: ') + (err && err.message ? err.message : _('unknown error'));
 		}).then(function() {
-			if (token !== state.statsSeq) return;
+			var current = token === state.statsSeq;
 			state.statsBusy = false;
 			setBusy();
-			renderStats();
+			if (current) renderStats();
 			if (state.statsPending) {
 				state.statsPending = false;
-				loadStats();
+				runStats(++state.statsSeq);
 			}
 		});
 	}
@@ -1703,9 +1706,13 @@ function buildAnalysis(opts) {
 	 * displaces the first, so a stale panel can never re-open itself. */
 	var previousFilterHandler = EVENTS.recordFilter;
 	var onRecordFilter = function(ev) {
-		if (previousFilterHandler) previousFilterHandler(ev);
+		/* Forward only to a panel that is still mounted in the document. */
+		if (previousFilterHandler &&
+			(!previousFilterHandler._host || previousFilterHandler._host.isConnected !== false))
+			previousFilterHandler(ev);
 		show('records');
 	};
+	onRecordFilter._host = host;
 	EVENTS.recordFilter = onRecordFilter;
 	host.cleanup = function() {
 		if (EVENTS.recordFilter === onRecordFilter)

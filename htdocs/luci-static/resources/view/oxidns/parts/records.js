@@ -223,9 +223,11 @@ function build(opts) {
 			if (token !== state.loadSeq) return;
 			summary.textContent = _('Records load failed: ') + (err && err.message ? err.message : _('unknown error'));
 		}).then(function() {
-			if (token !== state.loadSeq) return;
+			/* Release busy and replay the newest pending intent even if this
+			 * response was superseded; only render when still current. */
+			var current = token === state.loadSeq;
 			state.busy = false;
-			render();
+			if (current) render();
 			var again = state.pendingReload;
 			var againCursor = state.pendingAppend;
 			state.pendingReload = false;
@@ -251,6 +253,8 @@ function build(opts) {
 	if (recordsFilterHandler)
 		window.removeEventListener('oxidns-record-filter', recordsFilterHandler);
 	var thisHandler = function(ev) {
+		/* The view may have been replaced without anyone calling dispose(). */
+		if (wrap.isConnected === false) { wrap.dispose(); return; }
 		var f = (ev && ev.detail) || {};
 		if (f.qname != null) qInput.value = f.qname;
 		if (f.client != null) ipInput.value = f.client;

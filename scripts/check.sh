@@ -2365,6 +2365,75 @@ if grep -qE 'Insights|洞察' README.md README.en.md \
 	echo "stale Insights/Assets navigation hint found" >&2; exit 1;
 fi
 
+# [full-review 2026-12] regression guards for the repository-wide audit.
+# H1: pending reloads are replayed even when the in-flight response was
+# superseded. The final .then must not early-return before clearing busy.
+grep -q 'var current = token === state.cacheSeq;' htdocs/luci-static/resources/view/oxidns/metrics.js
+grep -q 'if (pending) runCache(pending, ++state.cacheSeq);' htdocs/luci-static/resources/view/oxidns/metrics.js
+grep -q 'runStats(++state.statsSeq)' htdocs/luci-static/resources/view/oxidns/metrics.js
+grep -q 'var current = token === state.loadSeq;' htdocs/luci-static/resources/view/oxidns/parts/records.js
+# H2: settings_read must never echo the download proxy (it may embed user:pass).
+awk '/^emit_settings_read\(\) \{/{f=1} f{print} f&&/^\}/{exit}' root/usr/libexec/rpcd/luci.oxidns |
+	grep -qF 'json_field_string download_proxy ""'
+if awk '/^emit_settings_read\(\) \{/{f=1} f{print} f&&/^\}/{exit}' root/usr/libexec/rpcd/luci.oxidns |
+	grep -qF 'json_field_string download_proxy "$DOWNLOAD_PROXY"'; then
+	echo "settings_read must not echo download_proxy" >&2; exit 1
+fi
+# M1: quick packages inherit dependencies and postinst from the Makefile.
+grep -q 'LUCI_DEPENDS' scripts/build-luci-package.sh
+grep -qF 'Depends: $PKG_DEPENDS_IPK' scripts/build-luci-package.sh
+grep -q 'define Package\\/luci-app-oxidns\\/postinst' scripts/build-luci-package.sh
+# M2: credential passwords reject quotes, backslash and whitespace.
+grep -qF '_~!@#$%^&*+=:,./?;{}|<>@-' root/usr/libexec/oxidns-auth
+grep -qF '_~!@#$%^&*+=:,./?;{}|<>@-' root/usr/libexec/rpcd/luci.oxidns
+# M3/M4/M5/M6/M7: credential clear, unified API base URL, repo slug, log path,
+# hijack marker guard.
+grep -q 'credentials_clear_apply' root/usr/libexec/rpcd/luci.oxidns
+grep -q '^core_api_base_url()' root/usr/libexec/rpcd/luci.oxidns
+grep -q '^valid_repo_slug()' root/usr/libexec/rpcd/luci.oxidns
+grep -q '/tmp/oxidns\*.log' root/usr/libexec/rpcd/luci.oxidns
+awk '/^hijack_managed_sections\(\) \{/{f=1} f{print} f&&/^\}/{exit}' root/usr/libexec/rpcd/luci.oxidns |
+	grep -q 'HIJACK_MARK'
+# M10/L3/L10/L11: keeper input sanitising, no pidof in init, no fingerprint,
+# no dead "true" restart branch.
+grep -q 'sanitize_wk_int' root/usr/libexec/oxidns-warm-keeper
+grep -q 'wk_valid_hostport' root/usr/libexec/oxidns-warm-keeper
+if grep -q 'pidof oxidns' root/etc/init.d/oxidns; then
+	echo "reload_service must not depend on the optional pidof applet" >&2; exit 1
+fi
+if grep -q '"fingerprint"' root/usr/libexec/rpcd/luci.oxidns; then
+	echo "credentials_status must not expose a credential fingerprint" >&2; exit 1
+fi
+if grep -q 'RESTART" = "true"' root/usr/libexec/rpcd/luci.oxidns; then
+	echo "config_save dead restart branch reappeared" >&2; exit 1
+fi
+# Behaviour: repository slug validator and upstream default ports.
+VG_FN_TMP="$(mktemp "${TMPDIR:-/tmp}/oxidns-audit-fn.XXXXXX")"
+awk '/^valid_repo_slug\(\) \{/{f=1} f{print} f&&/^\}/{exit}' \
+	root/usr/libexec/rpcd/luci.oxidns > "$VG_FN_TMP"
+[ -s "$VG_FN_TMP" ] || { echo "cannot extract valid_repo_slug" >&2; exit 1; }
+. "$VG_FN_TMP"
+valid_repo_slug 'svenshi/oxidns' || { echo "valid_repo_slug rejected a valid slug" >&2; exit 1; }
+for bad_repo in 'x' 'a/b/c' 'a/../b' '..' 'a//b' '.a/b' 'a/.b' 'a/b' 'a/b c' 'a/b;rm'; do
+	if [ "$bad_repo" = 'a/b' ]; then continue; fi
+	valid_repo_slug "$bad_repo" && { echo "valid_repo_slug accepted invalid slug: $bad_repo" >&2; exit 1; }
+done
+awk '/^parse_upstream_addr\(\) \{/{f=1} f{print} f&&/^\}/{exit}' \
+	root/usr/libexec/rpcd/luci.oxidns > "$VG_FN_TMP"
+[ -s "$VG_FN_TMP" ] || { echo "cannot extract parse_upstream_addr" >&2; exit 1; }
+. "$VG_FN_TMP"
+check_port() {
+	got="$(parse_upstream_addr "$1" | awk -F '\t' '{ print $3 }')"
+	[ "$got" = "$2" ] || { echo "parse_upstream_addr $1 default port=$got want $2" >&2; exit 1; }
+}
+check_port 'http://dns.example' 80
+check_port 'https://dns.example' 443
+check_port 'tls://dns.example' 853
+check_port 'quic://dns.example' 853
+check_port 'h3://dns.example' 443
+unset -f check_port
+rm -f "$VG_FN_TMP"
+
 # The shell guards above run unconditionally. If node was absent, report that
 # with a distinct exit code (2 = tooling missing, 1 = assertion failed) so a
 # skipped assertion can never be read as a pass.
