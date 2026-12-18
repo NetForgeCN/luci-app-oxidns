@@ -635,10 +635,16 @@ check('metrics: statistics view is one top_qnames request', qnameCalls.length ==
 	JSON.stringify(qnameCalls.map(c => c[2])));
 check('metrics: statistics view does not fan out details',
 	!calls.some(c => c[0] === 'luci.oxidns' && c[1] === 'recorder_record_detail'));
+check('metrics: statistics view does not preload cache entries',
+	!calls.some(c => c[0] === 'luci.oxidns' && c[1] === 'plugin_api_get' && c[2].action === 'cache_entries'),
+	JSON.stringify(calls.filter(c => c[1] === 'plugin_api_get')));
 check('metrics: statistics view lists a queried name', (analysisPanel() || document).textContent.includes('baidu.com'));
-const domainView = analysisPanel() && Array.from(analysisPanel().querySelectorAll('select'))
+const duplicateViewSelector = analysisPanel() && Array.from(analysisPanel().querySelectorAll('select'))
 	.find(s => Array.from(s.options || []).some(o => o.value === 'stats'));
-check('metrics: domains view selector rendered', !!domainView);
+check('metrics: no duplicate in-page domain view selector', !duplicateViewSelector);
+const statsAdv = analysisPanel() && analysisPanel().querySelector('details.ox-adv');
+check('metrics: cache-only filters hidden in statistics view',
+	!!statsAdv && statsAdv.style.display === 'none', statsAdv && statsAdv.style.display);
 
 // Domain split markers: rows carry a "分流标记" column and expand on demand.
 check('metrics: stats column is labelled 分流标记',
@@ -678,6 +684,9 @@ const cacheSeg = seg('cache');
 check('metrics: cache segment opened', !!cacheSeg);
 if (cacheSeg) cacheSeg.click();
 await sleep(150);
+const cacheAdv = analysisPanel() && analysisPanel().querySelector('details.ox-adv');
+check('metrics: cache filters visible in cache view',
+	!!cacheAdv && cacheAdv.style.display !== 'none', cacheAdv && cacheAdv.style.display);
 const cacheReady = await waitFor(() => /缓存条目|缓存为空/.test((analysisPanel()?.querySelector(':scope > .metric-note') || {}).textContent || ''), 60000);
 check('metrics: cache segment finished loading', cacheReady === true);
 const cacheCalls = calls.filter(c => c[0] === 'luci.oxidns' && c[1] === 'plugin_api_get' && c[2].action === 'cache_entries');
