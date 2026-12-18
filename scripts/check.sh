@@ -2314,6 +2314,57 @@ for CSS in '.oxidns-ui .ox-shell{' \
 done
 node --check "$SHELL" || { echo "JS syntax error: $SHELL" >&2; exit 1; }
 
+# [high] metrics_query_build must percent-encode each byte. The previous
+# implementation fed a character to printf "%02X", which awk coerced to 0 and
+# silently produced "%00" for every non-whitelisted byte. Extract the REAL
+# function from rpcd and execute it so this guard can never drift from the
+# shipped code. Covers space, &, +, /, %, quotes, UTF-8 and opaque cursors.
+MQ_FN_TMP="$(mktemp "${TMPDIR:-/tmp}/oxidns-mq-fn.XXXXXX")"
+awk '/^metrics_query_build\(\)/{f=1} f{print} f&&/^}/{exit}' \
+	root/usr/libexec/rpcd/luci.oxidns > "$MQ_FN_TMP"
+[ -s "$MQ_FN_TMP" ] || { echo "cannot extract metrics_query_build" >&2; exit 1; }
+. "$MQ_FN_TMP"
+rm -f "$MQ_FN_TMP"
+assert_query() {
+	[ "$(metrics_query_build "$1" "$2")" = "$3" ] || {
+		echo "metrics_query_build encoding regression: $1=$2 expected '$3', got '$(metrics_query_build "$1" "$2")'" >&2
+		exit 1
+	}
+}
+assert_query q 'No Error'            'q=No%20Error'
+assert_query q 'a b&c'               'q=a%20b%26c'
+assert_query q 'a+b/c%'              'q=a%2Bb%2Fc%25'
+assert_query q '"quoted"'            'q=%22quoted%22'
+assert_query q '中文'                'q=%E4%B8%AD%E6%96%87'
+assert_query cursor '1760000000000:1' 'cursor=1760000000000:1'
+assert_query q 'a.b_c-d~e'           'q=a.b_c-d~e'
+unset -f assert_query
+# ids cap must be explicit, not a silent break past 500.
+grep -q 'too_many_ids' root/usr/libexec/rpcd/luci.oxidns || {
+	echo "cache_delete_filter must reject >500 ids explicitly" >&2; exit 1;
+}
+# opaque rules cursor must be rejected explicitly, never silently blanked.
+grep -q 'invalid_cursor' root/usr/libexec/rpcd/luci.oxidns || {
+	echo "rules_get must reject invalid cursors explicitly" >&2; exit 1;
+}
+
+# [low] listener port is unified on 5335 everywhere: tracked config template,
+# prewarm fallback and README examples must not drift back to old 5333.
+if grep -q ':5333' root/usr/share/oxidns/config.full.yaml README.md README.en.md; then
+	echo "listener port must be 5335 (config template + README)" >&2; exit 1;
+fi
+grep -q '5335' root/usr/share/oxidns/config.full.yaml || {
+	echo "config.full.yaml must listen on 5335" >&2; exit 1;
+}
+grep -q "|| '5335'" htdocs/luci-static/resources/view/oxidns/parts/prewarm.js || {
+	echo "prewarm port fallback must be 5335" >&2; exit 1;
+}
+# Console navigation uses four workspaces; no stale "Insights"/"Assets" hints.
+if grep -qE 'Insights|洞察' README.md README.en.md \
+	htdocs/luci-static/resources/view/oxidns/parts/plugins.js; then
+	echo "stale Insights/Assets navigation hint found" >&2; exit 1;
+fi
+
 # The shell guards above run unconditionally. If node was absent, report that
 # with a distinct exit code (2 = tooling missing, 1 = assertion failed) so a
 # skipped assertion can never be read as a pass.

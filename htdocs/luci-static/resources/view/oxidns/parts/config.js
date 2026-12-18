@@ -432,6 +432,10 @@ function saveYaml(restart) {
 		restart
 	], function(result) {
 		markSaved(result);
+		/* Runtime plugin list is memoised in the Plugins panel; the config just
+		 * changed, so let it re-read on next use. */
+		if (typeof window !== 'undefined')
+			window.dispatchEvent(new CustomEvent('oxidns-config-changed'));
 		return saveMessage(result);
 	}, function() {
 		showConflict(!!restart);

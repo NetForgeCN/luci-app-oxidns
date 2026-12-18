@@ -5968,13 +5968,24 @@ metrics_query_build() {
 	while [ "$#" -ge 2 ]; do
 		MQ_KEY="$1"; MQ_VAL="$2"; shift 2
 		[ -z "$MQ_VAL" ] && continue
-		MQ_ENC="$(printf '%s' "$MQ_VAL" | awk 'BEGIN{ORS=""} {
-			for (i=1; i<=length($0); i++) {
-				c=substr($0,i,1)
-				if (c ~ /[A-Za-z0-9._~:-]/) printf "%s", c
-				else printf "%%%02X", c
-			}
-		}')"
+		# Percent-encode byte by byte. Feeding a character straight into
+		# printf "%02X" makes awk coerce it to the number 0, which silently
+		# turned every non-whitelisted byte into "%00". od -v -tu1 emits
+		# unsigned decimal bytes without compressing repeated lines, and
+		# "$i+0" keeps awk in numeric mode (including under BusyBox awk).
+		MQ_ENC="$(printf '%s' "$MQ_VAL" | od -An -v -tu1 | awk '
+			BEGIN { ORS = "" }
+			{
+				for (i = 1; i <= NF; i++) {
+					b = $i + 0
+					if ((b >= 48 && b <= 57) || (b >= 65 && b <= 90) ||
+					    (b >= 97 && b <= 122) || b == 45 || b == 46 ||
+					    b == 95 || b == 126 || b == 58)
+						printf "%c", b
+					else
+						printf "%%%02X", b
+				}
+			}')"
 		if [ "$MQ_FIRST" = 1 ]; then MQ_OUT="$MQ_KEY=$MQ_ENC"; MQ_FIRST=0
 		else MQ_OUT="$MQ_OUT&$MQ_KEY=$MQ_ENC"; fi
 	done
@@ -6073,7 +6084,17 @@ emit_plugin_api() {
 				rules_get)
 					PA_CURSOR="$(input_value cursor "$INPUT")"
 					PA_LIMIT="$(input_value limit "$INPUT")"
-					case "$PA_CURSOR" in ''|*[!0-9]*) PA_CURSOR="" ;; esac
+					# The core uses an opaque cursor (may contain ':' etc.).
+					# Never silently drop it to "" — that silently re-served
+					# page one. Reject out-of-contract cursors explicitly.
+					case "$PA_CURSOR" in
+						'') ;;
+						*[!A-Za-z0-9._~:-]*)
+							json_error "invalid_cursor" "cursor contains unsupported characters"; return 1 ;;
+					esac
+					[ "${#PA_CURSOR}" -le 128 ] || {
+						json_error "invalid_cursor" "cursor is too long"; return 1;
+					}
 					case "$PA_LIMIT" in ''|*[!0-9]*) PA_LIMIT="" ;; esac
 					PA_QUERY="$(metrics_query_build cursor "$PA_CURSOR" limit "$PA_LIMIT")"
 					PA_PATH="/api/plugins/$PA_TAG/rules" ;;
@@ -6188,9 +6209,16 @@ emit_plugin_api() {
 							case "$PA_ID_PART" in
 								''|*[!0-9]*) continue ;;
 							esac
-							[ "$PA_ID_PART" -le 0 ] 2>/dev/null && continue
-							[ "$PA_ID_COUNT" -ge 500 ] && break
-							[ -n "$PA_ID_LIST" ] && PA_ID_LIST="$PA_ID_LIST,"
+						[ "$PA_ID_PART" -le 0 ] 2>/dev/null && continue
+						# Never silently drop ids past the cap: the UI promised
+						# to delete every visible row. Fail closed so the caller
+						# can narrow the filter or delete in explicit batches.
+						[ "$PA_ID_COUNT" -ge 500 ] && {
+							IFS="$OLDIFS"
+							json_error "too_many_ids" "at most 500 cache entry ids per request; narrow the filter or delete in batches"
+							return 1
+						}
+						[ -n "$PA_ID_LIST" ] && PA_ID_LIST="$PA_ID_LIST,"
 							PA_ID_LIST="$PA_ID_LIST$PA_ID_PART"
 							PA_ID_COUNT=$((PA_ID_COUNT + 1))
 							IFS=','
