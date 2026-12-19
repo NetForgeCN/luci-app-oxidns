@@ -266,8 +266,31 @@ if [ -n "${LUCI_RES:-}" ] && command -v node >/dev/null 2>&1; then
 else
 	echo "skip luci-client-check (export LUCI_RES=... to run it against a real LuCI tree)"
 fi
+# Console Refresh regression: two shells are mounted (stale + visible) and the
+# visible strip must re-fetch and repaint. Guarded the same way as above.
+if [ -n "${LUCI_RES:-}" ] && command -v node >/dev/null 2>&1; then
+	rc=0
+	node scripts/shell-refresh-check.mjs || rc=$?
+	case "$rc" in
+		0) echo "ok   node scripts/shell-refresh-check.mjs" ;;
+		2) echo "SKIP shell-refresh-check: jsdom or LUCI_RES missing" >&2 ;;
+		*) echo "FAIL node scripts/shell-refresh-check.mjs" >&2; exit 1 ;;
+	esac
+else
+	echo "skip shell-refresh-check (export LUCI_RES=... to run it against a real LuCI tree)"
+fi
+# Probe-detail dialogs are appended to document.body, outside the view root.
+# The backdrop must carry the .oxidns-ui scope class or every .oxidns-cp-modal__*
+# rule drops out and the two detail pages render as unstyled text.
+grep -q "'class': 'oxidns-ui oxidns-cp-modal-backdrop'" \
+	htdocs/luci-static/resources/view/oxidns/logs.js || \
+	{ echo "probe detail backdrop lost its .oxidns-ui scope" >&2; exit 1; }
 grep -q '"credentials_status"' root/usr/share/rpcd/acl.d/luci-app-oxidns.json
 grep -q '"credentials_set"' root/usr/share/rpcd/acl.d/luci-app-oxidns.json
+# The legacy "Migrate UCI password" flow is removed from both sides; keep it gone.
+if grep -rq --exclude='check.sh' 'credentials_migrate' root htdocs scripts po; then
+	echo "credentials_migrate RPC must stay removed (frontend + backend)" >&2; exit 1
+fi
 # [Upstream probe] keep parser, RPC, ACL and both UI entry points wired.
 grep -q 'config_upstreams' root/usr/libexec/rpcd/luci.oxidns
 grep -q ',"ttl":' root/usr/libexec/rpcd/luci.oxidns
