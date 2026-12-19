@@ -244,7 +244,10 @@ function wrap(active, content) {
 	 * to render a second four-item workspace bar that duplicated those exact
 	 * routes; it is gone so there is a single, unambiguous navigation. */
 	var shell = E('div', { 'class': 'ox-shell' }, [
-		E('header', { 'class': 'ox-shell-top' }, [
+		/* Use a div, not <header>: the LuCI theme styles every <header> as a
+		 * sticky, z-indexed navbar. A <header> here becomes a second sticky
+		 * bar that paints over the top navigation dropdown. */
+		E('div', { 'class': 'ox-shell-top' }, [
 			buildBrand(active),
 			buildStatusStrip()
 		]),
