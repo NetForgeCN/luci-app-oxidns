@@ -749,7 +749,12 @@ function buildInsightPanel(extra) {
 		]);
 	}
 	var qRows = ((extra && extra.top_qnames && extra.top_qnames.rows) || []).slice(0, 8);
-	var cRows = ((extra && extra.top_clients && extra.top_clients.rows) || []).slice(0, 8);
+	/* fetchRange stores this channel as data.clients, not data.top_clients.
+	 * Reading extra.top_clients here used to be always undefined, so the
+	 * Active clients table silently rendered "No data" even when the recorder
+	 * had plenty of client rows (the KPI card reads stats.top_clients and was
+	 * correct, which masked the mismatch). */
+	var cRows = ((extra && extra.clients && extra.clients.rows) || []).slice(0, 8);
 	var distRows = [];
 	[ 'qtype', 'rcode' ].forEach(function(kind) {
 		var d = extra && extra[kind];

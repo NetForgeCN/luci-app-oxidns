@@ -627,6 +627,16 @@ check('shell: no duplicate workspace navigation bar',
 check('metrics: overview lists the configured upstream', mNode.textContent.includes('223.5.5.5'));
 check('metrics: overview shows the cache hit rate table', mNode.textContent.includes('1,000 / 600 / 300'));
 check('metrics: cache sub-badge points to the domain list', mNode.textContent.includes('See domains'));
+// The Active clients table reads the recorder top_clients channel. It used to
+// read a non-existent data.top_clients key and render "No data" even though
+// the recorder returned client rows (the KPI card used the right key, masking
+// the mismatch). Assert the rendered table shows the recorded client.
+const activeClientsBox = Array.from(mNode.querySelectorAll('.oxidns-link-box'))
+	.find(b => /Active clients/.test(b.querySelector('.metric-panel-title')?.textContent || ''));
+check('metrics: Active clients table lists recorder clients, not "No data"',
+	!!activeClientsBox && /192\.168\.1\.20/.test(activeClientsBox.textContent) &&
+	!/No data/.test(activeClientsBox.textContent),
+	activeClientsBox && activeClientsBox.textContent);
 
 // Domains tab ("域名分析"): one analysis page with a segmented control —
 // stats / cache / records. The former standalone Records tab is now the
