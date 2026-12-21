@@ -1,0 +1,236 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: luci-app-oxidns\n"
+"PO-Revision-Date: 2026-12-04 22:40+0300\n"
+"Last-Translator: Dmitry <30704800+bardimnik@users.noreply.github.com>\n"
+"Language-Team: Russian\n"
+"Language: ru\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
+
+msgid "Applying service action..."
+msgstr "Выполнение действия со службой..."
+
+msgid "Available"
+msgstr "Доступно"
+
+msgid "Binary path"
+msgstr "Путь к бинарному файлу"
+
+msgid "Build"
+msgstr "Сборка"
+
+msgid "Bundle"
+msgstr "Бандл"
+
+msgid "Clear"
+msgstr "Очистить"
+
+msgid "Config path"
+msgstr "Путь к конфигурации"
+
+msgid "Configuration"
+msgstr "Конфигурация"
+
+msgid "Configure OxiDNS runtime paths and logging."
+msgstr ""
+
+msgid "Control the OpenWrt init service for OxiDNS."
+msgstr "Управление службой инициализации OpenWrt для OxiDNS."
+
+msgid "Core"
+msgstr "Ядро"
+
+msgid "Core Status"
+msgstr "Состояние ядра"
+
+msgid "Disable"
+msgstr "Отключить"
+
+msgid "Edit, validate, and save the full OxiDNS YAML configuration file."
+msgstr "Редактирование, проверка и сохранение полного YAML-файла конфигурации OxiDNS."
+
+msgid "Enable"
+msgstr "Включить"
+
+msgid "Error"
+msgstr "Ошибка"
+
+msgid "Failed to save settings"
+msgstr "Не удалось сохранить настройки"
+
+msgid "Install the OxiDNS core before using service controls."
+msgstr "Установите ядро OxiDNS перед использованием управления службой."
+
+msgid "Installed"
+msgstr "Установлено"
+
+msgid "Logs"
+msgstr "Журналы"
+
+msgid "LuCI backend"
+msgstr "Бэкенд LuCI"
+
+msgid "Manage the OxiDNS runtime, service, configuration, and logs from LuCI."
+msgstr "Управление средой выполнения, службой, конфигурацией и журналами OxiDNS из LuCI."
+
+msgid "No"
+msgstr "Нет"
+
+msgid "Not installed"
+msgstr "Не установлено"
+
+msgid "Operation completed."
+msgstr "Операция завершена."
+
+msgid "Operation failed"
+msgstr "Операция не удалась"
+
+msgid "Open WebUI"
+msgstr "Открыть WebUI"
+
+msgid "Overview"
+msgstr "Обзор"
+
+msgid "OxiDNS"
+msgstr "OxiDNS"
+
+msgid "OxiDNS Configuration"
+msgstr "Конфигурация OxiDNS"
+
+msgid "OxiDNS Logs"
+msgstr "Журналы OxiDNS"
+
+msgid "OxiDNS Settings"
+msgstr "Настройки OxiDNS"
+
+msgid "OxiDNS is already disabled on boot."
+msgstr "OxiDNS уже отключён от автозапуска."
+
+msgid "OxiDNS is already enabled on boot."
+msgstr "OxiDNS уже включён в автозапуск."
+
+msgid "OxiDNS is already running."
+msgstr "OxiDNS уже работает."
+
+msgid "OxiDNS is already stopped."
+msgstr "OxiDNS уже остановлен."
+
+msgid "Path"
+msgstr "Путь"
+
+msgid "Pause"
+msgstr "Пауза"
+
+msgid "Refresh"
+msgstr "Обновить"
+
+msgid "Restart"
+msgstr "Перезапустить"
+
+msgid "Resume"
+msgstr "Продолжить"
+
+msgid "Running"
+msgstr "Работает"
+
+msgid "Save"
+msgstr "Сохранить"
+
+msgid "Save & Restart"
+msgstr "Сохранить и перезапустить"
+
+msgid "Save Settings"
+msgstr "Сохранить настройки"
+
+msgid "Saving and restarting service..."
+msgstr "Сохранение и перезапуск службы..."
+
+msgid "Saving configuration..."
+msgstr "Сохранение конфигурации..."
+
+msgid "Saving settings..."
+msgstr "Сохранение настроек..."
+
+msgid "Service"
+msgstr "Служба"
+
+msgid "Service action completed."
+msgstr "Действие со службой выполнено."
+
+msgid "Service action failed"
+msgstr "Действие со службой не удалось"
+
+msgid "Service status"
+msgstr "Состояние службы"
+
+msgid "Settings"
+msgstr "Настройки"
+
+msgid "Settings saved."
+msgstr "Настройки сохранены."
+
+msgid "Start"
+msgstr "Запустить"
+
+msgid "Start on boot"
+msgstr "Автозапуск при загрузке"
+
+msgid "Start the OxiDNS service before opening WebUI."
+msgstr "Запустите службу OxiDNS перед открытием WebUI."
+
+msgid "Stop"
+msgstr "Остановить"
+
+msgid "Stopped"
+msgstr "Остановлен"
+
+msgid "Target"
+msgstr "Целевая платформа"
+
+msgid "Unable to query OxiDNS status"
+msgstr "Не удалось получить состояние OxiDNS"
+
+msgid "Unable to load configuration."
+msgstr "Не удалось загрузить конфигурацию."
+
+msgid "Unavailable"
+msgstr "Недоступно"
+
+msgid "Validate"
+msgstr "Проверить"
+
+msgid "Validating configuration..."
+msgstr "Проверка конфигурации..."
+
+msgid "Version"
+msgstr "Версия"
+
+msgid "View recent OxiDNS entries from OpenWrt logread."
+msgstr "Просмотр последних записей OxiDNS из системного журнала OpenWrt (logread)."
+
+msgid "WebUI"
+msgstr "WebUI"
+
+msgid "WebUI files are not installed."
+msgstr "Файлы WebUI не установлены."
+
+msgid "WebUI listens on loopback only. Configure the HTTP listen address to a LAN-reachable address, or use an SSH tunnel."
+msgstr "WebUI принимает подключения только на локальном интерфейсе (loopback). Укажите в настройках HTTP адрес, доступный из локальной сети, или используйте SSH-туннель."
+
+msgid "Working directory"
+msgstr "Рабочий каталог"
+
+msgid "Write to system log"
+msgstr "Записывать в системный журнал"
+
+msgid "When disabled, the LuCI log page no longer shows new runtime logs. Restart OxiDNS after changing this setting."
+msgstr "Если отключено, страница журналов LuCI перестаёт показывать новые записи. После изменения настройки перезапустите OxiDNS."
+
+msgid "YAML"
+msgstr "YAML"
+
+msgid "Yes"
+msgstr "Да"

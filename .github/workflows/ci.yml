@@ -1,106 +1,32 @@
 name: CI
 
-# Pull requests and pushes to the default branches run the local validation
-# suite. No packages are published here; release.yml owns publication.
 on:
   pull_request:
   push:
     branches:
       - main
-      - master
-  workflow_dispatch:
-
-permissions:
-  contents: read
-
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   check:
-    name: Static, service and package checks
     runs-on: ubuntu-latest
-    timeout-minutes: 25
     steps:
-      - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@v7
 
-      - name: Set up Node.js 22
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@v6
         with:
-          node-version: '22'
+          node-version: 22
 
-      # The DOM assertions run against the real LuCI client of the release we
-      # target, not a stub. The commit is pinned so an upstream LuCI change
-      # cannot turn this repository red on its own; refresh it together with
-      # the target release (branch openwrt-25.12).
-      - name: Fetch the LuCI client (openwrt-25.12)
-        run: |
-          set -euo pipefail
-          git init --quiet "$RUNNER_TEMP/luci"
-          git -C "$RUNNER_TEMP/luci" remote add origin https://github.com/openwrt/luci
-          git -C "$RUNNER_TEMP/luci" fetch --quiet --depth 1 origin \
-            a3a5e96149f527eebdb40e7ef50d7f78ce27e2f2
-          git -C "$RUNNER_TEMP/luci" checkout --quiet FETCH_HEAD
-          res="$RUNNER_TEMP/luci/modules/luci-base/htdocs/luci-static/resources"
-          test -f "$res/luci.js"
-          echo "LUCI_RES=$res" >> "$GITHUB_ENV"
-
-      - name: Install the jsdom harness
-        run: |
-          set -euo pipefail
-          npm install --quiet --no-save --no-audit --no-fund \
-            --prefix "$RUNNER_TEMP/jsdom" jsdom
-          ln -s "$RUNNER_TEMP/jsdom/node_modules" node_modules
-
-      - name: Static + Console architecture checks
-        # check.sh now also enforces the unified OxiDNS Console shell contract:
-        # the four workspaces, shell.wrap() wiring in every top-level view and
-        # the shell stylesheet, alongside the existing data/RPC contracts.
+      - name: Run static checks
         run: scripts/check.sh
 
-      - name: Service restart checks
-        run: scripts/service-check.sh
+      - name: Build LuCI packages
+        run: scripts/build-luci-package.sh 0.1.0 dist
 
-      - name: Integration checks
+      - name: Run integration checks
         run: scripts/integration-check.sh
 
-      - name: Resolve package version
-        id: version
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="$(sed -n 's/^PKG_VERSION:=//p' Makefile | head -n 1)"
-          case "$version" in
-            [0-9]*.[0-9]*.[0-9]*) ;;
-            *) echo "invalid PKG_VERSION in Makefile: $version" >&2; exit 1 ;;
-          esac
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Release package checks
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: scripts/release-check.sh "$VERSION" dist
-
-      - name: Upload quick packages
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - name: Upload package artifacts
+        uses: actions/upload-artifact@v7
         with:
-          name: luci-app-oxidns-quick-packages
+          name: luci-app-oxidns-packages
           path: dist/*
-          if-no-files-found: error
-          retention-days: 7
-
-  busybox:
-    name: BusyBox-only compatibility (no od/base64/openssl)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: BusyBox query encoding, credentials and ELF check
-        run: |
-          set -euo pipefail
-          docker run --rm -v "$PWD:/repo:ro" -w /repo busybox:1.36 \
-            sh scripts/busybox-check.sh

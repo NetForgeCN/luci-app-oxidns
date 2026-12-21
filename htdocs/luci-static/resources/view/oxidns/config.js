@@ -1,64 +1,182 @@
+'use strict';
 'require view';
-'require view.oxidns.shell as shell';
-'require view.oxidns.tabs as tabs';
-'require view.oxidns.parts.config as configPanel';
-'require view.oxidns.parts.settings as settingsPanel';
-'require view.oxidns.parts.hijack as hijackPanel';
-'require view.oxidns.parts.prewarm as prewarmPanel';
-'require view.oxidns.parts.core as corePanel';
+'require rpc';
+'require ui';
 
-/*
- * Configuration owns everything that changes how traffic is resolved:
- * the YAML rule chain, plugin/runtime settings, LAN DNS interception, the
- * cache warming policy and the core binary itself. Keeping these as sibling
- * tabs means the parent name covers every deployment/configuration action,
- * so no single-item top-level menu is needed.
- */
+var callConfigRead = rpc.declare({
+	object: 'luci.oxidns',
+	method: 'config_read',
+	expect: {}
+});
+
+
+var callConfigValidate = rpc.declare({
+	object: 'luci.oxidns',
+	method: 'config_validate',
+	params: [ 'content' ],
+	expect: {}
+});
+
+var callConfigSave = rpc.declare({
+	object: 'luci.oxidns',
+	method: 'config_save',
+	params: [ 'content', 'base_mtime', 'restart' ],
+	expect: {}
+});
+
+var configState = {};
+
+function loadErrorMessage(err) {
+	if (err && (err.message || err.error))
+		return err.message || err.error;
+	return _('Unable to load configuration.');
+}
+
+function valueOrDash(value) {
+	if (value === null || value === undefined || value === '')
+		return '-';
+	return value;
+}
+
+
+function textareaValue() {
+	var textarea = document.getElementById('oxidns-config-content');
+	return textarea ? textarea.value : '';
+}
+
+function setStatus(message, danger) {
+	var node = document.getElementById('oxidns-config-status');
+	if (!node)
+		return;
+	node.textContent = message || '';
+	node.className = danger ? 'alert-message error' : 'alert-message info';
+}
+
+function configTextarea(content) {
+	var value = content || '';
+	var textarea = E('textarea', {
+		'id': 'oxidns-config-content',
+		'class': 'cbi-input-textarea',
+		'style': 'width: 100%; min-height: 420px; font-family: monospace;',
+		'spellcheck': 'false'
+	});
+
+	textarea.defaultValue = value;
+	textarea.value = value;
+	return textarea;
+}
+
+function runConfigCall(label, call, args, onSuccess) {
+	ui.showModal(_('OxiDNS'), [
+		E('p', {}, label)
+	]);
+
+	return L.resolveDefault(call.apply(null, args || []), null).then(function(result) {
+		ui.hideModal();
+		if (!result || result.ok === false) {
+			setStatus((result && (result.message || result.error)) || _('Operation failed'), true);
+			return;
+		}
+		if (onSuccess)
+			onSuccess(result);
+		setStatus(result.message || _('Operation completed.'), false);
+	}).catch(function(err) {
+		ui.hideModal();
+		setStatus(err.message || String(err), true);
+	});
+}
+
+function validateYaml() {
+	return runConfigCall(_('Validating configuration...'), callConfigValidate, [
+		textareaValue()
+	]);
+}
+
+function saveYaml(restart) {
+	return runConfigCall(restart ? _('Saving and restarting service...') : _('Saving configuration...'), callConfigSave, [
+		textareaValue(),
+		configState.mtime,
+		restart
+	], function(result) {
+		configState.mtime = result.mtime;
+	});
+}
+
 return view.extend({
 	load: function() {
-		return Promise.all([
-			configPanel.load(),
-			settingsPanel.load(),
-			hijackPanel.load(),
-			prewarmPanel.load(),
-			corePanel.load()
+		var configPromise = L.resolveDefault(callConfigRead(), null).then(function(config) {
+			return config || {
+				ok: false,
+				message: _('Unable to load configuration.')
+			};
+		}).catch(function(err) {
+			return {
+				ok: false,
+				message: loadErrorMessage(err)
+			};
+		});
+
+		return configPromise.then(function(config) {
+			return { config: config };
+		});
+	},
+
+	render: function(data) {
+		configState = data && data.config ? data.config : {};
+		var readFailed = configState.ok === false;
+		var configContent = configState.content || '';
+		var configMessage = readFailed
+			? (configState.message || _('Unable to load configuration.'))
+			: '';
+
+		return E('div', { 'class': 'cbi-map' }, [
+			E('h2', {}, _('OxiDNS Configuration')),
+			E('div', { 'class': 'cbi-map-descr' },
+				_('Edit, validate, and save the full OxiDNS YAML configuration file.')),
+			E('div', { 'class': 'cbi-section' }, [
+				E('h3', {}, _('YAML')),
+				E('div', { 'class': 'table cbi-section-table' }, [
+					E('div', { 'class': 'tr' }, [
+						E('div', { 'class': 'td left', 'style': 'width: 240px' }, _('Path')),
+						E('div', { 'class': 'td left' }, valueOrDash(configState.path))
+					])
+				]),
+				readFailed ? E('div', {
+					'class': 'alert-message warning',
+					'style': 'margin: 1em 0;'
+				}, configMessage) : '',
+				configTextarea(configContent),
+				E('div', {
+					'class': 'cbi-button-row',
+					'style': 'display: flex; flex-wrap: wrap; gap: .5em; margin-top: 1em;'
+				}, [
+					E('button', {
+						'class': 'btn cbi-button cbi-button-action',
+						'click': function(ev) {
+							ev.preventDefault();
+							return validateYaml();
+						}
+					}, _('Validate')),
+					E('button', {
+						'class': 'btn cbi-button cbi-button-positive',
+						'click': function(ev) {
+							ev.preventDefault();
+							return saveYaml(false);
+						}
+					}, _('Save')),
+					E('button', {
+						'class': 'btn cbi-button cbi-button-action',
+						'click': function(ev) {
+							ev.preventDefault();
+							return saveYaml(true);
+						}
+					}, _('Save & Restart'))
+				]),
+				E('div', { 'id': 'oxidns-config-status', 'style': 'margin-top: 1em;' })
+			])
 		]);
 	},
-	render: function(results) {
-		return shell.wrap('config', tabs.build([
-			{
-				id: 'config',
-				title: _('Config File'),
-				hashes: [ 'config', 'yaml' ],
-				render: function() { return configPanel.render(results[0]); }
-			},
-			{
-				id: 'settings',
-				title: _('Settings'),
-				hashes: [ 'settings', 'api-credentials' ],
-				anchor: 'api-credentials',
-				render: function() { return settingsPanel.render(results[1]); }
-			},
-			{
-				id: 'hijack',
-				title: _('DNS Hijack'),
-				hashes: [ 'hijack' ],
-				render: function() { return hijackPanel.render(results[2]); }
-			},
-			{
-				id: 'prewarm',
-				title: _('Prewarm'),
-				hashes: [ 'prewarm' ],
-				render: function() { return prewarmPanel.render(results[3]); }
-			},
-			{
-				id: 'core',
-				title: _('Core'),
-				hashes: [ 'core' ],
-				render: function() { return corePanel.render(results[4]); }
-			}
-		]));
-	},
+
 	handleSaveApply: null,
 	handleSave: null,
 	handleReset: null

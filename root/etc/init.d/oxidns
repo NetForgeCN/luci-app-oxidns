@@ -5,252 +5,19 @@ START=90
 STOP=10
 
 PROG="/usr/bin/oxidns"
+WEBUI_DIR="/usr/share/oxidns/webui"
 DEFAULT_CONFIG_PATH="/etc/oxidns/config.yaml"
 DEFAULT_WORKING_DIR="/var/lib/oxidns"
-PERSIST_DIR="/etc/oxidns/core"
-PERSIST_BIN="$PERSIST_DIR/oxidns"
-PERSIST_WEBUI="$PERSIST_DIR/webui"
-WEBUI_DIR="/usr/share/oxidns/webui"
-RULES_DIR="${RULES_DIR:-/etc/oxidns/rules}"
-PREWARM_BIN="${PREWARM_BIN:-/usr/libexec/oxidns-prewarm}"
-WARM_KEEPER_BIN="${WARM_KEEPER_BIN:-/usr/libexec/oxidns-warm-keeper}"
-PREWARM_DIR="${PREWARM_DIR:-/etc/oxidns}"
-PREWARM_FILE="$PREWARM_DIR/prewarm.txt"
-PREWARM_DEFAULT_FILE="${PREWARM_DEFAULT_FILE:-/usr/share/oxidns/prewarm.default.txt}"
-AUTH_LIB="${OXIDNS_AUTH_LIB:-/usr/libexec/oxidns-auth}"
-# Same fail-closed defaults as luci.oxidns: a missing loader must leave the
-# service without API credentials (procd then starts it credential-less and
-# system_log/warm paths keep working) rather than aborting start_service on
-# "load_api_credentials: command not found".
-AUTH_FILE="${OXIDNS_AUTH_FILE:-/etc/oxidns/api-auth.env}"
-AUTH_FILE_PRESENT=0
-AUTH_FILE_SAFE=0
-AUTH_FILE_MODE=''
-API_USER=''
-API_PASS=''
-load_api_credentials() {
-	API_USER=''
-	API_PASS=''
-}
-ensure_api_credentials() { return 0; }
-[ -r "$AUTH_LIB" ] && . "$AUTH_LIB"
-# The rule subscriptions live in the geo data (category-ads-all / cn). Only
-# the operator's own allowlist stays in /etc/oxidns/rules, and the
-# dynamic_domain_set provider manages that file itself.
-
-# S3: ONE locked, service-start-only migration for the shipped bad config
-# (fde42f8): `config prewarm 'main'` collided with `config settings 'main'`,
-# hiding api_pass. Read paths (rpcd status/prewarm_read) must never rewrite
-# configuration. uci cannot repair a shadowed section safely (a commit drops
-# the hidden options), so a text-level rewrite is unavoidable here; it is done
-# through a temp file plus atomic rename, with symlink and lock checks.
-# The heal rewrites /etc/config/oxidns (text level) exactly like an rpcd UCI
-# write would. Use the SAME lock directory as rpcd's uci_transaction so a
-# concurrent settings/prewarm/hijack save and this rewrite can never interleave
-# and lose each other's updates. If rpcd holds the lock, wait briefly and skip
-# this boot's heal rather than racing it; the next start retries.
-HEAL_LOCK_DIR="${TMPDIR:-/tmp}/luci-oxidns/uci-operation.lock"
-
-heal_prewarm_section_id() {
-	local cfg="${UCI_CONFIG_FILE:-/etc/config/oxidns}"
-	local tmp="" lock_pid="" lock_try=0
-	[ -f "$cfg" ] && [ ! -L "$cfg" ] || return 0
-	grep -q "^config prewarm 'main'" "$cfg" 2>/dev/null || return 0
-
-	mkdir -p "${HEAL_LOCK_DIR%/*}" 2>/dev/null || true
-	while ! mkdir "$HEAL_LOCK_DIR" 2>/dev/null; do
-		lock_pid="$(sed -n '1p' "$HEAL_LOCK_DIR/pid" 2>/dev/null || true)"
-		case "$lock_pid" in
-			''|*[!0-9]*) lock_pid="" ;;
-		esac
-		if [ -n "$lock_pid" ] && ! kill -0 "$lock_pid" 2>/dev/null; then
-			rm -f "$HEAL_LOCK_DIR/pid" 2>/dev/null || true
-			rmdir "$HEAL_LOCK_DIR" 2>/dev/null || true
-			continue
-		fi
-		lock_try=$((lock_try + 1))
-		[ "$lock_try" -lt 3 ] || return 0
-		sleep 1
-	done
-	printf '%s\n' "$$" > "$HEAL_LOCK_DIR/pid" 2>/dev/null || {
-		rmdir "$HEAL_LOCK_DIR" 2>/dev/null || true
-		return 0
-	}
-
-	tmp="$(mktemp "${cfg}.oxidns-heal.XXXXXX" 2>/dev/null || true)"
-	if [ -z "$tmp" ]; then
-		tmp="${cfg}.oxidns-heal.$$"
-		[ ! -e "$tmp" ] || tmp=""
-	fi
-	[ -n "$tmp" ] && [ "$tmp" != "$cfg" ] || {
-		rm -f "$HEAL_LOCK_DIR/pid" 2>/dev/null || true
-		rmdir "$HEAL_LOCK_DIR" 2>/dev/null || true
-		return 0
-	}
-	if grep -q "^config prewarm 'prewarm'" "$cfg" 2>/dev/null; then
-		# Drop the bad block, keep the user's proper prewarm section.
-		( umask 077; awk -v bad="config prewarm 'main'" '
-			$0 == bad { drop = 1; next }
-			/^config / { drop = 0 }
-			!drop { print }
-		' "$cfg" > "$tmp" 2>/dev/null )
-	else
-		( umask 077; sed "s/^config prewarm 'main'/config prewarm 'prewarm'/" "$cfg" > "$tmp" 2>/dev/null )
-	fi
-	chmod 600 "$tmp" 2>/dev/null || true
-	if [ -s "$tmp" ] && mv -f "$tmp" "$cfg" 2>/dev/null; then
-		logger -t oxidns "migrated legacy prewarm section id"
-	else
-		rm -f "$tmp" 2>/dev/null || true
-	fi
-	rm -f "$HEAL_LOCK_DIR/pid" 2>/dev/null || true
-	rmdir "$HEAL_LOCK_DIR" 2>/dev/null || true
-	return 0
-}
 
 load_oxidns_settings() {
-	API_USER=""
-	API_PASS=""
 	config_load oxidns
 	config_get CONFIG_PATH main config_path "$DEFAULT_CONFIG_PATH"
 	config_get WORKING_DIR main working_dir "$DEFAULT_WORKING_DIR"
 	config_get_bool LOG_SYSLOG main log_syslog 1
-	config_get API_PASS main api_pass ""
-	# Credentials live in a root-only file. UCI remains as a temporary legacy
-	# fallback only when the file provides no credentials at all, so existing
-	# installs keep working until the UI migration is run.
-	LEGACY_API_PASS="$API_PASS"
-	# Self-heal before the first procd env is built. A fresh sysupgrade, an
-	# interrupted first boot or a manual credential removal must never leave
-	# ${OXIDNS_API_USER}/${OXIDNS_API_PASS} unresolvable: generate a new pair
-	# when the file is absent/unsafe/incomplete, keep a complete valid pair.
-	if ! ensure_api_credentials; then
-		logger -t oxidns -p daemon.warn \
-			"could not auto-generate API credentials; OxiDNS will start without API auth" 2>/dev/null || true
-	fi
-	load_api_credentials
-	if [ -z "$API_USER" ] && [ -z "$API_PASS" ]; then
-		API_PASS="$LEGACY_API_PASS"
-	fi
 }
 
-load_prewarm_settings() {
-	PREWARM_ENABLED=1
-	WARM_KEEPER_ENABLED=1
-	config_load oxidns
-	config_get PREWARM_ENABLED prewarm enabled 1
-	# Phase 2 has its own switch. When unset (legacy config), follow the
-	# prewarm enabled flag so existing installs keep their previous behaviour.
-	config_get WARM_KEEPER_ENABLED prewarm warm_keeper "$PREWARM_ENABLED"
-	case "$WARM_KEEPER_ENABLED" in
-		0|1) ;;
-		*) WARM_KEEPER_ENABLED="$PREWARM_ENABLED" ;;
-	esac
-}
-
-# Boot self-heal: the persistent copy of the core survives firmware upgrades
-# (via /etc/sysupgrade.conf). Recreate the runtime symlinks when they are
-# missing or dangling, so a reinstall of the LuCI package after an upgrade is
-# enough to bring the DNS service back without re-downloading anything.
-restore_core_links() {
-	if [ -x "$PERSIST_BIN" ]; then
-		if [ ! -x "$PROG" ]; then
-			mkdir -p "$(dirname "$PROG")"
-			ln -sf "$PERSIST_BIN" "$PROG"
-		fi
-	fi
-	if [ -d "$PERSIST_WEBUI" ]; then
-		if [ ! -d "$WEBUI_DIR" ]; then
-			mkdir -p "$(dirname "$WEBUI_DIR")"
-			ln -sfn "$PERSIST_WEBUI" "$WEBUI_DIR"
-		fi
-	fi
-}
-
-# The shipped pair is only a default: config.yaml is user-authored, and a config
-# restored from an older baseline can still ask for a list this release does not
-# ship (the three standalone ad lists were dropped in r21). Collect what the
-# config actually references so a missing source is named by the seeding check
-# below instead of surfacing as OxiDNS' bare "failed to open text source".
-config_rule_files() {
-	[ -r "$CONFIG_PATH" ] || return 0
-	awk -v pre="$RULES_DIR/" '
-		{
-			i = index($0, pre)
-			if (i == 0) next
-			s = substr($0, i + length(pre))
-			sub(/[^A-Za-z0-9._-].*$/, "", s)
-			if (s != "") print s
-		}' "$CONFIG_PATH" 2>/dev/null | sort -u
-}
-
-# Boot check for the rule directory.
-#
-# The rule subscriptions are no longer shipped as a baseline package: the geo
-# data carries the same domains (and more) and is refreshed by the daily
-# update, so there is nothing to seed. The working copy of /etc/oxidns/rules
-# only holds the operator's own allowlist, which the dynamic_domain_set
-# provider creates itself.
-#
-# What is left to do here is report a config that still references a rule file
-# nobody ships: domain_set and adguard_rule abort the whole resolver when
-# their file is missing, and the core's error message does not name the file.
-check_rule_files() {
-	mkdir -p "$RULES_DIR" 2>/dev/null || true
-
-	# A reference to a file that is not installed is a config problem, not a
-	# packaging one: say so, otherwise the only symptom is the core refusing
-	# to start with no clue which file it wanted.
-	unresolved_rules=""
-	referenced_rules="$(config_rule_files)"
-	for rule_file in $referenced_rules; do
-		[ -s "$RULES_DIR/$rule_file" ] && continue
-		unresolved_rules="$unresolved_rules $rule_file"
-	done
-	if [ -n "$unresolved_rules" ]; then
-		logger -t oxidns -p daemon.err "config references missing rule files:$unresolved_rules"
-		echo "oxidns: config references rule files that are not installed:$unresolved_rules" >&2
-		echo "oxidns: drop the domain_set/adguard_rule entry, or restore the file" >&2
-	fi
-
-	# The other direction: a file that the config stopped referencing stays
-	# behind in /etc (overlay and sysupgrade backups). Name it instead of
-	# deleting it -- a config under repair may reference it again.
-	for rule_path in "$RULES_DIR"/*; do
-		[ -f "$rule_path" ] || continue
-		rule_name="${rule_path##*/}"
-		case "$rule_name" in
-		.*) continue ;;
-		esac
-		case " $referenced_rules " in
-		*" $rule_name "*) continue ;;
-		esac
-		logger -t oxidns -p daemon.notice \
-			"rule file not referenced by the config: $rule_name (safe to remove)"
-	done
-	return 0
-}
-
-# The prewarm list lives in /etc so it survives sysupgrade. Seed it from the
-# read-only package template only when missing; never overwrite user edits.
-seed_prewarm_file() {
-	[ -s "$PREWARM_FILE" ] && return 0
-	mkdir -p "$PREWARM_DIR" 2>/dev/null || return 1
-	[ -s "$PREWARM_DEFAULT_FILE" ] || return 1
-	if cp "$PREWARM_DEFAULT_FILE" "$PREWARM_FILE" 2>/dev/null; then
-		logger -t oxidns "seeded $PREWARM_FILE from package template"
-	fi
-	return 0
-}
-
-# Upstream f37dbbd (2026-11-23): the core's built-in updater always unpacks
-# into ./webui relative to -d, i.e. $WORKING_DIR/webui, while the API serves
-# the packaged root $WEBUI_DIR. Without this link an in-app upgrade writes a
-# second, unserved tree under /var and the page keeps showing the old build.
-# Only link when the config already points at the managed root: a custom
-# webui.root is somebody's own layout and must be left alone.
 uses_managed_webui_root() {
-	# Match the block layout of the generated config (api / http / webui / root).
+	# Match the block layout used by LuCI's generated config.
 	awk -v root="$WEBUI_DIR" '
 		/^[^[:space:]#]/ {
 			api = /^api:[[:space:]]*(#.*)?$/
@@ -280,9 +47,8 @@ prepare_webui_upgrade_path() {
 	[ -d "$WEBUI_DIR" ] && uses_managed_webui_root || return 0
 	[ ! "$upgrade_path" -ef "$WEBUI_DIR" ] || return 0
 
-	# A device upgraded before this fix can already hold a separate tree here.
-	# Move it aside instead of deleting it: it may be the only copy of a newer
-	# UI that an earlier in-app update left behind.
+	# The API and upgrade executor default to ./webui and follow symlinks.
+	# Save a separate tree left by a previous upgrade before creating the link.
 	if [ -e "$upgrade_path" ] || [ -L "$upgrade_path" ]; then
 		[ -d "$upgrade_path" ] && [ ! -L "$upgrade_path" ] || return 1
 		backup_dir="$(mktemp -d "$WORKING_DIR/webui-backup.XXXXXX")" || return 1
@@ -301,13 +67,7 @@ prepare_webui_upgrade_path() {
 }
 
 start_service() {
-	# S3: the only place allowed to rewrite /etc/config/oxidns.
-	heal_prewarm_section_id
 	load_oxidns_settings
-	load_prewarm_settings
-	restore_core_links
-	check_rule_files
-	seed_prewarm_file
 
 	if [ ! -x "$PROG" ]; then
 		echo "oxidns binary not found or not executable: $PROG" >&2
@@ -325,108 +85,14 @@ start_service() {
 
 	procd_open_instance
 	procd_set_param command "$PROG" start -c "$CONFIG_PATH" -d "$WORKING_DIR"
-	# [API credentials] The config uses ${OXIDNS_API_USER}/${OXIDNS_API_PASS}.
-	# procd only passes explicitly declared env vars. Values come from the
-	# root-only credential file, with UCI as a legacy fallback. Empty values
-	# stay unset on purpose so oxidns fails closed.
-	#
-	# ALL of them must go in ONE procd_set_param call: procd_set_param does not
-	# append, it re-creates the whole `env` table, so a second call silently
-	# drops everything the first one set. That made a real install start the
-	# core with OXIDNS_API_PASS only and an empty OXIDNS_API_USER -- the API
-	# then rejected every request from the LuCI page. `set --` keeps values
-	# that contain spaces intact (no word splitting).
-	if [ -n "$API_USER" ] || [ -n "$API_PASS" ]; then
-		set --
-		[ -n "$API_USER" ] && set -- "$@" "OXIDNS_API_USER=$API_USER"
-		[ -n "$API_PASS" ] && set -- "$@" "OXIDNS_API_PASS=$API_PASS"
-		procd_set_param env "$@"
-	fi
 	procd_set_param respawn 3600 5 5
 	procd_set_param stdout "$LOG_SYSLOG"
 	procd_set_param stderr "$LOG_SYSLOG"
 	procd_close_instance
-
-	# Both warmers are always registered with procd, so stopping OxiDNS also
-	# stops them. The switches are enforced INSIDE each daemon on every poll:
-	# phase 1 reads oxidns.prewarm.enabled every 5s, phase 2 reads
-	# oxidns.prewarm.warm_keeper every 5s. This makes LuCI Save effective in
-	# seconds in both directions; gating instance creation here would require a
-	# service restart when a switch is turned back on.
-	if [ -x "$PREWARM_BIN" ]; then
-		procd_open_instance
-		procd_set_param command "$PREWARM_BIN"
-		procd_set_param respawn 3600 5 5
-		procd_set_param stdout "$LOG_SYSLOG"
-		procd_set_param stderr "$LOG_SYSLOG"
-		procd_close_instance
-	fi
-
-	# Warm Keeper (phase 2) has its own UCI switch (warm_keeper), independent
-	# of phase 1: turning it off leaves fixed-domain prewarming running.
-	if [ -x "$WARM_KEEPER_BIN" ]; then
-		procd_open_instance
-		procd_set_param command "$WARM_KEEPER_BIN"
-		procd_set_param respawn 3600 5 5
-		procd_set_param stdout "$LOG_SYSLOG"
-		procd_set_param stderr "$LOG_SYSLOG"
-		procd_close_instance
-	fi
-
-}
-
-# C5: procd_send_signal succeeds even when the daemon ignores SIGHUP. Detect
-# that case (process did not restart) and fall back to a full restart so a
-# config change cannot be silently left inactive.
-# BusyBox pidof is an optional applet that many OpenWrt images omit; walk
-# /proc/*/comm instead so reload detection always has a PID to compare.
-oxidns_running_pid() {
-	local p comm
-	for p in /proc/[0-9]*; do
-		[ -r "$p/comm" ] || continue
-		comm="$(cat "$p/comm" 2>/dev/null || true)"
-		[ "$comm" = "oxidns" ] || continue
-		printf '%s\n' "${p#/proc/}"
-		return 0
-	done
-	return 1
 }
 
 reload_service() {
-	local old_pid="" new_pid="" try="" rpc_out=""
-	# Prefer the core API reload path (same verified state machine as the LuCI
-	# service_reload method): POST /api/reload returns 202 and /api/reload/status
-	# confirms a new completion. It reloads in place without dropping traffic
-	# and without depending on SIGHUP/PID heuristics. Only fall back to the
-	# legacy signal path when rpcd or the API is unavailable (old core).
-	if command -v ubus >/dev/null 2>&1; then
-		rpc_out="$(ubus call luci.oxidns service_reload 2>/dev/null || true)"
-		case "$rpc_out" in
-			*'"ok":true'*) return 0 ;;
-		esac
-	fi
-
-	old_pid="$(oxidns_running_pid 2>/dev/null || true)"
-	if ! procd_send_signal oxidns; then
-		logger -t oxidns -p daemon.warn "reload signal failed; restarting service"
-		/etc/init.d/oxidns restart
-		return $?
-	fi
-	[ -n "$old_pid" ] || return 0
-	try=0
-	while [ "$try" -lt 3 ]; do
-		try=$((try + 1))
-		sleep 1
-		new_pid="$(oxidns_running_pid 2>/dev/null || true)"
-		if [ -n "$new_pid" ] && [ "$new_pid" != "$old_pid" ]; then
-			return 0
-		fi
-	done
-	# The core either reloads in place (PID unchanged) or ignored the signal.
-	# Rebuild the procd instance so the new config and the current credential
-	# file (env table) are definitely applied.
-	logger -t oxidns -p daemon.warn "reload signal did not replace the core instance; restarting service"
-	/etc/init.d/oxidns restart
+	procd_send_signal oxidns
 }
 
 service_triggers() {

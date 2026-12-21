@@ -15,23 +15,17 @@
 # OXIDNS_PKG_HASH below from the matching release asset's SHA256 (check the
 # v$(PKG_VERSION) release page / `sha256sum oxidns-<target>.tar.gz`). A stale
 # hash fails the download verification instead of shipping a binary whose
-# provenance cannot be checked. The LuCI "Check Update" page is not limited to
-# this pinned version.
+# provenance cannot be checked.
 #
 # Bundle choice: this pins the "full" assets (unsuffixed oxidns-<target>.tar.gz).
-# OxiDNS 1.7 also publishes oxidns-standard-* and oxidns-minimal-*, but only
-# for x86_64/aarch64, and "minimal" drops executors such as arbitrary/response.
-# Staying on "full" keeps every architecture on the same feature set.
+# OxiDNS 1.7 also publishes oxidns-standard-* and oxidns-minimal-* variants;
+# "minimal" drops executors such as arbitrary/response. Staying on "full"
+# keeps the complete executor set on x86_64.
 #
-# TARGET MAP (mirrored in root/usr/share/oxidns/targets.json; scripts/check.sh
-# cross-checks these rows so runtime detection and buildroot agree):
+# TARGET MAP (mirrored in root/usr/share/oxidns/targets.json):
 #   x86_64             -> x86_64-unknown-linux-musl
-#   aarch64            -> aarch64-unknown-linux-musl
-#   i386               -> i686-unknown-linux-musl
-#   arm (cortex, hf)   -> armv7-unknown-linux-musleabihf
-#   arm (other, hf)    -> arm-unknown-linux-musleabihf
-# Soft-float ARM targets are unsupported: the published assets are hard-float
-# (eabihf), so installing one would silently produce an unusable binary.
+# This build ships the bundled core for x86_64 only. Other architectures are
+# intentionally unsupported and cannot select this package.
 #
 
 include $(TOPDIR)/rules.mk
@@ -51,29 +45,11 @@ PKG_MAINTAINER:=NetForgeCN
 # here would make the whole package fail to parse at index generation time
 # with "Download/default is missing the FILE field".
 
-# Map OpenWrt ARCH / CPU_TYPE to OxiDNS release targets. CONFIG_SOFTFLOAT is
-# provided by the buildroot target configuration; soft-float ARM must not be
-# given a hard-float (eabihf) asset.
+# Map the OpenWrt build target to its OxiDNS release asset. Only x86_64 is
+# supported; every other architecture is rejected at package selection time.
 ifeq ($(ARCH),x86_64)
   OXIDNS_RUST_TARGET:=x86_64-unknown-linux-musl
   OXIDNS_PKG_HASH:=6c82984e477d70d0c9259a6c7997496e248c78a384b2b7585908bba7f4af854c
-else ifeq ($(ARCH),aarch64)
-  OXIDNS_RUST_TARGET:=aarch64-unknown-linux-musl
-  OXIDNS_PKG_HASH:=2e58721f840c3a4f1b92ed953857f14a65d2e825f8072917c262f7e34e2f21bd
-else ifeq ($(ARCH),i386)
-  OXIDNS_RUST_TARGET:=i686-unknown-linux-musl
-  OXIDNS_PKG_HASH:=453ad3f7a975183ea084a3d72cedf7a6701c881df1ffa6dfd37ddc0f32b24d93
-else ifeq ($(ARCH),arm)
-  ifeq ($(CONFIG_SOFTFLOAT),y)
-    OXIDNS_RUST_TARGET:=unsupported-arch
-    OXIDNS_PKG_HASH:=skip
-  else ifneq ($(findstring cortex,$(CPU_TYPE)),)
-    OXIDNS_RUST_TARGET:=armv7-unknown-linux-musleabihf
-    OXIDNS_PKG_HASH:=ea9c078d5eb2bbddf0b545e5959c687bb5b5a4e6e7b8ba326deb4386fd4e54bd
-  else
-    OXIDNS_RUST_TARGET:=arm-unknown-linux-musleabihf
-    OXIDNS_PKG_HASH:=3f43e2eaab61682fcbc8de1ed5a37a2f5fab0611f5e3c0ad032e65b2570c5d83
-  endif
 else
   OXIDNS_RUST_TARGET:=unsupported-arch
   OXIDNS_PKG_HASH:=skip
@@ -100,15 +76,15 @@ define Package/oxidns-core
   CATEGORY:=Network
   SUBMENU:=DNS
   TITLE:=OxiDNS core (prebuilt musl binary, bundled at compile time)
-  DEPENDS:=@(!SOFTFLOAT&&(x86_64||aarch64||i386||arm))
+  DEPENDS:=@x86_64
 endef
 
 define Package/oxidns-core/description
   Bundles the official OxiDNS core release for the build target architecture
   ($(OXIDNS_RUST_TARGET)). Installs the binary and webui to the persistent
   area /etc/oxidns/core so they survive firmware upgrades, and links them
-  into /usr/bin and /usr/share/oxidns. Upgrades can later be applied from
-  the luci-app-oxidns "Check Update" page. Soft-float ARM is not supported.
+  into /usr/bin and /usr/share/oxidns. The core is bundled at build time;
+  there is no runtime core management. Only x86_64 is supported.
 endef
 
 # The OxiDNS release tarball has multiple top-level entries (oxidns,
@@ -126,9 +102,6 @@ define Build/Prepare
 	@if command -v readelf >/dev/null 2>&1; then \
 		case "$(OXIDNS_RUST_TARGET)" in \
 			x86_64*) expected='X86-64|Advanced Micro Devices|AMD|amd64' ;; \
-			aarch64*) expected='AArch64|aarch64|ARM64|arm64' ;; \
-			i686*) expected='Intel 80386|i386|i686|x86' ;; \
-			arm*) expected='ARM|arm' ;; \
 			*) exit 0 ;; \
 		esac; \
 		machine_info="$$(readelf -h "$(PKG_BUILD_DIR)/oxidns" 2>/dev/null || true)"; \
