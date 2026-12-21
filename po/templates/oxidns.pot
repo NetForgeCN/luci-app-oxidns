@@ -9,13 +9,25 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 
 
+msgid "%s pipeline mismatches"
+msgstr ""
+
+msgid "%s pipeline timeouts"
+msgstr ""
+
 msgid "%s, %s"
 msgstr ""
 
 msgid "5353"
 msgstr ""
 
+msgid "A required probe command is missing."
+msgstr ""
+
 msgid "Active firewall sections"
+msgstr ""
+
+msgid "Answer IP"
 msgstr ""
 
 msgid "Apply"
@@ -33,6 +45,9 @@ msgstr ""
 msgid "Binary path"
 msgstr ""
 
+msgid "Bootstrap (optional)"
+msgstr ""
+
 msgid "Build"
 msgstr ""
 
@@ -45,6 +60,9 @@ msgstr ""
 msgid "Clear"
 msgstr ""
 
+msgid "Close"
+msgstr ""
+
 msgid "Config path"
 msgstr ""
 
@@ -54,16 +72,43 @@ msgstr ""
 msgid "Configure OxiDNS runtime paths and logging."
 msgstr ""
 
+msgid "Connection"
+msgstr ""
+
 msgid "Control the OpenWrt init service for OxiDNS."
 msgstr ""
 
 msgid "Core"
 msgstr ""
 
+msgid "Core probe details"
+msgstr ""
+
+msgid "Core probe failed"
+msgstr ""
+
+msgid "Core recommendation"
+msgstr ""
+
 msgid "Core Status"
 msgstr ""
 
+msgid "Core-based probe"
+msgstr ""
+
 msgid "Could not refresh DNS hijack status."
+msgstr ""
+
+msgid "Detail"
+msgstr ""
+
+msgid "Details"
+msgstr ""
+
+msgid "Dial address (optional)"
+msgstr ""
+
+msgid "dig-based probe"
 msgstr ""
 
 msgid "Disable"
@@ -84,7 +129,16 @@ msgstr ""
 msgid "DNS listener"
 msgstr ""
 
+msgid "Domain"
+msgstr ""
+
+msgid "Domain probe"
+msgstr ""
+
 msgid "Edit, validate, and save the full OxiDNS YAML configuration file."
+msgstr ""
+
+msgid "Empty: probe every upstream in config.yaml"
 msgstr ""
 
 msgid "Enable"
@@ -96,10 +150,16 @@ msgstr ""
 msgid "Enabled"
 msgstr ""
 
+msgid "Enter a domain name and choose A or AAAA."
+msgstr ""
+
 msgid "Enter a port number between 1 and 65535."
 msgstr ""
 
 msgid "Error"
+msgstr ""
+
+msgid "Failed"
 msgstr ""
 
 msgid "Failed to apply DNS hijack"
@@ -114,10 +174,19 @@ msgstr ""
 msgid "Failed to write the firewall redirect."
 msgstr ""
 
+msgid "Fallback"
+msgstr ""
+
+msgid "Forwarder"
+msgstr ""
+
 msgid "from config.yaml"
 msgstr ""
 
 msgid "Hijack rules are active, but OxiDNS is not listening on the target port. LAN DNS resolution may fail until the service is started."
+msgstr ""
+
+msgid "Inconclusive"
 msgstr ""
 
 msgid "Install the OxiDNS core before DNS hijack can redirect to a local listener."
@@ -127,6 +196,12 @@ msgid "Install the OxiDNS core before using service controls."
 msgstr ""
 
 msgid "Installed"
+msgstr ""
+
+msgid "Latency"
+msgstr ""
+
+msgid "Leave empty to probe every upstream in config.yaml."
 msgstr ""
 
 msgid "Listening (UDP + TCP)"
@@ -144,19 +219,37 @@ msgstr ""
 msgid "manual"
 msgstr ""
 
+msgid "Max upstreams"
+msgstr ""
+
 msgid "No"
 msgstr ""
 
 msgid "No target port available (source: %s)."
 msgstr ""
 
+msgid "No upstream servers were found in config.yaml."
+msgstr ""
+
 msgid "No usable DNS listener port was found."
+msgstr ""
+
+msgid "Not applicable"
 msgstr ""
 
 msgid "Not installed"
 msgstr ""
 
 msgid "Not listening - LAN DNS may fail"
+msgstr ""
+
+msgid "Not probeable"
+msgstr ""
+
+msgid "Only the first %s are shown."
+msgstr ""
+
+msgid "Only the first 12 are shown."
 msgstr ""
 
 msgid "Open WebUI"
@@ -166,6 +259,12 @@ msgid "Operation completed."
 msgstr ""
 
 msgid "Operation failed"
+msgstr ""
+
+msgid "Outbound profile (optional)"
+msgstr ""
+
+msgid "Overrides config.yaml for this run."
 msgstr ""
 
 msgid "Overview"
@@ -204,16 +303,85 @@ msgstr ""
 msgid "Pause"
 msgstr ""
 
+msgid "Pipeline"
+msgstr ""
+
+msgid "Pipeline probe"
+msgstr ""
+
 msgid "port %s (TCP/UDP)"
 msgstr ""
 
+msgid "Probe target"
+msgstr ""
+
+msgid "Probe upstreams"
+msgstr ""
+
+msgid "Probe upstreams with the OxiDNS core. Serial and pipeline verdicts, resolved and answer IPs, RCODE, latency and the core recommendation are reported together."
+msgstr ""
+
+msgid "Probed %s upstreams for %s %s"
+msgstr ""
+
+msgid "Probed %s upstreams with the core (%s / %s)."
+msgstr ""
+
+msgid "Probing upstreams..."
+msgstr ""
+
+msgid "Probing with the core..."
+msgstr ""
+
+msgid "Protocol"
+msgstr ""
+
+msgid "Query"
+msgstr ""
+
+msgid "Query timeout"
+msgstr ""
+
+msgid "Raw dig output"
+msgstr ""
+
+msgid "Raw report"
+msgstr ""
+
+msgid "Rcode/Answers"
+msgstr ""
+
+msgid "Reachable"
+msgstr ""
+
+msgid "Read every forward upstream from config.yaml and query it directly. UDP, TCP, DoT and DoH show answers, TTL and latency; DoQ and DoH3 are probed by the OxiDNS core itself, which reports the verdict, answer count and latency."
+msgstr ""
+
 msgid "Read the port from config.yaml automatically"
+msgstr ""
+
+msgid "Reads the forward upstreams from config.yaml and queries each one directly."
+msgstr ""
+
+msgid "Recommendation"
 msgstr ""
 
 msgid "Redirect LAN DNS queries on port 53 to the local OxiDNS listener."
 msgstr ""
 
 msgid "Refresh"
+msgstr ""
+
+msgid "Reports serial and pipeline verdicts, answer IPs, RCODE, latency and the core recommendation."
+msgstr ""
+
+msgid "Resolved IP"
+msgstr ""
+
+msgid "Responded"
+msgstr ""
+
+msgid "Response"
 msgstr ""
 
 msgid "Restart"
@@ -223,6 +391,12 @@ msgid "Resume"
 msgstr ""
 
 msgid "Rules were written, but the firewall reload failed. The rules take effect on the next firewall reload or reboot."
+msgstr ""
+
+msgid "Run core probe"
+msgstr ""
+
+msgid "Run settings"
 msgstr ""
 
 msgid "Running"
@@ -244,6 +418,12 @@ msgid "Saving configuration..."
 msgstr ""
 
 msgid "Saving settings..."
+msgstr ""
+
+msgid "Serial"
+msgstr ""
+
+msgid "Serial baseline"
 msgstr ""
 
 msgid "Service"
@@ -273,6 +453,9 @@ msgstr ""
 msgid "Start the OxiDNS service before opening WebUI."
 msgstr ""
 
+msgid "State"
+msgstr ""
+
 msgid "Status"
 msgstr ""
 
@@ -282,13 +465,25 @@ msgstr ""
 msgid "Stopped"
 msgstr ""
 
+msgid "Summary"
+msgstr ""
+
+msgid "Supported"
+msgstr ""
+
 msgid "Target"
 msgstr ""
 
 msgid "Target ports"
 msgstr ""
 
+msgid "The configuration file could not be read."
+msgstr ""
+
 msgid "The hijack port must be a number between 1 and 65535."
+msgstr ""
+
+msgid "The OxiDNS core is not installed."
 msgstr ""
 
 msgid "The port is read from config.yaml automatically."
@@ -297,7 +492,22 @@ msgstr ""
 msgid "The port mode must be automatic or manual."
 msgstr ""
 
+msgid "The router could not create a temporary probe file."
+msgstr ""
+
 msgid "The UCI command is not available."
+msgstr ""
+
+msgid "The upstream, dial, bootstrap or outbound value is invalid."
+msgstr ""
+
+msgid "Timed out with dial_addr %s; retried without the pinned IP."
+msgstr ""
+
+msgid "TTL"
+msgstr ""
+
+msgid "Type"
 msgstr ""
 
 msgid "UDP port %s, TCP port %s"
@@ -315,7 +525,28 @@ msgstr ""
 msgid "Unknown"
 msgstr ""
 
+msgid "Unreachable"
+msgstr ""
+
 msgid "Unsaved DNS hijack changes discarded."
+msgstr ""
+
+msgid "Unstable"
+msgstr ""
+
+msgid "Unsupported"
+msgstr ""
+
+msgid "Upstream"
+msgstr ""
+
+msgid "Upstream address"
+msgstr ""
+
+msgid "Upstream probe details"
+msgstr ""
+
+msgid "Upstream probe failed"
 msgstr ""
 
 msgid "Use a manual port"

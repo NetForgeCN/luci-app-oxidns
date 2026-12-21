@@ -1,6 +1,6 @@
 {
 	"luci-app-oxidns": {
-		"description": "Grant access to the OxiDNS LuCI app",
+		"description": "Grant access to the OxiDNS LuCI app, including outbound domain probing (core_probe / upstream_probe)",
 		"read": {
 			"ubus": {
 				"luci.oxidns": [
@@ -8,6 +8,8 @@
 					"config_read",
 					"settings_read",
 					"hijack_get",
+					"core_probe",
+					"upstream_probe",
 					"logs_recent"
 				]
 			}

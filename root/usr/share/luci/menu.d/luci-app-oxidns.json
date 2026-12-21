@@ -75,5 +75,18 @@
 				"luci-app-oxidns"
 			]
 		}
+	},
+	"admin/services/oxidns/domain-probe": {
+		"title": "Domain probe",
+		"order": 70,
+		"action": {
+			"type": "view",
+			"path": "oxidns/domain-probe"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-oxidns"
+			]
+		}
 	}
 }

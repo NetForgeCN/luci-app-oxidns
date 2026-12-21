@@ -11,14 +11,26 @@ msgstr ""
 "Plural-Forms: nplurals=1; plural=0;\n"
 
 
+msgid "%s pipeline mismatches"
+msgstr "%s 次管线响应错配"
+
+msgid "%s pipeline timeouts"
+msgstr "%s 次管线超时"
+
 msgid "%s, %s"
 msgstr "%s，%s"
 
 msgid "5353"
 msgstr "5353"
 
+msgid "A required probe command is missing."
+msgstr "缺少探测所需的命令。"
+
 msgid "Active firewall sections"
 msgstr "生效的防火墙规则段"
+
+msgid "Answer IP"
+msgstr "应答 IP"
 
 msgid "Apply"
 msgstr "应用"
@@ -35,6 +47,9 @@ msgstr "可用"
 msgid "Binary path"
 msgstr "二进制路径"
 
+msgid "Bootstrap (optional)"
+msgstr "Bootstrap（可选）"
+
 msgid "Build"
 msgstr "构建信息"
 
@@ -47,6 +62,9 @@ msgstr "取消"
 msgid "Clear"
 msgstr "清空"
 
+msgid "Close"
+msgstr "关闭"
+
 msgid "Config path"
 msgstr "配置路径"
 
@@ -56,17 +74,44 @@ msgstr "配置"
 msgid "Configure OxiDNS runtime paths and logging."
 msgstr "配置 OxiDNS 运行路径与日志。"
 
+msgid "Connection"
+msgstr "连接参数"
+
 msgid "Control the OpenWrt init service for OxiDNS."
 msgstr "控制 OxiDNS 的 OpenWrt init 服务。"
 
 msgid "Core"
 msgstr "内核"
 
+msgid "Core probe details"
+msgstr "内核探测详情"
+
+msgid "Core probe failed"
+msgstr "内核探测失败"
+
+msgid "Core recommendation"
+msgstr "内核建议"
+
 msgid "Core Status"
 msgstr "内核状态"
 
+msgid "Core-based probe"
+msgstr "基于内核探测"
+
 msgid "Could not refresh DNS hijack status."
 msgstr "无法刷新 DNS 劫持状态。"
+
+msgid "Detail"
+msgstr "详情"
+
+msgid "Details"
+msgstr "详情"
+
+msgid "Dial address (optional)"
+msgstr "连接地址（可选）"
+
+msgid "dig-based probe"
+msgstr "基于 dig 探测"
 
 msgid "Disable"
 msgstr "禁用"
@@ -86,8 +131,17 @@ msgstr "DNS 劫持已开启。局域网 53 端口的请求会被重定向到 Oxi
 msgid "DNS listener"
 msgstr "DNS 监听器"
 
+msgid "Domain"
+msgstr "域名"
+
+msgid "Domain probe"
+msgstr "域名探测"
+
 msgid "Edit, validate, and save the full OxiDNS YAML configuration file."
 msgstr "编辑、校验并保存完整的 OxiDNS YAML 配置文件。"
+
+msgid "Empty: probe every upstream in config.yaml"
+msgstr "留空：探测 config.yaml 中的全部上游"
 
 msgid "Enable"
 msgstr "启用"
@@ -98,11 +152,17 @@ msgstr "启用 DNS 劫持"
 msgid "Enabled"
 msgstr "已启用"
 
+msgid "Enter a domain name and choose A or AAAA."
+msgstr "请输入域名并选择 A 或 AAAA。"
+
 msgid "Enter a port number between 1 and 65535."
 msgstr "请输入 1 到 65535 之间的端口号。"
 
 msgid "Error"
 msgstr "错误"
+
+msgid "Failed"
+msgstr "失败"
 
 msgid "Failed to apply DNS hijack"
 msgstr "应用 DNS 劫持失败"
@@ -116,11 +176,20 @@ msgstr "保存 DNS 劫持设置失败。"
 msgid "Failed to write the firewall redirect."
 msgstr "写入防火墙重定向规则失败。"
 
+msgid "Fallback"
+msgstr "回退"
+
+msgid "Forwarder"
+msgstr "转发器"
+
 msgid "from config.yaml"
 msgstr "来自 config.yaml"
 
 msgid "Hijack rules are active, but OxiDNS is not listening on the target port. LAN DNS resolution may fail until the service is started."
 msgstr "劫持规则已生效，但 OxiDNS 未在目标端口监听。在服务启动前，局域网 DNS 解析可能失败。"
+
+msgid "Inconclusive"
+msgstr "无法判定"
 
 msgid "Install the OxiDNS core before DNS hijack can redirect to a local listener."
 msgstr "启用 DNS 劫持前请先安装 OxiDNS 内核。"
@@ -130,6 +199,12 @@ msgstr "请先安装 OxiDNS 内核，再使用服务控制。"
 
 msgid "Installed"
 msgstr "已安装"
+
+msgid "Latency"
+msgstr "耗时"
+
+msgid "Leave empty to probe every upstream in config.yaml."
+msgstr "留空则探测 config.yaml 中的全部上游。"
 
 msgid "Listening (UDP + TCP)"
 msgstr "监听中（UDP + TCP）"
@@ -146,20 +221,38 @@ msgstr "在 LuCI 中管理 OxiDNS 运行时、服务、配置和日志。"
 msgid "manual"
 msgstr "手动"
 
+msgid "Max upstreams"
+msgstr "上游数量上限"
+
 msgid "No"
 msgstr "否"
 
 msgid "No target port available (source: %s)."
 msgstr "没有可用的目标端口（来源：%s）。"
 
+msgid "No upstream servers were found in config.yaml."
+msgstr "config.yaml 中未找到上游服务器。"
+
 msgid "No usable DNS listener port was found."
 msgstr "未找到可用的 DNS 监听端口。"
+
+msgid "Not applicable"
+msgstr "不适用"
 
 msgid "Not installed"
 msgstr "未安装"
 
 msgid "Not listening - LAN DNS may fail"
 msgstr "未监听 - 局域网 DNS 可能失败"
+
+msgid "Not probeable"
+msgstr "无法直接探测"
+
+msgid "Only the first %s are shown."
+msgstr "仅显示前 %s 个。"
+
+msgid "Only the first 12 are shown."
+msgstr "仅显示前 12 个。"
 
 msgid "Open WebUI"
 msgstr "打开 WebUI"
@@ -169,6 +262,12 @@ msgstr "操作已完成。"
 
 msgid "Operation failed"
 msgstr "操作失败"
+
+msgid "Outbound profile (optional)"
+msgstr "出站配置（可选）"
+
+msgid "Overrides config.yaml for this run."
+msgstr "本次运行覆盖 config.yaml 中的对应值。"
 
 msgid "Overview"
 msgstr "概览"
@@ -206,17 +305,86 @@ msgstr "路径"
 msgid "Pause"
 msgstr "暂停"
 
+msgid "Pipeline"
+msgstr "并发管线"
+
+msgid "Pipeline probe"
+msgstr "并发管线探测"
+
 msgid "port %s (TCP/UDP)"
 msgstr "端口 %s（TCP/UDP）"
 
+msgid "Probe target"
+msgstr "探测目标"
+
+msgid "Probe upstreams"
+msgstr "探测上游"
+
+msgid "Probe upstreams with the OxiDNS core. Serial and pipeline verdicts, resolved and answer IPs, RCODE, latency and the core recommendation are reported together."
+msgstr "使用 OxiDNS 内核探测上游，一次看清串行与管线结论、解析与应答 IP、响应码、延迟和内核建议。"
+
+msgid "Probed %s upstreams for %s %s"
+msgstr "已探测 %s 个上游：%s %s"
+
+msgid "Probed %s upstreams with the core (%s / %s)."
+msgstr "已使用内核探测 %s 个上游（%s / %s）。"
+
+msgid "Probing upstreams..."
+msgstr "正在探测上游..."
+
+msgid "Probing with the core..."
+msgstr "正在使用内核探测…"
+
+msgid "Protocol"
+msgstr "协议"
+
+msgid "Query"
+msgstr "查询"
+
+msgid "Query timeout"
+msgstr "查询超时"
+
+msgid "Raw dig output"
+msgstr "dig 原始输出"
+
+msgid "Raw report"
+msgstr "原始报告"
+
+msgid "Rcode/Answers"
+msgstr "响应码/答案数"
+
+msgid "Reachable"
+msgstr "可达"
+
+msgid "Read every forward upstream from config.yaml and query it directly. UDP, TCP, DoT and DoH show answers, TTL and latency; DoQ and DoH3 are probed by the OxiDNS core itself, which reports the verdict, answer count and latency."
+msgstr "从 config.yaml 读取所有转发上游并直接查询。UDP/TCP/DoT/DoH 显示应答、TTL 和耗时；DoQ/DoH3 由 OxiDNS 核心自身探测，返回结论、应答数量与耗时。"
+
 msgid "Read the port from config.yaml automatically"
 msgstr "自动从 config.yaml 读取端口"
+
+msgid "Reads the forward upstreams from config.yaml and queries each one directly."
+msgstr "从 config.yaml 读取转发上游并逐个直接查询。"
+
+msgid "Recommendation"
+msgstr "建议"
 
 msgid "Redirect LAN DNS queries on port 53 to the local OxiDNS listener."
 msgstr "将局域网 53 端口的 DNS 查询重定向到本机 OxiDNS 监听器。"
 
 msgid "Refresh"
 msgstr "刷新"
+
+msgid "Reports serial and pipeline verdicts, answer IPs, RCODE, latency and the core recommendation."
+msgstr "同时给出串行与管线结论、应答 IP、响应码、延迟和内核建议。"
+
+msgid "Resolved IP"
+msgstr "解析 IP"
+
+msgid "Responded"
+msgstr "有响应"
+
+msgid "Response"
+msgstr "应答"
 
 msgid "Restart"
 msgstr "重启"
@@ -226,6 +394,12 @@ msgstr "继续"
 
 msgid "Rules were written, but the firewall reload failed. The rules take effect on the next firewall reload or reboot."
 msgstr "规则已写入，但防火墙重载失败。规则会在下次重载防火墙或重启后生效。"
+
+msgid "Run core probe"
+msgstr "运行内核探测"
+
+msgid "Run settings"
+msgstr "运行设置"
 
 msgid "Running"
 msgstr "运行中"
@@ -247,6 +421,12 @@ msgstr "正在保存配置..."
 
 msgid "Saving settings..."
 msgstr "正在保存设置..."
+
+msgid "Serial"
+msgstr "串行基线"
+
+msgid "Serial baseline"
+msgstr "串行基线"
 
 msgid "Service"
 msgstr "服务"
@@ -275,6 +455,9 @@ msgstr "开机自启"
 msgid "Start the OxiDNS service before opening WebUI."
 msgstr "请先启动 OxiDNS 服务再打开 WebUI。"
 
+msgid "State"
+msgstr "状态"
+
 msgid "Status"
 msgstr "状态"
 
@@ -284,14 +467,26 @@ msgstr "停止"
 msgid "Stopped"
 msgstr "已停止"
 
+msgid "Summary"
+msgstr "概要"
+
+msgid "Supported"
+msgstr "支持"
+
 msgid "Target"
 msgstr "目标架构"
 
 msgid "Target ports"
 msgstr "目标端口"
 
+msgid "The configuration file could not be read."
+msgstr "配置文件无法读取。"
+
 msgid "The hijack port must be a number between 1 and 65535."
 msgstr "劫持端口必须是 1 到 65535 之间的数字。"
+
+msgid "The OxiDNS core is not installed."
+msgstr "OxiDNS 内核未安装。"
 
 msgid "The port is read from config.yaml automatically."
 msgstr "端口自动从 config.yaml 读取。"
@@ -299,8 +494,23 @@ msgstr "端口自动从 config.yaml 读取。"
 msgid "The port mode must be automatic or manual."
 msgstr "端口模式必须为自动或手动。"
 
+msgid "The router could not create a temporary probe file."
+msgstr "路由器无法创建探测临时文件。"
+
 msgid "The UCI command is not available."
 msgstr "UCI 命令不可用。"
+
+msgid "The upstream, dial, bootstrap or outbound value is invalid."
+msgstr "上游地址、连接地址、Bootstrap 或出站配置无效。"
+
+msgid "Timed out with dial_addr %s; retried without the pinned IP."
+msgstr "使用 dial_addr %s 超时；已去掉钉住的 IP 重试。"
+
+msgid "TTL"
+msgstr "TTL"
+
+msgid "Type"
+msgstr "类型"
 
 msgid "UDP port %s, TCP port %s"
 msgstr "UDP 端口 %s，TCP 端口 %s"
@@ -317,8 +527,29 @@ msgstr "不可用"
 msgid "Unknown"
 msgstr "未知"
 
+msgid "Unreachable"
+msgstr "不可达"
+
 msgid "Unsaved DNS hijack changes discarded."
 msgstr "已丢弃未保存的 DNS 劫持更改。"
+
+msgid "Unstable"
+msgstr "不稳定"
+
+msgid "Unsupported"
+msgstr "不支持"
+
+msgid "Upstream"
+msgstr "上游"
+
+msgid "Upstream address"
+msgstr "上游地址"
+
+msgid "Upstream probe details"
+msgstr "上游探测详情"
+
+msgid "Upstream probe failed"
+msgstr "上游探测失败"
 
 msgid "Use a manual port"
 msgstr "手动指定端口"
