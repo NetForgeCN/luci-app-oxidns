@@ -259,7 +259,7 @@ git clone https://github.com/NetForgeCN/luci-app-oxidns.git
 cd luci-app-oxidns
 
 # 只打插件，内核到页面安装；版本号默认读取根目录 Makefile
-./scripts/build-luci-package.sh 0.2.0 dist
+./scripts/build-luci-package.sh 0.2.1 dist
 
 # 内置内核（按路由器架构选 release 资产），先下载再校验
 curl -fL -O https://github.com/svenshi/oxidns/releases/download/v1.7.1/oxidns-x86_64-unknown-linux-musl.tar.gz
@@ -267,7 +267,7 @@ cat > sha256sums.txt <<'EOF'
 6c82984e477d70d0c9259a6c7997496e248c78a384b2b7585908bba7f4af854c  oxidns-x86_64-unknown-linux-musl.tar.gz
 EOF
 sha256sum -c sha256sums.txt
-./scripts/build-luci-package.sh 0.2.0 dist-embedded \
+./scripts/build-luci-package.sh 0.2.1 dist-embedded \
 	oxidns-x86_64-unknown-linux-musl.tar.gz \
 	6c82984e477d70d0c9259a6c7997496e248c78a384b2b7585908bba7f4af854c
 ```
@@ -300,7 +300,7 @@ apk add ./luci-app-oxidns_*.apk ./luci-i18n-oxidns-zh-cn_*.apk
 
 ```sh
 # 1) 打 standalone-v* tag（版本号必须与根目录 Makefile 的 PKG_VERSION 一致）
-git tag standalone-v0.2.0 && git push origin standalone-v0.2.0
+git tag standalone-v0.2.1 && git push origin standalone-v0.2.1
 
 # 2) 或在 Actions 页面手动触发 “Standalone release”，填写与 Makefile 一致的版本号
 ```
