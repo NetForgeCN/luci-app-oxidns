@@ -232,6 +232,47 @@ apk add ./luci-app-oxidns_*.apk ./luci-i18n-oxidns-zh-cn_*.apk
 If apk refuses an unsigned local package, use `--allow-untrusted` only after
 the `sha256sum -c` verification has succeeded.
 
+### Option 3: Standalone release (self-contained, no firmware build needed)
+
+`release.yml` follows the buddycompile firmware build: it rolls the apks from
+a firmware run into `buddy-latest` and mirrors them to `v*` tags. With no
+firmware build there is nothing to publish. `.github/workflows/standalone-release.yml`
+adds a fully independent path that produces and publishes the whole family
+**from this repository's source alone**:
+
+- builds `luci-app-oxidns` and `luci-i18n-oxidns-zh-cn` here (`.ipk` + `.apk`);
+- fetches the upstream core tarballs for all 5 architectures (x86_64 / aarch64 /
+  i386 / armv7 / arm) from `svenshi/oxidns` and verifies each SHA-256 against
+  `root/usr/share/oxidns/runtime-pins.json` (x86_64 also checks the unpacked
+  ELF `binary_sha256`);
+- generates a combined `sha256sums.txt` and a core-specific `SHA256SUMS.core`,
+  publishing everything as one release.
+
+Trigger it either way:
+
+```sh
+# 1) push a standalone-v* tag (version must match PKG_VERSION in the root Makefile)
+git tag standalone-v0.2.0 && git push origin standalone-v0.2.0
+
+# 2) or run the "Standalone release" workflow manually with the Makefile version
+```
+
+The full `check.sh` / `service-check.sh` / `integration-check.sh` suite runs
+before publishing; any failure blocks the release. The core is a prebuilt Rust
+binary upstream; this repo does not compile Rust or vendor core source —
+"build" means packaging the LuCI app and fetching the pin-verified official
+core artifacts. The published tarballs are the same assets the Core page and
+`oxidns-core/Makefile` consume, so the release is complete without
+buddycompile. To rehearse locally:
+
+```sh
+sh scripts/fetch-core-assets.sh dist-core      # fetch and verify core
+(cd dist-core && sha256sum -c SHA256SUMS.core)
+```
+
+`standalone-v*` and `v*` are separate tag channels: the former is built here,
+the latter mirrors firmware apks. Published standalone tags are immutable.
+
 ## Persistence and upgrades
 
 - Core and WebUI live in the persistent area `/etc/oxidns/core/`; `/usr/bin/oxidns` and `/usr/share/oxidns/webui` are only symlinks to them.

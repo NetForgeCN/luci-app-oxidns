@@ -1708,6 +1708,25 @@ sh -n scripts/build-luci-package.sh
 sh -n scripts/integration-check.sh
 sh -n scripts/service-check.sh
 sh -n scripts/release-check.sh
+# [standalone release] The independent build-and-release path must stay
+# self-contained: it fetches the core from the pinned upstream artifacts and
+# verifies them against runtime-pins.json, with no SDK/toolchain or other repo.
+sh -n scripts/fetch-core-assets.sh
+grep -q 'fetch-core-assets.sh' .github/workflows/standalone-release.yml
+grep -q 'standalone-v\*' .github/workflows/standalone-release.yml
+grep -q 'runtime-pins.json' scripts/fetch-core-assets.sh
+grep -q 'sha256sum -c SHA256SUMS.core' .github/workflows/standalone-release.yml
+# The offline manifest decoder must emit all five pinned targets with valid
+# 64-hex archive hashes (binary hash is optional per architecture).
+WK_CORE_MANIFEST="$(sh scripts/fetch-core-assets.sh --manifest)"
+[ "$(printf '%s\n' "$WK_CORE_MANIFEST" | grep -c .)" -ge 5 ] || {
+	echo "fetch-core-assets --manifest must decode >=5 core targets" >&2
+	exit 1
+}
+printf '%s\n' "$WK_CORE_MANIFEST" | awk -F '\t' '
+	$3 !~ /^[0-9a-f]{64}$/ { bad = 1 }
+	END { exit bad ? 0 : 1 }
+' && { echo "fetch-core-assets manifest has an invalid archive hash" >&2; exit 1; }
 # [cache lookup removed] Keep the page and its RPC surface gone. A stale menu
 # entry or ACL method would leave a dead view in LuCI, so fail if any of them
 # ever comes back.

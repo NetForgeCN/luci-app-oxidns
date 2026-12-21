@@ -288,6 +288,32 @@ apk add ./luci-app-oxidns_*.apk ./luci-i18n-oxidns-zh-cn_*.apk
 
 若 apk 因本地包未签名而拒绝安装，请仅在对 `sha256sums.txt` 校验通过之后使用 `--allow-untrusted`。
 
+### 方式三：独立发版（本仓库自给自足，不依赖固件编译）
+
+`release.yml` 走的是 buddycompile 固件构建：把固件里的 apk 滚动发布到 `buddy-latest`，再镜像到 `v*` tag。没有固件构建时这条链路无产物可发。`.github/workflows/standalone-release.yml` 提供一条完全独立的路径，**只靠本仓库源码**就能产出并发布整套软件：
+
+- 本仓库打包 `luci-app-oxidns` 与 `luci-i18n-oxidns-zh-cn`（`.ipk` + `.apk`）；
+- 从 `svenshi/oxidns` 官方 release 拉取 5 个架构的核心 tarball（x86_64 / aarch64 / i386 / armv7 / arm），逐个按 `root/usr/share/oxidns/runtime-pins.json` 里的 SHA-256 校验，x86_64 还校验解包后 ELF 的 `binary_sha256`；
+- 生成总 `sha256sums.txt` 和核心专用 `SHA256SUMS.core`，全部作为同一个 release 的资产发布。
+
+触发方式二选一：
+
+```sh
+# 1) 打 standalone-v* tag（版本号必须与根目录 Makefile 的 PKG_VERSION 一致）
+git tag standalone-v0.2.0 && git push origin standalone-v0.2.0
+
+# 2) 或在 Actions 页面手动触发 “Standalone release”，填写与 Makefile 一致的版本号
+```
+
+发版前会跑完整的 `check.sh` / `service-check.sh` / `integration-check.sh`，任一失败即不发布。核心是上游预编译的 Rust 二进制，本仓库不编译 Rust、也不捆绑内核源码；这里"构建"指打包 LuCI 插件 + 获取并按 pin 校验官方核心产物。发布的 tarball 就是 Core 页与 `oxidns-core/Makefile` 消费的同一份资产，因此这条 release 不依赖 buddycompile 也完整可用。本地可先演练校验：
+
+```sh
+sh scripts/fetch-core-assets.sh dist-core      # 下载并校验核心
+(cd dist-core && sha256sum -c SHA256SUMS.core)
+```
+
+`standalone-v*` 与 `v*` 是两条互不干扰的 tag 通道：前者本仓库独立构建，后者镜像固件 apk。已发布的 standalone tag 不可覆盖。
+
 ## 持久化与升级
 
 - 内核和 WebUI 放在持久区 `/etc/oxidns/core/`，`/usr/bin/oxidns`、`/usr/share/oxidns/webui` 只是指向它的符号链接；
