@@ -225,12 +225,16 @@ Install (local packages are unsigned, so verify the generated
 sha256sum -c sha256sums.txt
 opkg install luci-app-oxidns_*.ipk
 opkg install luci-i18n-oxidns-zh-cn_*.ipk
-# apk systems, after checksum verification:
-apk add ./luci-app-oxidns_*.apk ./luci-i18n-oxidns-zh-cn_*.apk
+# apk systems (OpenWrt 25.12+), after checksum verification:
+apk add --allow-untrusted ./luci-app-oxidns_*.apk ./luci-i18n-oxidns-zh-cn_*.apk
 ```
 
-If apk refuses an unsigned local package, use `--allow-untrusted` only after
-the `sha256sum -c` verification has succeeded.
+The released `.apk` files are OpenWrt 25.12 **native ADB packages** (`ADBd`
+header, produced by `apk mkpkg`), the same format dae ships — indexable by
+`apk index`, not the legacy gzip-tar concatenation. This format needs
+apk-tools 3.x (25.12+); older systems should use the `.ipk`. The packages are
+unsigned (like dae's official ones), so use `--allow-untrusted` — but only
+after `sha256sum -c sha256sums.txt` has passed.
 
 ### Option 3: Standalone release (self-contained, no firmware build needed)
 
@@ -240,7 +244,7 @@ firmware build there is nothing to publish. `.github/workflows/standalone-releas
 adds a fully independent path that produces and publishes the whole family
 **from this repository's source alone**:
 
-- builds `luci-app-oxidns` and `luci-i18n-oxidns-zh-cn` here (`.ipk` + `.apk`);
+- builds `luci-app-oxidns` and `luci-i18n-oxidns-zh-cn` here (`.ipk` + native ADB `.apk`). The `.apk` is produced with `apk mkpkg` (apk-tools 3.x, same upstream as OpenWrt 25.12) inside an Alpine 3.23 container, matching dae's format; without Docker locally, `build-luci-package.sh` falls back to the legacy gzip-tar apk;
 - fetches the upstream core tarballs for all 5 architectures (x86_64 / aarch64 /
   i386 / armv7 / arm) from `svenshi/oxidns` and verifies each SHA-256 against
   `root/usr/share/oxidns/runtime-pins.json` (x86_64 also checks the unpacked

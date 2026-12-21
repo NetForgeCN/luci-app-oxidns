@@ -95,12 +95,38 @@ jobs:
           sh scripts/service-check.sh
           sh scripts/integration-check.sh
 
-      - name: Build LuCI packages
+      - name: Build LuCI packages (native ADB apk via apk mkpkg)
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          scripts/build-luci-package.sh "$VERSION" dist-luci
+          # OpenWrt 25.12 ships apk-tools 3.x, whose packages use the ADB
+          # container ("ADBd" magic) -- the same format QiuSimons/luci-app-
+          # daeuniverse publishes and dae's repack consumes. Alpine 3.23
+          # carries apk-tools 3.0.x from the same upstream, so building inside
+          # that container yields byte-compatible native apks via `apk mkpkg`
+          # without cloning or compiling the whole OpenWrt tree. GNU tar is
+          # added because build-luci-package.sh needs --format=ustar for the
+          # .ipk ar archive (Alpine's default busybox tar cannot do that).
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/work" -w /work \
+            alpine:3.23 sh -euxc '
+              apk add --no-cache nodejs tar
+              apk --version | grep -q "^apk-tools 3\." || {
+                echo "expected apk-tools 3.x for ADB packages" >&2; exit 1;
+              }
+              APK_TOOL="$(command -v apk)" \
+                sh scripts/build-luci-package.sh "$1" dist-luci
+            ' sh "$VERSION"
+          # Fail closed: both released apks must be real ADB containers, not
+          # the legacy gzip-tar concatenation.
+          for apk_file in dist-luci/*.apk; do
+            [ "$(head -c 4 "$apk_file")" = "ADBd" ] || {
+              echo "$apk_file is not a native ADB apk" >&2
+              exit 1
+            }
+          done
+          echo "Verified native ADB apks:" dist-luci/*.apk
 
       - name: Fetch and verify pinned core artifacts
         run: |

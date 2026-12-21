@@ -2727,6 +2727,33 @@ check_port 'h3://dns.example' 443
 unset -f check_port
 rm -f "$VG_FN_TMP"
 
+# --- Native ADB apk packaging -------------------------------------------------
+# The standalone release publishes OpenWrt 25.12 native (ADB / apk-tools 3.x)
+# apks, same format as dae, built via `apk mkpkg` inside an Alpine 3.23
+# container. Guard against silently regressing to the legacy gzip-tar apk.
+sh -n scripts/build-apk-mkpkg.sh
+[ -x scripts/build-apk-mkpkg.sh ] || {
+	echo "build-apk-mkpkg.sh must be executable" >&2; exit 1;
+}
+grep -q 'apk mkpkg' scripts/build-apk-mkpkg.sh || {
+	echo "build-apk-mkpkg.sh must call apk mkpkg" >&2; exit 1;
+}
+grep -qF '[ "$arch" = "all" ] && arch="noarch"' scripts/build-apk-mkpkg.sh || {
+	echo "build-apk-mkpkg.sh must map all-arch packages to noarch" >&2; exit 1;
+}
+grep -q 'create_apk_legacy' scripts/build-luci-package.sh || {
+	echo "legacy apk fallback must remain for no-SDK local builds" >&2; exit 1;
+}
+grep -q 'APK_TOOL' scripts/build-luci-package.sh || {
+	echo "build-luci-package.sh must honour APK_TOOL for native apk builds" >&2; exit 1;
+}
+grep -q 'alpine:3.23' .github/workflows/standalone-release.yml || {
+	echo "standalone release must build apks with apk-tools 3.x (alpine:3.23)" >&2; exit 1;
+}
+grep -q '"ADBd"' .github/workflows/standalone-release.yml || {
+	echo "standalone release must assert ADBd apk header" >&2; exit 1;
+}
+
 # The shell guards above run unconditionally. If node was absent, report that
 # with a distinct exit code (2 = tooling missing, 1 = assertion failed) so a
 # skipped assertion can never be read as a pass.
