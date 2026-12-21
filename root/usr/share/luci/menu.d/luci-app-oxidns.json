@@ -88,5 +88,18 @@
 				"luci-app-oxidns"
 			]
 		}
+	},
+	"admin/services/oxidns/prewarm": {
+		"title": "Prewarm",
+		"order": 35,
+		"action": {
+			"type": "view",
+			"path": "oxidns/prewarm"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-oxidns"
+			]
+		}
 	}
 }

@@ -2,3 +2,8 @@ config settings 'main'
 	option config_path '/etc/oxidns/config.yaml'
 	option working_dir '/var/lib/oxidns'
 	option log_syslog '1'
+
+config prewarm 'prewarm'
+	option enabled '1'
+	option warm_keeper '1'
+	option interval '300'

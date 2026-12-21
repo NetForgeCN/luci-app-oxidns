@@ -6,6 +6,11 @@ STOP=10
 
 PROG="/usr/bin/oxidns"
 WEBUI_DIR="/usr/share/oxidns/webui"
+PREWARM_BIN="${PREWARM_BIN:-/usr/libexec/oxidns-prewarm}"
+WARM_KEEPER_BIN="${WARM_KEEPER_BIN:-/usr/libexec/oxidns-warm-keeper}"
+PREWARM_DIR="${PREWARM_DIR:-/etc/oxidns}"
+PREWARM_FILE="$PREWARM_DIR/prewarm.txt"
+PREWARM_DEFAULT_FILE="${PREWARM_DEFAULT_FILE:-/usr/share/oxidns/prewarm.default.txt}"
 DEFAULT_CONFIG_PATH="/etc/oxidns/config.yaml"
 DEFAULT_WORKING_DIR="/var/lib/oxidns"
 
@@ -66,6 +71,20 @@ prepare_webui_upgrade_path() {
 	fi
 }
 
+# The prewarm list lives in /etc so it survives sysupgrade. Seed it from the
+# read-only package template only when missing; never overwrite user edits.
+seed_prewarm_file() {
+	if [ -s "$PREWARM_FILE" ]; then
+		return 0
+	fi
+	mkdir -p "$PREWARM_DIR" 2>/dev/null || return 0
+	[ -s "$PREWARM_DEFAULT_FILE" ] || return 0
+	if cp "$PREWARM_DEFAULT_FILE" "$PREWARM_FILE" 2>/dev/null; then
+		logger -t oxidns "seeded $PREWARM_FILE from package template"
+	fi
+	return 0
+}
+
 start_service() {
 	load_oxidns_settings
 
@@ -79,6 +98,7 @@ start_service() {
 	fi
 
 	mkdir -p "$WORKING_DIR" || return 1
+	seed_prewarm_file
 	if ! prepare_webui_upgrade_path; then
 		echo "could not link OxiDNS WebUI upgrade path: $WORKING_DIR/webui" >&2
 	fi
@@ -89,6 +109,29 @@ start_service() {
 	procd_set_param stdout "$LOG_SYSLOG"
 	procd_set_param stderr "$LOG_SYSLOG"
 	procd_close_instance
+
+	# Both warmers are always registered with procd, so stopping OxiDNS also
+	# stops them. The switches are enforced INSIDE each daemon on every poll
+	# (phase 1 reads oxidns.prewarm.enabled, phase 2 reads warm_keeper), so a
+	# LuCI Save takes effect in seconds in both directions without a restart.
+	if [ -x "$PREWARM_BIN" ]; then
+		procd_open_instance
+		procd_set_param command "$PREWARM_BIN"
+		procd_set_param respawn 3600 5 5
+		procd_set_param stdout "$LOG_SYSLOG"
+		procd_set_param stderr "$LOG_SYSLOG"
+		procd_close_instance
+	fi
+
+	# Warm Keeper (phase 2) has its own UCI switch, independent of phase 1.
+	if [ -x "$WARM_KEEPER_BIN" ]; then
+		procd_open_instance
+		procd_set_param command "$WARM_KEEPER_BIN"
+		procd_set_param respawn 3600 5 5
+		procd_set_param stdout "$LOG_SYSLOG"
+		procd_set_param stderr "$LOG_SYSLOG"
+		procd_close_instance
+	fi
 }
 
 reload_service() {

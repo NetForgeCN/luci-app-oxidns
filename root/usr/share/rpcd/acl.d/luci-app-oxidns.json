@@ -10,6 +10,8 @@
 					"hijack_get",
 					"core_probe",
 					"upstream_probe",
+					"prewarm_read",
+					"warm_keeper_status",
 					"logs_recent"
 				]
 			}
@@ -25,7 +27,9 @@
 					"config_validate",
 					"config_save",
 					"settings_save",
-					"hijack_save"
+					"hijack_save",
+					"prewarm_save",
+					"prewarm_run"
 				]
 			}
 		}

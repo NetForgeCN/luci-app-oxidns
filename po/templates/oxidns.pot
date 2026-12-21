@@ -8,585 +8,869 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
+msgid "%s of %s queries, %s refreshed before expiry, at %s"
+msgstr 
 
 msgid "%s pipeline mismatches"
-msgstr ""
+msgstr 
 
 msgid "%s pipeline timeouts"
-msgstr ""
+msgstr 
 
 msgid "%s, %s"
-msgstr ""
+msgstr 
+
+msgid "0 = follow the OxiDNS listener in config.yaml (currently %s)."
+msgstr 
+
+msgid "0 = run once at service start; the cache will then decay with no further warming."
+msgstr 
+
+msgid "127.0.0.1 (local listener)"
+msgstr 
 
 msgid "5353"
-msgstr ""
+msgstr 
+
+msgid "A required prewarm command is missing."
+msgstr 
 
 msgid "A required probe command is missing."
-msgstr ""
+msgstr 
+
+msgid "API authentication failed"
+msgstr 
+
+msgid "Active / promoted / candidates"
+msgstr 
 
 msgid "Active firewall sections"
-msgstr ""
+msgstr 
+
+msgid "Advanced: manual target"
+msgstr 
 
 msgid "Answer IP"
-msgstr ""
+msgstr 
 
 msgid "Apply"
-msgstr ""
+msgstr 
 
 msgid "Applying DNS hijack..."
-msgstr ""
+msgstr 
 
 msgid "Applying service action..."
-msgstr ""
+msgstr 
+
+msgid "Auto (UDP first, TCP if no answer)"
+msgstr 
+
+msgid "Auto tries UDP first and repeats the batch over TCP only if UDP answered nothing."
+msgstr 
 
 msgid "Available"
-msgstr ""
+msgstr 
 
 msgid "Binary path"
-msgstr ""
+msgstr 
 
 msgid "Bootstrap (optional)"
-msgstr ""
+msgstr 
 
 msgid "Build"
-msgstr ""
+msgstr 
 
 msgid "Bundle"
-msgstr ""
+msgstr 
 
 msgid "Cancel"
-msgstr ""
+msgstr 
 
 msgid "Clear"
-msgstr ""
+msgstr 
 
 msgid "Close"
-msgstr ""
+msgstr 
+
+msgid "Completed normally"
+msgstr 
 
 msgid "Config path"
-msgstr ""
+msgstr 
 
 msgid "Configuration"
-msgstr ""
+msgstr 
 
 msgid "Configure OxiDNS runtime paths and logging."
-msgstr ""
+msgstr 
 
 msgid "Connection"
-msgstr ""
+msgstr 
 
 msgid "Control the OpenWrt init service for OxiDNS."
-msgstr ""
+msgstr 
 
 msgid "Core"
-msgstr ""
-
-msgid "Core probe details"
-msgstr ""
-
-msgid "Core probe failed"
-msgstr ""
-
-msgid "Core recommendation"
-msgstr ""
+msgstr 
 
 msgid "Core Status"
-msgstr ""
+msgstr 
+
+msgid "Core probe details"
+msgstr 
+
+msgid "Core probe failed"
+msgstr 
+
+msgid "Core recommendation"
+msgstr 
 
 msgid "Core-based probe"
-msgstr ""
+msgstr 
 
 msgid "Could not refresh DNS hijack status."
-msgstr ""
+msgstr 
 
-msgid "Detail"
-msgstr ""
-
-msgid "Details"
-msgstr ""
-
-msgid "Dial address (optional)"
-msgstr ""
-
-msgid "dig-based probe"
-msgstr ""
-
-msgid "Disable"
-msgstr ""
-
-msgid "Disabled"
-msgstr ""
+msgid "Current target"
+msgstr 
 
 msgid "DNS Hijack"
-msgstr ""
+msgstr 
 
 msgid "DNS hijack disabled."
-msgstr ""
+msgstr 
 
 msgid "DNS hijack enabled. LAN port 53 requests are redirected to OxiDNS."
-msgstr ""
+msgstr 
 
 msgid "DNS listener"
-msgstr ""
+msgstr 
+
+msgid "Degraded"
+msgstr 
+
+msgid "Derived from config.yaml automatically. Override only in Advanced below."
+msgstr 
+
+msgid "Detail"
+msgstr 
+
+msgid "Details"
+msgstr 
+
+msgid "Dial address (optional)"
+msgstr 
+
+msgid "Disable"
+msgstr 
+
+msgid "Disabled"
+msgstr 
+
+msgid "Discovery"
+msgstr 
+
+msgid "Discovery failed"
+msgstr 
 
 msgid "Domain"
-msgstr ""
+msgstr 
 
 msgid "Domain probe"
-msgstr ""
+msgstr 
+
+msgid "Dynamic warm keeper status"
+msgstr 
 
 msgid "Edit, validate, and save the full OxiDNS YAML configuration file."
-msgstr ""
+msgstr 
 
 msgid "Empty: probe every upstream in config.yaml"
-msgstr ""
+msgstr 
 
 msgid "Enable"
-msgstr ""
+msgstr 
 
 msgid "Enable DNS hijack"
-msgstr ""
+msgstr 
+
+msgid "Enable dynamic warm keeper"
+msgstr 
+
+msgid "Enable prewarming"
+msgstr 
 
 msgid "Enabled"
-msgstr ""
+msgstr 
 
 msgid "Enter a domain name and choose A or AAAA."
-msgstr ""
+msgstr 
+
+msgid "Enter a number between %d and %d."
+msgstr 
 
 msgid "Enter a port number between 1 and 65535."
-msgstr ""
+msgstr 
 
 msgid "Error"
-msgstr ""
+msgstr 
 
 msgid "Failed"
-msgstr ""
+msgstr 
 
 msgid "Failed to apply DNS hijack"
-msgstr ""
+msgstr 
+
+msgid "Failed to save prewarm settings"
+msgstr 
 
 msgid "Failed to save settings"
-msgstr ""
+msgstr 
 
 msgid "Failed to save the DNS hijack settings."
-msgstr ""
+msgstr 
 
 msgid "Failed to write the firewall redirect."
-msgstr ""
+msgstr 
 
 msgid "Fallback"
-msgstr ""
+msgstr 
+
+msgid "First round fully passed (%s of 2); waiting for the second round"
+msgstr 
+
+msgid "Follow config (%s)"
+msgstr 
 
 msgid "Forwarder"
-msgstr ""
+msgstr 
 
-msgid "from config.yaml"
-msgstr ""
+msgid "Health"
+msgstr 
+
+msgid "Health check"
+msgstr 
+
+msgid "Health checks"
+msgstr 
+
+msgid "Health gate not ready"
+msgstr 
 
 msgid "Hijack rules are active, but OxiDNS is not listening on the target port. LAN DNS resolution may fail until the service is started."
-msgstr ""
+msgstr 
+
+msgid "Hottest candidates"
+msgstr 
 
 msgid "Inconclusive"
-msgstr ""
+msgstr 
 
 msgid "Install the OxiDNS core before DNS hijack can redirect to a local listener."
-msgstr ""
+msgstr 
 
 msgid "Install the OxiDNS core before using service controls."
-msgstr ""
+msgstr 
 
 msgid "Installed"
-msgstr ""
+msgstr 
+
+msgid "Interval (seconds)"
+msgstr 
+
+msgid "LAN address"
+msgstr 
+
+msgid "Last cold-domain check"
+msgstr 
+
+msgid "Last cycle"
+msgstr 
+
+msgid "Last warm pass"
+msgstr 
 
 msgid "Latency"
-msgstr ""
+msgstr 
 
 msgid "Leave empty to probe every upstream in config.yaml."
-msgstr ""
+msgstr 
 
 msgid "Listening (UDP + TCP)"
-msgstr ""
+msgstr 
+
+msgid "Local resolver probe failed; warming is paused"
+msgstr 
 
 msgid "Logs"
-msgstr ""
+msgstr 
+
+msgid "Loopback or a private address of this device. Leave on Follow config unless the listener is bound to a specific address."
+msgstr 
 
 msgid "LuCI backend"
-msgstr ""
+msgstr 
 
 msgid "Manage the OxiDNS runtime, service, configuration, and logs from LuCI."
-msgstr ""
-
-msgid "manual"
-msgstr ""
+msgstr 
 
 msgid "Max upstreams"
-msgstr ""
+msgstr 
+
+msgid "Neither external probe passed; waiting for TCP or UDP"
+msgstr 
+
+msgid "Never"
+msgstr 
+
+msgid "Never ran"
+msgstr 
 
 msgid "No"
-msgstr ""
+msgstr 
+
+msgid "No cache stale window was detected in config.yaml; keep the interval short."
+msgstr 
 
 msgid "No target port available (source: %s)."
-msgstr ""
+msgstr 
 
 msgid "No upstream servers were found in config.yaml."
-msgstr ""
+msgstr 
 
 msgid "No usable DNS listener port was found."
-msgstr ""
+msgstr 
 
 msgid "Not applicable"
-msgstr ""
+msgstr 
 
 msgid "Not installed"
-msgstr ""
+msgstr 
 
 msgid "Not listening - LAN DNS may fail"
-msgstr ""
+msgstr 
 
 msgid "Not probeable"
-msgstr ""
+msgstr 
+
+msgid "Not ready"
+msgstr 
+
+msgid "One domain per line. Blank lines and lines starting with # are ignored. Changes apply on the next pass; use Run now to apply immediately."
+msgstr 
+
+msgid "One or more checks failed; two consecutive full rounds are required for healthy"
+msgstr 
 
 msgid "Only the first %s are shown."
-msgstr ""
+msgstr 
 
 msgid "Only the first 12 are shown."
-msgstr ""
+msgstr 
 
 msgid "Open WebUI"
-msgstr ""
+msgstr 
 
 msgid "Operation completed."
-msgstr ""
+msgstr 
 
 msgid "Operation failed"
-msgstr ""
+msgstr 
 
 msgid "Outbound profile (optional)"
-msgstr ""
+msgstr 
 
 msgid "Overrides config.yaml for this run."
-msgstr ""
+msgstr 
 
 msgid "Overview"
-msgstr ""
+msgstr 
 
 msgid "OxiDNS"
-msgstr ""
+msgstr 
 
 msgid "OxiDNS Configuration"
-msgstr ""
-
-msgid "OxiDNS is already disabled on boot."
-msgstr ""
-
-msgid "OxiDNS is already enabled on boot."
-msgstr ""
-
-msgid "OxiDNS is already running."
-msgstr ""
-
-msgid "OxiDNS is already stopped."
-msgstr ""
+msgstr 
 
 msgid "OxiDNS Logs"
-msgstr ""
+msgstr 
 
 msgid "OxiDNS Settings"
-msgstr ""
+msgstr 
+
+msgid "OxiDNS is already disabled on boot."
+msgstr 
+
+msgid "OxiDNS is already enabled on boot."
+msgstr 
+
+msgid "OxiDNS is already running."
+msgstr 
+
+msgid "OxiDNS is already stopped."
+msgstr 
 
 msgid "Partial (one protocol)"
-msgstr ""
+msgstr 
 
 msgid "Path"
-msgstr ""
+msgstr 
 
 msgid "Pause"
-msgstr ""
+msgstr 
+
+msgid "Phase 2: discovers frequently queried foreign domains and warms them automatically. Independent of the fixed list above; turn it off to keep only fixed-domain prewarming."
+msgstr 
 
 msgid "Pipeline"
-msgstr ""
+msgstr 
 
 msgid "Pipeline probe"
-msgstr ""
+msgstr 
 
-msgid "port %s (TCP/UDP)"
-msgstr ""
+msgid "Pool build"
+msgstr 
+
+msgid "Pool build failed"
+msgstr 
+
+msgid "Port"
+msgstr 
+
+msgid "Pre-warm the local OxiDNS cache: a fixed domain list and an automatic pool of frequently queried foreign domains."
+msgstr 
+
+msgid "Prewarm"
+msgstr 
+
+msgid "Prewarm completed."
+msgstr 
+
+msgid "Prewarm completed: answered %s/%s queries via %s."
+msgstr 
+
+msgid "Prewarm failed"
+msgstr 
+
+msgid "Prewarm list"
+msgstr 
+
+msgid "Prewarm settings saved."
+msgstr 
 
 msgid "Probe target"
-msgstr ""
+msgstr 
 
 msgid "Probe upstreams"
-msgstr ""
+msgstr 
 
 msgid "Probe upstreams with the OxiDNS core. Serial and pipeline verdicts, resolved and answer IPs, RCODE, latency and the core recommendation are reported together."
-msgstr ""
+msgstr 
 
 msgid "Probed %s upstreams for %s %s"
-msgstr ""
+msgstr 
 
 msgid "Probed %s upstreams with the core (%s / %s)."
-msgstr ""
+msgstr 
 
 msgid "Probing upstreams..."
-msgstr ""
+msgstr 
 
 msgid "Probing with the core..."
-msgstr ""
+msgstr 
+
+msgid "Promoted domains"
+msgstr 
 
 msgid "Protocol"
-msgstr ""
+msgstr 
 
 msgid "Query"
-msgstr ""
+msgstr 
+
+msgid "Query recorder incomplete (API unreachable)"
+msgstr 
 
 msgid "Query timeout"
-msgstr ""
+msgstr 
 
 msgid "Raw dig output"
-msgstr ""
+msgstr 
 
 msgid "Raw report"
-msgstr ""
+msgstr 
 
 msgid "Rcode/Answers"
-msgstr ""
+msgstr 
 
 msgid "Reachable"
-msgstr ""
+msgstr 
 
 msgid "Read every forward upstream from config.yaml and query it directly. UDP, TCP, DoT and DoH show answers, TTL and latency; DoQ and DoH3 are probed by the OxiDNS core itself, which reports the verdict, answer count and latency."
-msgstr ""
+msgstr 
 
 msgid "Read the port from config.yaml automatically"
-msgstr ""
+msgstr 
 
 msgid "Reads the forward upstreams from config.yaml and queries each one directly."
-msgstr ""
+msgstr 
+
+msgid "Ready"
+msgstr 
 
 msgid "Recommendation"
-msgstr ""
+msgstr 
 
 msgid "Redirect LAN DNS queries on port 53 to the local OxiDNS listener."
-msgstr ""
+msgstr 
 
 msgid "Refresh"
-msgstr ""
+msgstr 
 
 msgid "Reports serial and pipeline verdicts, answer IPs, RCODE, latency and the core recommendation."
-msgstr ""
+msgstr 
 
 msgid "Resolved IP"
-msgstr ""
+msgstr 
 
 msgid "Responded"
-msgstr ""
+msgstr 
 
 msgid "Response"
-msgstr ""
+msgstr 
 
 msgid "Restart"
-msgstr ""
+msgstr 
 
 msgid "Resume"
-msgstr ""
+msgstr 
 
 msgid "Rules were written, but the firewall reload failed. The rules take effect on the next firewall reload or reboot."
-msgstr ""
+msgstr 
 
 msgid "Run core probe"
-msgstr ""
+msgstr 
+
+msgid "Run now"
+msgstr 
 
 msgid "Run settings"
-msgstr ""
+msgstr 
 
 msgid "Running"
-msgstr ""
+msgstr 
 
 msgid "Save"
-msgstr ""
+msgstr 
 
 msgid "Save & Restart"
-msgstr ""
+msgstr 
 
 msgid "Save Settings"
-msgstr ""
+msgstr 
+
+msgid "Save prewarm settings"
+msgstr 
 
 msgid "Saving and restarting service..."
-msgstr ""
+msgstr 
 
 msgid "Saving configuration..."
-msgstr ""
+msgstr 
+
+msgid "Saving prewarm settings..."
+msgstr 
 
 msgid "Saving settings..."
-msgstr ""
+msgstr 
+
+msgid "Select a loopback or LAN address of this device."
+msgstr 
 
 msgid "Serial"
-msgstr ""
+msgstr 
 
 msgid "Serial baseline"
-msgstr ""
+msgstr 
+
+msgid "Server IP"
+msgstr 
 
 msgid "Service"
-msgstr ""
+msgstr 
 
 msgid "Service action completed."
-msgstr ""
+msgstr 
 
 msgid "Service action failed"
-msgstr ""
+msgstr 
 
 msgid "Service status"
-msgstr ""
+msgstr 
 
 msgid "Settings"
-msgstr ""
+msgstr 
 
 msgid "Settings saved."
-msgstr ""
+msgstr 
+
+msgid "Some fields are pinned manually below; the rest follow config.yaml."
+msgstr 
 
 msgid "Start"
-msgstr ""
+msgstr 
 
 msgid "Start on boot"
-msgstr ""
+msgstr 
 
 msgid "Start the OxiDNS service before opening WebUI."
-msgstr ""
+msgstr 
 
 msgid "State"
-msgstr ""
+msgstr 
 
 msgid "Status"
-msgstr ""
+msgstr 
 
 msgid "Stop"
-msgstr ""
+msgstr 
 
 msgid "Stopped"
-msgstr ""
+msgstr 
+
+msgid "Stopped at %s: %s"
+msgstr 
 
 msgid "Summary"
-msgstr ""
+msgstr 
 
 msgid "Supported"
-msgstr ""
+msgstr 
 
-msgid "Target"
-msgstr ""
+msgid "Switch / process"
+msgstr 
 
-msgid "Target ports"
-msgstr ""
-
-msgid "The configuration file could not be read."
-msgstr ""
-
-msgid "The hijack port must be a number between 1 and 65535."
-msgstr ""
-
-msgid "The OxiDNS core is not installed."
-msgstr ""
-
-msgid "The port is read from config.yaml automatically."
-msgstr ""
-
-msgid "The port mode must be automatic or manual."
-msgstr ""
-
-msgid "The router could not create a temporary probe file."
-msgstr ""
-
-msgid "The UCI command is not available."
-msgstr ""
-
-msgid "The upstream, dial, bootstrap or outbound value is invalid."
-msgstr ""
-
-msgid "Timed out with dial_addr %s; retried without the pinned IP."
-msgstr ""
+msgid "TCP"
+msgstr 
 
 msgid "TTL"
-msgstr ""
+msgstr 
+
+msgid "Target"
+msgstr 
+
+msgid "Target ports"
+msgstr 
+
+msgid "Target: %s → %s:%s"
+msgstr 
+
+msgid "The LuCI backend is unavailable."
+msgstr 
+
+msgid "The OxiDNS core is not installed."
+msgstr 
+
+msgid "The UCI command is not available."
+msgstr 
+
+msgid "The configuration file could not be read."
+msgstr 
+
+msgid "The hijack port must be a number between 1 and 65535."
+msgstr 
+
+msgid "The interval (%s s) is at least the cache stale window (%s s). Entries expire before the next pass, leaving a cold gap."
+msgstr 
+
+msgid "The interval (%s s) is below the cache stale window (%s s), so each pass refreshes inside the window."
+msgstr 
+
+msgid "The port is read from config.yaml automatically."
+msgstr 
+
+msgid "The port mode must be automatic or manual."
+msgstr 
+
+msgid "The prewarm enabled flag must be true or false."
+msgstr 
+
+msgid "The prewarm helper is not installed."
+msgstr 
+
+msgid "The prewarm interval must be 0 (once) or between 60 and 86400 seconds."
+msgstr 
+
+msgid "The prewarm list cannot be written."
+msgstr 
+
+msgid "The prewarm list has too many lines."
+msgstr 
+
+msgid "The prewarm list is too large."
+msgstr 
+
+msgid "The prewarm operation failed."
+msgstr 
+
+msgid "The prewarm port must be 0 (follow config) or between 1 and 65535."
+msgstr 
+
+msgid "The prewarm port or interval is invalid."
+msgstr 
+
+msgid "The prewarm protocol must be auto, UDP or TCP."
+msgstr 
+
+msgid "The prewarm settings cannot be committed."
+msgstr 
+
+msgid "The prewarm working directory cannot be created."
+msgstr 
+
+msgid "The request timed out in the browser; the pass may still be running on the router. Check the system log before retrying."
+msgstr 
+
+msgid "The router could not create a temporary prewarm file."
+msgstr 
+
+msgid "The router could not create a temporary probe file."
+msgstr 
+
+msgid "The upstream, dial, bootstrap or outbound value is invalid."
+msgstr 
+
+msgid "The warm keeper flag must be true or false."
+msgstr 
+
+msgid "This pool is discovered automatically from query history every 5 minutes; only foreign domains are warmed. Run now prewarms the fixed list only and does not update this pool. Cold-domain cleanup runs once a day automatically and needs no manual action. Health: a failed local probe is not ready; a partial pass is degraded; two consecutive full passes are healthy."
+msgstr 
+
+msgid "This port differs from the OxiDNS listener (%s). Queries here reach nothing, so prewarming has no effect."
+msgstr 
+
+msgid "Three checks passed in two consecutive rounds; current status is healthy"
+msgstr 
+
+msgid "Timed out with dial_addr %s; retried without the pinned IP."
+msgstr 
 
 msgid "Type"
-msgstr ""
+msgstr 
+
+msgid "UDP"
+msgstr 
 
 msgid "UDP port %s, TCP port %s"
-msgstr ""
+msgstr 
 
 msgid "Unable to load configuration."
-msgstr ""
+msgstr 
 
 msgid "Unable to query OxiDNS status"
-msgstr ""
+msgstr 
 
 msgid "Unavailable"
-msgstr ""
+msgstr 
 
 msgid "Unknown"
-msgstr ""
+msgstr 
+
+msgid "Unknown error"
+msgstr 
 
 msgid "Unreachable"
-msgstr ""
+msgstr 
 
 msgid "Unsaved DNS hijack changes discarded."
-msgstr ""
+msgstr 
 
 msgid "Unstable"
-msgstr ""
+msgstr 
 
 msgid "Unsupported"
-msgstr ""
+msgstr 
 
 msgid "Upstream"
-msgstr ""
+msgstr 
 
 msgid "Upstream address"
-msgstr ""
+msgstr 
 
 msgid "Upstream probe details"
-msgstr ""
+msgstr 
 
 msgid "Upstream probe failed"
-msgstr ""
+msgstr 
 
 msgid "Use a manual port"
-msgstr ""
+msgstr 
 
 msgid "Validate"
-msgstr ""
+msgstr 
 
 msgid "Validating configuration..."
-msgstr ""
+msgstr 
 
 msgid "Version"
-msgstr ""
+msgstr 
 
 msgid "View recent OxiDNS entries from OpenWrt logread."
-msgstr ""
+msgstr 
+
+msgid "Warming"
+msgstr 
+
+msgid "Warming failed"
+msgstr 
+
+msgid "Warming up... This may take several minutes on a slow network."
+msgstr 
 
 msgid "WebUI"
-msgstr ""
+msgstr 
 
 msgid "WebUI files are not installed."
-msgstr ""
+msgstr 
 
 msgid "WebUI listens on loopback only. Configure the HTTP listen address to a LAN-reachable address, or use an SSH tunnel."
-msgstr ""
+msgstr 
 
 msgid "When disabled, the LuCI log page no longer shows new runtime logs. Restart OxiDNS after changing this setting."
-msgstr ""
+msgstr 
 
 msgid "Working directory"
-msgstr ""
+msgstr 
 
 msgid "Write to system log"
-msgstr ""
+msgstr 
 
 msgid "YAML"
-msgstr ""
+msgstr 
 
 msgid "Yes"
-msgstr ""
+msgstr 
 
 msgid "You have unsaved changes. Remote updates are paused until you Apply or Cancel."
-msgstr ""
+msgstr 
+
+msgid "dig-based probe"
+msgstr 
+
+msgid "fail"
+msgstr 
+
+msgid "from config.yaml"
+msgstr 
+
+msgid "manual"
+msgstr 
+
+msgid "none yet"
+msgstr 
+
+msgid "pass"
+msgstr 
+
+msgid "port %s (TCP/UDP)"
+msgstr 
