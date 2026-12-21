@@ -10,6 +10,22 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=1; plural=0;\n"
 
+
+msgid "%s, %s"
+msgstr "%s，%s"
+
+msgid "5353"
+msgstr "5353"
+
+msgid "Active firewall sections"
+msgstr "生效的防火墙规则段"
+
+msgid "Apply"
+msgstr "应用"
+
+msgid "Applying DNS hijack..."
+msgstr "正在应用 DNS 劫持..."
+
 msgid "Applying service action..."
 msgstr "正在执行服务操作..."
 
@@ -24,6 +40,9 @@ msgstr "构建信息"
 
 msgid "Bundle"
 msgstr "Bundle"
+
+msgid "Cancel"
+msgstr "取消"
 
 msgid "Clear"
 msgstr "清空"
@@ -46,8 +65,26 @@ msgstr "内核"
 msgid "Core Status"
 msgstr "内核状态"
 
+msgid "Could not refresh DNS hijack status."
+msgstr "无法刷新 DNS 劫持状态。"
+
 msgid "Disable"
 msgstr "禁用"
+
+msgid "Disabled"
+msgstr "已禁用"
+
+msgid "DNS Hijack"
+msgstr "DNS 劫持"
+
+msgid "DNS hijack disabled."
+msgstr "DNS 劫持已关闭。"
+
+msgid "DNS hijack enabled. LAN port 53 requests are redirected to OxiDNS."
+msgstr "DNS 劫持已开启。局域网 53 端口的请求会被重定向到 OxiDNS。"
+
+msgid "DNS listener"
+msgstr "DNS 监听器"
 
 msgid "Edit, validate, and save the full OxiDNS YAML configuration file."
 msgstr "编辑、校验并保存完整的 OxiDNS YAML 配置文件。"
@@ -55,17 +92,47 @@ msgstr "编辑、校验并保存完整的 OxiDNS YAML 配置文件。"
 msgid "Enable"
 msgstr "启用"
 
+msgid "Enable DNS hijack"
+msgstr "启用 DNS 劫持"
+
+msgid "Enabled"
+msgstr "已启用"
+
+msgid "Enter a port number between 1 and 65535."
+msgstr "请输入 1 到 65535 之间的端口号。"
+
 msgid "Error"
 msgstr "错误"
 
+msgid "Failed to apply DNS hijack"
+msgstr "应用 DNS 劫持失败"
+
 msgid "Failed to save settings"
 msgstr "保存设置失败"
+
+msgid "Failed to save the DNS hijack settings."
+msgstr "保存 DNS 劫持设置失败。"
+
+msgid "Failed to write the firewall redirect."
+msgstr "写入防火墙重定向规则失败。"
+
+msgid "from config.yaml"
+msgstr "来自 config.yaml"
+
+msgid "Hijack rules are active, but OxiDNS is not listening on the target port. LAN DNS resolution may fail until the service is started."
+msgstr "劫持规则已生效，但 OxiDNS 未在目标端口监听。在服务启动前，局域网 DNS 解析可能失败。"
+
+msgid "Install the OxiDNS core before DNS hijack can redirect to a local listener."
+msgstr "启用 DNS 劫持前请先安装 OxiDNS 内核。"
 
 msgid "Install the OxiDNS core before using service controls."
 msgstr "请先安装 OxiDNS 内核，再使用服务控制。"
 
 msgid "Installed"
 msgstr "已安装"
+
+msgid "Listening (UDP + TCP)"
+msgstr "监听中（UDP + TCP）"
 
 msgid "Logs"
 msgstr "日志"
@@ -76,20 +143,32 @@ msgstr "LuCI 后端"
 msgid "Manage the OxiDNS runtime, service, configuration, and logs from LuCI."
 msgstr "在 LuCI 中管理 OxiDNS 运行时、服务、配置和日志。"
 
+msgid "manual"
+msgstr "手动"
+
 msgid "No"
 msgstr "否"
 
+msgid "No target port available (source: %s)."
+msgstr "没有可用的目标端口（来源：%s）。"
+
+msgid "No usable DNS listener port was found."
+msgstr "未找到可用的 DNS 监听端口。"
+
 msgid "Not installed"
 msgstr "未安装"
+
+msgid "Not listening - LAN DNS may fail"
+msgstr "未监听 - 局域网 DNS 可能失败"
+
+msgid "Open WebUI"
+msgstr "打开 WebUI"
 
 msgid "Operation completed."
 msgstr "操作已完成。"
 
 msgid "Operation failed"
 msgstr "操作失败"
-
-msgid "Open WebUI"
-msgstr "打开 WebUI"
 
 msgid "Overview"
 msgstr "概览"
@@ -99,12 +178,6 @@ msgstr "OxiDNS"
 
 msgid "OxiDNS Configuration"
 msgstr "OxiDNS 配置"
-
-msgid "OxiDNS Logs"
-msgstr "OxiDNS 日志"
-
-msgid "OxiDNS Settings"
-msgstr "OxiDNS 设置"
 
 msgid "OxiDNS is already disabled on boot."
 msgstr "OxiDNS 已经禁用开机自启。"
@@ -118,11 +191,29 @@ msgstr "OxiDNS 已经在运行。"
 msgid "OxiDNS is already stopped."
 msgstr "OxiDNS 已经停止。"
 
+msgid "OxiDNS Logs"
+msgstr "OxiDNS 日志"
+
+msgid "OxiDNS Settings"
+msgstr "OxiDNS 设置"
+
+msgid "Partial (one protocol)"
+msgstr "部分监听（仅一种协议）"
+
 msgid "Path"
 msgstr "路径"
 
 msgid "Pause"
 msgstr "暂停"
+
+msgid "port %s (TCP/UDP)"
+msgstr "端口 %s（TCP/UDP）"
+
+msgid "Read the port from config.yaml automatically"
+msgstr "自动从 config.yaml 读取端口"
+
+msgid "Redirect LAN DNS queries on port 53 to the local OxiDNS listener."
+msgstr "将局域网 53 端口的 DNS 查询重定向到本机 OxiDNS 监听器。"
 
 msgid "Refresh"
 msgstr "刷新"
@@ -132,6 +223,9 @@ msgstr "重启"
 
 msgid "Resume"
 msgstr "继续"
+
+msgid "Rules were written, but the firewall reload failed. The rules take effect on the next firewall reload or reboot."
+msgstr "规则已写入，但防火墙重载失败。规则会在下次重载防火墙或重启后生效。"
 
 msgid "Running"
 msgstr "运行中"
@@ -181,6 +275,9 @@ msgstr "开机自启"
 msgid "Start the OxiDNS service before opening WebUI."
 msgstr "请先启动 OxiDNS 服务再打开 WebUI。"
 
+msgid "Status"
+msgstr "状态"
+
 msgid "Stop"
 msgstr "停止"
 
@@ -190,14 +287,41 @@ msgstr "已停止"
 msgid "Target"
 msgstr "目标架构"
 
-msgid "Unable to query OxiDNS status"
-msgstr "无法查询 OxiDNS 状态"
+msgid "Target ports"
+msgstr "目标端口"
+
+msgid "The hijack port must be a number between 1 and 65535."
+msgstr "劫持端口必须是 1 到 65535 之间的数字。"
+
+msgid "The port is read from config.yaml automatically."
+msgstr "端口自动从 config.yaml 读取。"
+
+msgid "The port mode must be automatic or manual."
+msgstr "端口模式必须为自动或手动。"
+
+msgid "The UCI command is not available."
+msgstr "UCI 命令不可用。"
+
+msgid "UDP port %s, TCP port %s"
+msgstr "UDP 端口 %s，TCP 端口 %s"
 
 msgid "Unable to load configuration."
 msgstr "无法加载配置。"
 
+msgid "Unable to query OxiDNS status"
+msgstr "无法查询 OxiDNS 状态"
+
 msgid "Unavailable"
 msgstr "不可用"
+
+msgid "Unknown"
+msgstr "未知"
+
+msgid "Unsaved DNS hijack changes discarded."
+msgstr "已丢弃未保存的 DNS 劫持更改。"
+
+msgid "Use a manual port"
+msgstr "手动指定端口"
 
 msgid "Validate"
 msgstr "校验"
@@ -220,17 +344,20 @@ msgstr "WebUI 文件尚未安装。"
 msgid "WebUI listens on loopback only. Configure the HTTP listen address to a LAN-reachable address, or use an SSH tunnel."
 msgstr "WebUI 仅监听 loopback。请把 HTTP 监听地址配置为局域网可访问地址，或使用 SSH 隧道。"
 
+msgid "When disabled, the LuCI log page no longer shows new runtime logs. Restart OxiDNS after changing this setting."
+msgstr "关闭后，LuCI 日志页不再显示新的运行日志；修改后需重启 OxiDNS 服务。"
+
 msgid "Working directory"
 msgstr "工作目录"
 
 msgid "Write to system log"
 msgstr "写入系统日志"
 
-msgid "When disabled, the LuCI log page no longer shows new runtime logs. Restart OxiDNS after changing this setting."
-msgstr "关闭后，LuCI 日志页不再显示新的运行日志；修改后需重启 OxiDNS 服务。"
-
 msgid "YAML"
 msgstr "YAML"
 
 msgid "Yes"
 msgstr "是"
+
+msgid "You have unsaved changes. Remote updates are paused until you Apply or Cancel."
+msgstr "存在未保存的更改。点击“应用”或“取消”之前，暂停接收远程更新。"

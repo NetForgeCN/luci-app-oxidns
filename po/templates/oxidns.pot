@@ -8,6 +8,22 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
+
+msgid "%s, %s"
+msgstr ""
+
+msgid "5353"
+msgstr ""
+
+msgid "Active firewall sections"
+msgstr ""
+
+msgid "Apply"
+msgstr ""
+
+msgid "Applying DNS hijack..."
+msgstr ""
+
 msgid "Applying service action..."
 msgstr ""
 
@@ -21,6 +37,9 @@ msgid "Build"
 msgstr ""
 
 msgid "Bundle"
+msgstr ""
+
+msgid "Cancel"
 msgstr ""
 
 msgid "Clear"
@@ -44,7 +63,25 @@ msgstr ""
 msgid "Core Status"
 msgstr ""
 
+msgid "Could not refresh DNS hijack status."
+msgstr ""
+
 msgid "Disable"
+msgstr ""
+
+msgid "Disabled"
+msgstr ""
+
+msgid "DNS Hijack"
+msgstr ""
+
+msgid "DNS hijack disabled."
+msgstr ""
+
+msgid "DNS hijack enabled. LAN port 53 requests are redirected to OxiDNS."
+msgstr ""
+
+msgid "DNS listener"
 msgstr ""
 
 msgid "Edit, validate, and save the full OxiDNS YAML configuration file."
@@ -53,16 +90,46 @@ msgstr ""
 msgid "Enable"
 msgstr ""
 
+msgid "Enable DNS hijack"
+msgstr ""
+
+msgid "Enabled"
+msgstr ""
+
+msgid "Enter a port number between 1 and 65535."
+msgstr ""
+
 msgid "Error"
 msgstr ""
 
+msgid "Failed to apply DNS hijack"
+msgstr ""
+
 msgid "Failed to save settings"
+msgstr ""
+
+msgid "Failed to save the DNS hijack settings."
+msgstr ""
+
+msgid "Failed to write the firewall redirect."
+msgstr ""
+
+msgid "from config.yaml"
+msgstr ""
+
+msgid "Hijack rules are active, but OxiDNS is not listening on the target port. LAN DNS resolution may fail until the service is started."
+msgstr ""
+
+msgid "Install the OxiDNS core before DNS hijack can redirect to a local listener."
 msgstr ""
 
 msgid "Install the OxiDNS core before using service controls."
 msgstr ""
 
 msgid "Installed"
+msgstr ""
+
+msgid "Listening (UDP + TCP)"
 msgstr ""
 
 msgid "Logs"
@@ -74,19 +141,31 @@ msgstr ""
 msgid "Manage the OxiDNS runtime, service, configuration, and logs from LuCI."
 msgstr ""
 
+msgid "manual"
+msgstr ""
+
 msgid "No"
 msgstr ""
 
+msgid "No target port available (source: %s)."
+msgstr ""
+
+msgid "No usable DNS listener port was found."
+msgstr ""
+
 msgid "Not installed"
+msgstr ""
+
+msgid "Not listening - LAN DNS may fail"
+msgstr ""
+
+msgid "Open WebUI"
 msgstr ""
 
 msgid "Operation completed."
 msgstr ""
 
 msgid "Operation failed"
-msgstr ""
-
-msgid "Open WebUI"
 msgstr ""
 
 msgid "Overview"
@@ -96,12 +175,6 @@ msgid "OxiDNS"
 msgstr ""
 
 msgid "OxiDNS Configuration"
-msgstr ""
-
-msgid "OxiDNS Logs"
-msgstr ""
-
-msgid "OxiDNS Settings"
 msgstr ""
 
 msgid "OxiDNS is already disabled on boot."
@@ -116,10 +189,28 @@ msgstr ""
 msgid "OxiDNS is already stopped."
 msgstr ""
 
+msgid "OxiDNS Logs"
+msgstr ""
+
+msgid "OxiDNS Settings"
+msgstr ""
+
+msgid "Partial (one protocol)"
+msgstr ""
+
 msgid "Path"
 msgstr ""
 
 msgid "Pause"
+msgstr ""
+
+msgid "port %s (TCP/UDP)"
+msgstr ""
+
+msgid "Read the port from config.yaml automatically"
+msgstr ""
+
+msgid "Redirect LAN DNS queries on port 53 to the local OxiDNS listener."
 msgstr ""
 
 msgid "Refresh"
@@ -129,6 +220,9 @@ msgid "Restart"
 msgstr ""
 
 msgid "Resume"
+msgstr ""
+
+msgid "Rules were written, but the firewall reload failed. The rules take effect on the next firewall reload or reboot."
 msgstr ""
 
 msgid "Running"
@@ -179,6 +273,9 @@ msgstr ""
 msgid "Start the OxiDNS service before opening WebUI."
 msgstr ""
 
+msgid "Status"
+msgstr ""
+
 msgid "Stop"
 msgstr ""
 
@@ -188,13 +285,40 @@ msgstr ""
 msgid "Target"
 msgstr ""
 
-msgid "Unable to query OxiDNS status"
+msgid "Target ports"
+msgstr ""
+
+msgid "The hijack port must be a number between 1 and 65535."
+msgstr ""
+
+msgid "The port is read from config.yaml automatically."
+msgstr ""
+
+msgid "The port mode must be automatic or manual."
+msgstr ""
+
+msgid "The UCI command is not available."
+msgstr ""
+
+msgid "UDP port %s, TCP port %s"
 msgstr ""
 
 msgid "Unable to load configuration."
 msgstr ""
 
+msgid "Unable to query OxiDNS status"
+msgstr ""
+
 msgid "Unavailable"
+msgstr ""
+
+msgid "Unknown"
+msgstr ""
+
+msgid "Unsaved DNS hijack changes discarded."
+msgstr ""
+
+msgid "Use a manual port"
 msgstr ""
 
 msgid "Validate"
@@ -218,17 +342,20 @@ msgstr ""
 msgid "WebUI listens on loopback only. Configure the HTTP listen address to a LAN-reachable address, or use an SSH tunnel."
 msgstr ""
 
+msgid "When disabled, the LuCI log page no longer shows new runtime logs. Restart OxiDNS after changing this setting."
+msgstr ""
+
 msgid "Working directory"
 msgstr ""
 
 msgid "Write to system log"
 msgstr ""
 
-msgid "When disabled, the LuCI log page no longer shows new runtime logs. Restart OxiDNS after changing this setting."
-msgstr ""
-
 msgid "YAML"
 msgstr ""
 
 msgid "Yes"
+msgstr ""
+
+msgid "You have unsaved changes. Remote updates are paused until you Apply or Cancel."
 msgstr ""

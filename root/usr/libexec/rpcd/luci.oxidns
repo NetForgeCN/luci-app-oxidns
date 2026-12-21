@@ -11,6 +11,17 @@ DEFAULT_CONFIG_PATH="/etc/oxidns/config.yaml"
 DEFAULT_WORKING_DIR="/var/lib/oxidns"
 DEFAULT_SERVICE_NAME="oxidns"
 GITHUB_API_BASE="https://api.github.com"
+
+# DNS hijack: the source of truth is the oxidns_hijack* redirect sections in
+# /etc/config/firewall (present = enabled). fw4 renders a DNAT redirect with
+# no dest_ip as "redirect to :<dest_port>". family=any must be explicit —
+# fw4 otherwise defaults to IPv4, which silently leaves IPv6 :53 unhijacked.
+FIREWALL_INIT="${OXIDNS_FIREWALL_INIT:-/etc/init.d/firewall}"
+HIJACK_SECT_BOTH="oxidns_hijack"
+HIJACK_SECT_UDP="oxidns_hijack_udp"
+HIJACK_SECT_TCP="oxidns_hijack_tcp"
+HIJACK_MARK="oxidns-dns-hijack"
+
 TMP_ROOT="${TMPDIR:-/tmp}"
 CORE_PROGRESS_DIR="$TMP_ROOT/luci-oxidns"
 CORE_PROGRESS_LOG="$CORE_PROGRESS_DIR/core-progress.log"
@@ -25,6 +36,8 @@ DOWNLOAD_PROXY=""
 GITHUB_TOKEN=""
 DOWNLOAD_ERROR=""
 DOWNLOAD_RC=""
+HIJACK_PORT_MODE="auto"
+HIJACK_PORT=""
 
 json_escape_stream() {
 	awk 'BEGIN { ORS = "" }
@@ -121,6 +134,10 @@ load_settings() {
 		0|off|false|no) LOG_SYSLOG=0 ;;
 		*) LOG_SYSLOG=1 ;;
 	esac
+	# DNS hijack target port source: auto reads udp_server/tcp_server listen
+	# from config.yaml; manual uses the hijack_port value set in the page.
+	HIJACK_PORT_MODE="$(uci_get hijack_port_mode auto)"
+	HIJACK_PORT="$(uci_get hijack_port '')"
 }
 
 init_script() {
@@ -842,6 +859,350 @@ emit_logs_recent() {
 	rm -f "$TMP_FILE"
 }
 
+# ===== DNS hijack helpers =====
+# One transaction wrapper for the two UCI packages changed by hijack_save.
+uci_transaction() {
+	TRANSACTION_PACKAGES="$1"
+	TRANSACTION_CALLBACK="$2"
+	shift 2
+	UCI_TX_RC=0
+	if ! "$TRANSACTION_CALLBACK" "$@"; then
+		UCI_TX_RC=1
+	else
+		for TX_PACKAGE in $TRANSACTION_PACKAGES; do
+			if ! uci -q commit "$TX_PACKAGE"; then
+				UCI_TX_RC=1
+				break
+			fi
+		done
+	fi
+	if [ "$UCI_TX_RC" -ne 0 ]; then
+		for TX_PACKAGE in $TRANSACTION_PACKAGES; do
+			uci -q revert "$TX_PACKAGE" >/dev/null 2>&1 || true
+		done
+	fi
+	return "$UCI_TX_RC"
+}
+
+uci_delete_if_present() {
+	UCI_DELETE_KEY="$1"
+	uci -q get "$UCI_DELETE_KEY" >/dev/null 2>&1 || return 0
+	uci -q delete "$UCI_DELETE_KEY" >/dev/null 2>&1
+}
+
+# Extract "udp_server <listen>" / "tcp_server <listen>" lines from the
+# plugins section. awk matches the first line and exits.
+config_dns_listen() {
+	[ -r "$CONFIG_PATH" ] || return 1
+	awk '
+		/^[^[:space:]#][^:]*:/ {
+			top = $0;
+			sub(/:.*/, "", top);
+		}
+		top != "plugins" { next }
+		/^[[:space:]]*-[[:space:]]/ {
+			item_type = "";
+			in_args = 0;
+			got = 0;
+		}
+		!got && /^[[:space:]]+type:[[:space:]]*[^[:space:]#]/ {
+			t = $0;
+			sub(/^[[:space:]]+type:[[:space:]]*/, "", t);
+			sub(/[[:space:]].*$/, "", t);
+			if (t == "udp_server" || t == "tcp_server")
+				item_type = t;
+		}
+		/^[[:space:]]+args:/ { in_args = 1 }
+		item_type != "" && in_args && !got && /^[[:space:]]+listen:[[:space:]]*[^[:space:]#]/ {
+			l = $0;
+			sub(/^[[:space:]]+listen:[[:space:]]*/, "", l);
+			sub(/[[:space:]]*(#.*)?$/, "", l);
+			gsub(/"/, "", l);
+			print item_type " " l;
+			got = 1;
+		}
+	' "$CONFIG_PATH"
+}
+
+# ":53" / "0.0.0.0:53" / "[::]:53" -> 53
+hijack_port_of_listen() {
+	[ -n "$1" ] || return 1
+	L="$(printf '%s' "$1" | yaml_scalar_clean)"
+	case "$L" in
+		*:*) PORT="${L##*:}" ;;
+		*) PORT="$L" ;;
+	esac
+	case "$PORT" in
+		''|*[!0-9]*) return 1 ;;
+	esac
+	if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
+		return 1
+	fi
+	printf '%s' "$PORT"
+}
+
+# Resolve effective DNS ports into DNS_UDP_PORT / DNS_TCP_PORT.
+resolve_dns_ports() {
+	DNS_UDP_PORT=""
+	DNS_TCP_PORT=""
+	if [ "${HIJACK_PORT_MODE:-auto}" = "manual" ]; then
+		MANUAL_PORT="$(hijack_port_of_listen "${HIJACK_PORT:-}" || true)"
+		[ -n "$MANUAL_PORT" ] || return 1
+		DNS_UDP_PORT="$MANUAL_PORT"
+		DNS_TCP_PORT="$MANUAL_PORT"
+		return 0
+	fi
+	[ -r "$CONFIG_PATH" ] || return 1
+	RAW="$(config_dns_listen || true)"
+	UDP_LISTEN="$(printf '%s\n' "$RAW" | awk '/^udp_server /{sub(/^udp_server /,"");print;exit}')"
+	TCP_LISTEN="$(printf '%s\n' "$RAW" | awk '/^tcp_server /{sub(/^tcp_server /,"");print;exit}')"
+	DNS_UDP_PORT="$(hijack_port_of_listen "$UDP_LISTEN" || true)"
+	DNS_TCP_PORT="$(hijack_port_of_listen "$TCP_LISTEN" || true)"
+	if [ -z "$DNS_UDP_PORT" ] && [ -z "$DNS_TCP_PORT" ]; then
+		return 1
+	fi
+	return 0
+}
+
+# Live listener status reads /proc/net. A saved-but-unapplied config, a
+# stopped service or a bind failure must not show as a healthy hijack.
+dns_port_listening_udp() {
+	DNL_PORT="$1"
+	DNL_PROC_NET="${OXIDNS_PROC_NET_DIR:-/proc/net}"
+	[ -r "$DNL_PROC_NET/udp" ] || return 1
+	DNL_HEX="$(awk -v p="$DNL_PORT" 'BEGIN { printf "%04X", p }')"
+	[ -n "$DNL_HEX" ] || return 1
+	if awk -v p="$DNL_HEX" '
+		NR > 1 { split($2, a, ":"); if (toupper(a[2]) == p) { found = 1; exit } }
+		END { exit found ? 0 : 1 }
+	' "$DNL_PROC_NET/udp"; then
+		return 0
+	fi
+	[ "$(cat /proc/sys/net/ipv6/bindv6only 2>/dev/null || echo 0)" = "0" ] || return 1
+	[ -r "$DNL_PROC_NET/udp6" ] || return 1
+	awk -v p="$DNL_HEX" '
+		NR > 1 { split($2, a, ":"); if (toupper(a[2]) == p) { found = 1; exit } }
+		END { exit found ? 0 : 1 }
+	' "$DNL_PROC_NET/udp6"
+}
+
+dns_port_listening_tcp() {
+	DNL_PORT="$1"
+	DNL_PROC_NET="${OXIDNS_PROC_NET_DIR:-/proc/net}"
+	[ -r "$DNL_PROC_NET/tcp" ] || return 1
+	DNL_HEX="$(awk -v p="$DNL_PORT" 'BEGIN { printf "%04X", p }')"
+	[ -n "$DNL_HEX" ] || return 1
+	# state 0A = LISTEN
+	if awk -v p="$DNL_HEX" '
+		NR > 1 { split($2, a, ":"); if (toupper(a[2]) == p && toupper($4) == "0A") { found = 1; exit } }
+		END { exit found ? 0 : 1 }
+	' "$DNL_PROC_NET/tcp"; then
+		return 0
+	fi
+	[ "$(cat /proc/sys/net/ipv6/bindv6only 2>/dev/null || echo 0)" = "0" ] || return 1
+	[ -r "$DNL_PROC_NET/tcp6" ] || return 1
+	awk -v p="$DNL_HEX" '
+		NR > 1 { split($2, a, ":"); if (toupper(a[2]) == p && toupper($4) == "0A") { found = 1; exit } }
+		END { exit found ? 0 : 1 }
+	' "$DNL_PROC_NET/tcp6"
+}
+
+hijack_managed_sections() {
+	for SECT in "$HIJACK_SECT_BOTH" "$HIJACK_SECT_UDP" "$HIJACK_SECT_TCP"; do
+		if uci -q get "firewall.$SECT" >/dev/null 2>&1 && \
+			[ "$(uci -q get "firewall.$SECT.name" 2>/dev/null || true)" = "$HIJACK_MARK" ]; then
+			printf '%s\n' "$SECT"
+		fi
+	done
+}
+
+# fw4 treats a redirect without family as IPv4 unless explicitly "any".
+hijack_family_covers_ipv6() {
+	case "$(uci -q get "firewall.$1.family" 2>/dev/null || true)" in
+		any | all | '*') return 0 ;;
+		*4*) return 1 ;;
+		*6*) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+hijack_add_section() {
+	SECT="$1"; PROTO="$2"; PORT="$3"
+	uci -q set "firewall.$SECT=redirect" || return 1
+	uci -q set "firewall.$SECT.name=$HIJACK_MARK" || return 1
+	uci -q set "firewall.$SECT.src=lan" || return 1
+	uci -q set "firewall.$SECT.proto=$PROTO" || return 1
+	uci -q set "firewall.$SECT.family=any" || return 1
+	uci -q set "firewall.$SECT.src_dport=53" || return 1
+	uci -q set "firewall.$SECT.dest_port=$PORT" || return 1
+	uci -q set "firewall.$SECT.target=DNAT" || return 1
+}
+
+hijack_firewall_reload() {
+	if [ -x "$FIREWALL_INIT" ]; then
+		"$FIREWALL_INIT" reload >/dev/null 2>&1
+		return $?
+	fi
+	return 1
+}
+
+# Emit the status fields (caller wraps in {"ok":true,...}).
+emit_hijack_status() {
+	RELOADED="${1:-}"
+	SECT_JSON=""; ENABLED=0; IPV6=0
+	for SECT in $(hijack_managed_sections); do
+		SECT_JSON="$SECT_JSON\"$SECT\","
+		ENABLED=1
+	done
+	if [ "$ENABLED" = "1" ]; then
+		IPV6=1
+		for SECT in $(hijack_managed_sections); do
+			if ! hijack_family_covers_ipv6 "$SECT"; then
+				IPV6=0
+				break
+			fi
+		done
+	fi
+	SECT_JSON="${SECT_JSON%,}"
+	UDP_JSON="null"; [ -n "$DNS_UDP_PORT" ] && UDP_JSON="$DNS_UDP_PORT"
+	TCP_JSON="null"; [ -n "$DNS_TCP_PORT" ] && TCP_JSON="$DNS_TCP_PORT"
+	WARN_JSON="null"; [ "$RELOADED" = "0" ] && WARN_JSON='"firewall_reload_failed"'
+	case "${HIJACK_PORT_MODE:-auto}" in
+		manual) MODE_JSON='"manual"' ;;
+		*) MODE_JSON='"auto"' ;;
+	esac
+	MANUAL_JSON="null"
+	if [ "$MODE_JSON" = '"manual"' ]; then
+		MP="$(hijack_port_of_listen "${HIJACK_PORT:-}" || true)"
+		[ -n "$MP" ] && MANUAL_JSON="$MP"
+	fi
+	LISTEN_UDP_JSON="null"; LISTEN_TCP_JSON="null"
+	LISTEN_STATE="unknown"
+	if [ -n "$DNS_UDP_PORT" ]; then
+		if dns_port_listening_udp "$DNS_UDP_PORT"; then
+			LISTEN_UDP_JSON="true"
+		else
+			LISTEN_UDP_JSON="false"
+		fi
+	fi
+	if [ -n "$DNS_TCP_PORT" ]; then
+		if dns_port_listening_tcp "$DNS_TCP_PORT"; then
+			LISTEN_TCP_JSON="true"
+		else
+			LISTEN_TCP_JSON="false"
+		fi
+	fi
+	if [ "$LISTEN_UDP_JSON" != "null" ] && [ "$LISTEN_TCP_JSON" != "null" ]; then
+		if [ "$LISTEN_UDP_JSON" = "true" ] && [ "$LISTEN_TCP_JSON" = "true" ]; then
+			LISTEN_STATE="listening"
+		elif [ "$LISTEN_UDP_JSON" = "false" ] && [ "$LISTEN_TCP_JSON" = "false" ]; then
+			LISTEN_STATE="not_listening"
+		else
+			LISTEN_STATE="partial"
+		fi
+	elif [ "$LISTEN_UDP_JSON" = "true" ] || [ "$LISTEN_TCP_JSON" = "true" ]; then
+		LISTEN_STATE="partial"
+	elif [ "$LISTEN_UDP_JSON" = "false" ] || [ "$LISTEN_TCP_JSON" = "false" ]; then
+		LISTEN_STATE="not_listening"
+	fi
+	printf '"enabled":%s,"udp_port":%s,"tcp_port":%s,"port_mode":%s,"manual_port":%s,"ipv6":%s,"sections":[%s],"reloaded":%s,"warn":%s,"listening":{"udp":%s,"tcp":%s,"state":"%s"}}' \
+		"$ENABLED" "$UDP_JSON" "$TCP_JSON" "$MODE_JSON" "$MANUAL_JSON" "$IPV6" "$SECT_JSON" "${RELOADED:-null}" "$WARN_JSON" \
+		"$LISTEN_UDP_JSON" "$LISTEN_TCP_JSON" "$LISTEN_STATE"
+}
+
+emit_hijack_get() {
+	if ! command -v uci >/dev/null 2>&1; then
+		json_error "uci_unavailable" "uci command not found"
+		return 1
+	fi
+	load_settings
+	resolve_dns_ports || true
+	printf '{"ok":true,'
+	emit_hijack_status
+	printf '\n'
+}
+
+# Both UCI packages are changed in one transaction. A reload failure keeps
+# the committed state and is reported via the explicit `warn` field.
+hijack_save_apply() {
+	if [ "$PORT_MODE" = "manual" ]; then
+		uci -q set "oxidns.main.hijack_port_mode=manual" || return 1
+		uci -q set "oxidns.main.hijack_port=$MANUAL_PORT" || return 1
+	else
+		uci_delete_if_present oxidns.main.hijack_port_mode || return 1
+		uci_delete_if_present oxidns.main.hijack_port || return 1
+	fi
+	for SECT in $(hijack_managed_sections); do
+		uci_delete_if_present "firewall.$SECT" || return 1
+	done
+	if [ "$ENABLED" = "1" ]; then
+		if [ -n "$DNS_UDP_PORT" ] && [ "$DNS_UDP_PORT" = "$DNS_TCP_PORT" ]; then
+			hijack_add_section "$HIJACK_SECT_BOTH" "tcp udp" "$DNS_UDP_PORT" || return 1
+		else
+			if [ -n "$DNS_UDP_PORT" ]; then
+				hijack_add_section "$HIJACK_SECT_UDP" "udp" "$DNS_UDP_PORT" || return 1
+			fi
+			if [ -n "$DNS_TCP_PORT" ]; then
+				hijack_add_section "$HIJACK_SECT_TCP" "tcp" "$DNS_TCP_PORT" || return 1
+			fi
+		fi
+	fi
+	return 0
+}
+
+emit_hijack_save() {
+	INPUT="$(cat)"
+	if ! command -v uci >/dev/null 2>&1; then
+		json_error "uci_unavailable" "uci command not found"
+		return 1
+	fi
+	load_settings
+	ENABLED="$(input_bool enabled "$INPUT")"
+
+	PORT_MODE="$(input_value port_mode "$INPUT")"
+	PORT_INPUT="$(input_value port "$INPUT")"
+	case "$PORT_MODE" in
+		manual) ;;
+		auto | '') PORT_MODE="auto" ;;
+		*)
+			json_error "invalid_port_mode" "port_mode must be auto or manual"
+			return 1
+			;;
+	esac
+	MANUAL_PORT=""
+	if [ "$PORT_MODE" = "manual" ]; then
+		MANUAL_PORT="$(hijack_port_of_listen "$PORT_INPUT" || true)"
+		if [ -z "$MANUAL_PORT" ]; then
+			json_error "invalid_hijack_port" "hijack port must be a number between 1 and 65535"
+			return 1
+		fi
+	fi
+	HIJACK_PORT_MODE="$PORT_MODE"
+	HIJACK_PORT="$MANUAL_PORT"
+	DNS_UDP_PORT=""; DNS_TCP_PORT=""
+	if [ "$HIJACK_PORT_MODE" = "manual" ] || [ -r "$CONFIG_PATH" ]; then
+		resolve_dns_ports || true
+	fi
+	if [ "$ENABLED" = "1" ] && [ -z "$DNS_UDP_PORT" ] && [ -z "$DNS_TCP_PORT" ]; then
+		if [ "$HIJACK_PORT_MODE" = "manual" ]; then
+			json_error "no_dns_listen" "manual hijack port is unusable"
+		else
+			json_error "no_dns_listen" "could not resolve a udp_server/tcp_server listen port from config.yaml"
+		fi
+		return 1
+	fi
+
+	if ! uci_transaction "oxidns firewall" hijack_save_apply; then
+		json_error "hijack_save_failed" "failed to commit hijack settings"
+		return 1
+	fi
+	RELOADED=1
+	hijack_firewall_reload || RELOADED=0
+	printf '{"ok":true,'
+	emit_hijack_status "$RELOADED"
+	printf '\n'
+}
+
 read_error_detail_file() {
 	DETAIL_FILE="$1"
 	[ -r "$DETAIL_FILE" ] || return 0
@@ -878,6 +1239,8 @@ case "${1:-}" in
 		printf '"config_save":{"content":"string","base_mtime":"string","restart":"boolean"},'
 		printf '"settings_read":{},'
 		printf '"settings_save":{"config_path":"string","working_dir":"string","log_syslog":"string"},'
+		printf '"hijack_get":{},'
+		printf '"hijack_save":{"enabled":"boolean","port_mode":"string","port":"number"},'
 		printf '"logs_recent":{"limit":"number"}'
 		printf '}\n'
 		;;
@@ -915,6 +1278,12 @@ case "${1:-}" in
 				;;
 			settings_save)
 				emit_settings_save
+				;;
+			hijack_get)
+				emit_hijack_get
+				;;
+			hijack_save)
+				emit_hijack_save
 				;;
 			logs_recent)
 				emit_logs_recent

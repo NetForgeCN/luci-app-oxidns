@@ -62,5 +62,18 @@
 				"luci-app-oxidns"
 			]
 		}
+	},
+	"admin/services/oxidns/hijack": {
+		"title": "DNS Hijack",
+		"order": 60,
+		"action": {
+			"type": "view",
+			"path": "oxidns/hijack"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-oxidns"
+			]
+		}
 	}
 }
