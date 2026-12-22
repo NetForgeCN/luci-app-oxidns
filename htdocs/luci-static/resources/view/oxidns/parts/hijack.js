@@ -4,6 +4,7 @@
 'require view.oxidns.tabs as tabs';
 'require ui';
 'require view.oxidns.modal as modal';
+'require view.oxidns.styles as styles';
 'require poll';
 
 /*
@@ -198,7 +199,7 @@ function renderRow(label, value, id) {
 		attrs.id = id;
 
 	return E('div', { 'class': 'tr' }, [
-		E('div', { 'class': 'td left', 'style': 'width: 240px' }, label),
+		E('div', { 'class': 'td left oxidns-field-label' }, label),
 		E('div', attrs, valueOrDash(value))
 	]);
 }
@@ -212,6 +213,24 @@ function statusBadge(text, good) {
 
 function hijackStatusBadge(hijack) {
 	return hijack && hijack.enabled ? statusBadge(_('Enabled'), true) : statusBadge(_('Disabled'), false);
+}
+
+/* Live listener status reads /proc/net on the backend, so a saved-but-not-
+ * applied config, a stopped service or a bind failure shows here instead of
+ * a reassuring "Enabled". Only meaningful while the hijack is enabled. */
+function listenerBadge(hijack) {
+	if (!hijack || !hijack.enabled)
+		return valueOrDash(null);
+
+	var info = hijack.listening || {};
+	var state = info.state;
+	if (state === 'listening')
+		return statusBadge(_('Listening (UDP + TCP)'), true);
+	if (state === 'partial')
+		return statusBadge(_('Partial (one protocol)'), false);
+	if (state === 'not_listening')
+		return statusBadge(_('Not listening - LAN DNS may fail'), false);
+	return statusBadge(_('Unknown'), false);
 }
 
 function coreInstalled(status) {
@@ -328,6 +347,7 @@ function applyHijackState(hijack, force) {
 
 	setNodeContent(document.getElementById('oxidns-hijack-ports'), hijackPortText(hijack));
 	setNodeContent(document.getElementById('oxidns-hijack-sections'), (hijack.sections || []).join(', '));
+	setNodeContent(document.getElementById('oxidns-hijack-listener'), listenerBadge(hijack));
 }
 
 function refreshHijack() {
@@ -431,6 +451,10 @@ function saveHijack() {
 			setHijackStatus(_('Rules were written, but the firewall reload failed. The rules take effect on the next firewall reload or reboot.'), true);
 			return;
 		}
+		if (result.enabled && result.listening && result.listening.state === 'not_listening') {
+			setHijackStatus(_('Hijack rules are active, but OxiDNS is not listening on the target port. LAN DNS resolution may fail until the service is started.'), true);
+			return;
+		}
 		setHijackStatus(result.enabled
 			? _('DNS hijack enabled. LAN port 53 requests are redirected to OxiDNS.')
 			: _('DNS hijack disabled.'), false);
@@ -461,6 +485,7 @@ return baseclass.extend({
 	},
 
 	render: function(data) {
+		styles.inject();
 		beginRender();
 		var hijack = (data && data.hijack) || {};
 		var status = (data && data.status) || {};
@@ -479,31 +504,32 @@ return baseclass.extend({
 				E('h3', {}, _('Status')),
 				E('div', {
 					'id': 'oxidns-hijack-core-hint',
-					'class': 'alert-message warning',
-					'style': 'margin: 1em 0; display: none;'
+					'class': 'alert-message warning oxidns-section-gap',
+					'style': 'display: none;'
 				}),
 				E('div', {
 					'id': 'oxidns-hijack-error',
-					'class': 'alert-message error',
+					'class': 'alert-message error oxidns-section-gap',
 					'aria-live': 'polite',
-					'style': 'margin: 1em 0; display: none;'
+					'style': 'display: none;'
 				}),
 				E('div', {
 					'id': 'oxidns-hijack-dirty',
-					'class': 'alert-message warning',
+					'class': 'alert-message warning oxidns-section-gap',
 					'aria-live': 'polite',
-					'style': 'margin: 1em 0; display: none;'
+					'style': 'display: none;'
 				}, _('You have unsaved changes. Remote updates are paused until you Apply or Cancel.')),
 				E('div', { 'class': 'table cbi-section-table' }, [
 					renderRow(_('Status'), hijackStatusBadge(hijack)),
+					renderRow(_('DNS listener'), '-', 'oxidns-hijack-listener'),
 					renderRow(_('Target ports'), '-', 'oxidns-hijack-ports'),
 					renderRow(_('Active firewall sections'), '-', 'oxidns-hijack-sections')
 				])
 			]),
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, _('Configuration')),
-				E('div', { 'style': 'margin: .75em 0;' }, [
-					E('label', { 'style': 'display: block; margin-bottom: .35em;' }, [
+				E('div', { 'class': 'oxidns-section-gap-sm' }, [
+					E('label', { 'class': 'oxidns-label-block' }, [
 						E('input', {
 							'id': 'oxidns-hijack-mode-auto',
 							'type': 'radio',
