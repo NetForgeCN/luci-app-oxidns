@@ -30,6 +30,37 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 | `rules-v*` | Geo/rules data snapshots, not app versions | Data channel, not versioned here |
 | `backup/*`, `pre-*`, `ui-consolidation-baseline` | Internal checkpoints | Archive only |
 
+## [0.3.5] - 2026-12-22
+
+### Changed
+
+- Translations: removed the Russian `README.ru.md` and `po/ru/oxidns.po`
+  language pack; the app now ships Chinese and English only. Updated the
+  historical CHANGELOG note accordingly.
+
+### Fixed
+
+- Metrics: aligned card badges and footnotes with their actual data sources.
+  The "Blocked domains" card is now "Blocked queries" with an explicit
+  "not unique domains" note and a neutral badge (it counted queries, had no
+  click action, and promised a domain-list filter that does not exist);
+  "Avg response" uses "Selected range" instead of "Real-time"; "Clients"
+  states the selected-range 100-row cap; "Query total" switches between
+  "Cumulative" and "Sample" according to its actual source; "Forwarded
+  requests" drops the unrelated "Four instances combined" / `consensus`
+  wording; the upstream panel footnote matches its Success rate column;
+  "Active clients" rows say "View records" instead of "View path"; the CN
+  total footnote includes the Apple CN tag; repeated catalogue cards say
+  "View on overview".
+- Metrics: health badge evaluation now checks every counter in compound
+  `"A / B"` values instead of only the leading number, so a non-zero
+  `no_response`, `forward_timeout` or `cronError` correctly shows a warning.
+- Tooling: `sync-translations.js` now decodes C-style escaped PO msgids with
+  the same `JSON.parse` rule as `check.sh` before comparing them with decoded
+  source strings. Previously every msgid containing `\"` or `\\` was
+  misclassified as stale and dropped (17 entries in the shipped catalogues).
+  Fail-safe on parse errors and added regression assertions to `check.sh`.
+
 ## [0.3.4] - 2026-12-22
 
 ### Fixed
