@@ -1,0 +1,396 @@
+#!/bin/sh
+# Warm the OxiDNS cache by querying a local/listener address for every
+# configured domain (A and AAAA). Kept outside the OxiDNS core so this works
+# with release-installed binaries; all rules of the selected listener apply.
+set -u
+
+PREWARM_DIR="${PREWARM_DIR:-/etc/oxidns}"
+PREWARM_FILE="${PREWARM_FILE:-$PREWARM_DIR/prewarm.txt}"
+PREWARM_DEFAULT_FILE="${PREWARM_DEFAULT_FILE:-/usr/share/oxidns/prewarm.default.txt}"
+PREWARM_CONCURRENCY="${PREWARM_CONCURRENCY:-4}"
+PREWARM_QUERY_TIMEOUT="${PREWARM_QUERY_TIMEOUT:-2}"
+PREWARM_RETRIES="${PREWARM_RETRIES:-1}"
+TMP_ROOT="${TMPDIR:-/tmp}"
+CONFIG_PATH="${OXIDNS_CONFIG:-/etc/oxidns/config.yaml}"
+
+case "$PREWARM_QUERY_TIMEOUT" in
+	''|*[!0-9]*) PREWARM_QUERY_TIMEOUT=2 ;;
+	*)
+		if [ "$PREWARM_QUERY_TIMEOUT" -lt 1 ] || [ "$PREWARM_QUERY_TIMEOUT" -gt 60 ]; then
+			PREWARM_QUERY_TIMEOUT=2
+		fi
+		;;
+esac
+case "$PREWARM_RETRIES" in
+	''|*[!0-9]*) PREWARM_RETRIES=1 ;;
+	*)
+		if [ "$PREWARM_RETRIES" -lt 0 ] || [ "$PREWARM_RETRIES" -gt 5 ]; then
+			PREWARM_RETRIES=1
+		fi
+		;;
+esac
+
+ENABLED=1
+# protocol: auto = UDP first then TCP on a fully failed pass; udp/tcp = fixed.
+# server/port: empty means "follow the core's own config.yaml listener".
+PROTOCOL=auto
+SERVER=
+PORT=
+# Keep the prewarm period below the cache's lazy_cache_ttl (1800s in the
+# bundled template) so each pass lands inside the stale window and triggers a
+# background refresh. 3000s left a 1200s cold gap.
+INTERVAL=1200
+WORK_DIR=""
+
+log() {
+	logger -t oxidns-prewarm "$*" 2>/dev/null || true
+}
+
+# The OxiDNS core's own config decides which port actually answers. The old
+# hardcoded default (5333) did not match the config.yaml shipped in the image
+# (listen ":5335"), so every warm pass hit a closed port while still exiting 0.
+detect_listener_port() {
+	[ -r "$CONFIG_PATH" ] || return 1
+	# Only a DNS listener counts: the api block has its own `listen:` (":9199").
+	awk '
+		/type:[[:space:]]/ { t = $NF; gsub(/"/, "", t); next }
+		/listen:[[:space:]]/ {
+			v = $NF
+			gsub(/"/, "", v)
+			n = split(v, parts, ":")
+			if (t ~ /_server$/ && parts[n] ~ /^[0-9]+$/ &&
+			    parts[n] + 0 > 0 && parts[n] + 0 < 65536) {
+				print parts[n] + 0
+				exit
+			}
+		}
+	' "$CONFIG_PATH"
+}
+
+# Server address derived from the same DNS listener's `listen:` value.
+# Wildcard binds (":5333", "0.0.0.0:5333", "[::]:5333") map to 127.0.0.1;
+# a bind to a concrete IP is used as-is. Keeping this in sync with
+# detect_listener_port() means one `listen:` line drives both target fields.
+detect_listener_server() {
+	[ -r "$CONFIG_PATH" ] || return 1
+	awk '
+		/type:[[:space:]]/ { t = $NF; gsub(/"/, "", t); next }
+		/listen:[[:space:]]/ {
+			v = $NF
+			gsub(/"/, "", v)
+			if (t !~ /_server$/) next
+			host = v
+			sub(/:[0-9]+$/, "", host)       # drop the trailing :port
+			gsub(/^\[|\]$/, "", host)        # strip IPv6 brackets
+			if (host == "" || host == "0.0.0.0" || host == "::" || host == "*")
+				host = "127.0.0.1"
+			print host
+			exit
+		}
+	' "$CONFIG_PATH"
+}
+
+fail() {
+	MESSAGE="$1"
+	FAIL_CODE="${2:-1}"
+	log "$MESSAGE"
+	printf '%s\n' "$MESSAGE" >&2
+	exit "$FAIL_CODE"
+}
+
+cleanup() {
+	[ -n "$WORK_DIR" ] || return 0
+	rm -rf "$WORK_DIR" 2>/dev/null || true
+	WORK_DIR=""
+}
+
+# True when $1 is a dotted-quad IPv4 that is loopback or RFC1918. Mirrors
+# is_private_ipv4() in rpcd/luci.oxidns; kept here so the helper behaves the
+# same when run directly from init.d without the RPC layer.
+private_ipv4() {
+	[ -n "$1" ] || return 1
+	[ -n "$(printf '%s' "$1" | awk -F. '
+		NF != 4 { exit 1 }
+		{
+			for (i = 1; i <= 4; i++)
+				if ($i !~ /^[0-9]+$/ || $i + 0 > 255) exit 1
+			a = $1 + 0; b = $2 + 0
+			if (a == 127 || a == 10) { print "ok"; exit 0 }
+			if (a == 192 && b == 168) { print "ok"; exit 0 }
+			if (a == 172 && b >= 16 && b <= 31) { print "ok"; exit 0 }
+			if (a == 169 && b == 254) { print "ok"; exit 0 }
+			exit 1
+		}')" ]
+}
+
+trap cleanup EXIT HUP INT TERM
+
+load_settings() {
+	ENABLED=1
+	PROTOCOL=auto
+	SERVER=
+	PORT=
+	INTERVAL=1200
+
+	command -v uci >/dev/null 2>&1 || {
+		# Even without uci, follow the listener instead of hardcoded values.
+		[ -n "$SERVER" ] || SERVER="$(detect_listener_server 2>/dev/null || true)"
+		[ -n "$SERVER" ] || SERVER=127.0.0.1
+		[ -n "$PORT" ] || PORT="$(detect_listener_port 2>/dev/null || true)"
+		[ -n "$PORT" ] || PORT=5333
+		return 0
+	}
+	ENABLED="$(uci -q get oxidns.prewarm.enabled 2>/dev/null || printf '1')"
+	# Empty protocol/server/port means "follow the config"; only an explicit
+	# value overrides the listener derived from config.yaml.
+	PROTOCOL="$(uci -q get oxidns.prewarm.protocol 2>/dev/null || true)"
+	SERVER="$(uci -q get oxidns.prewarm.server 2>/dev/null || true)"
+	PORT="$(uci -q get oxidns.prewarm.port 2>/dev/null || true)"
+	INTERVAL="$(uci -q get oxidns.prewarm.interval 2>/dev/null || printf '1200')"
+
+	[ -n "$PROTOCOL" ] || PROTOCOL=auto
+	[ -n "$SERVER" ] || SERVER="$(detect_listener_server 2>/dev/null || true)"
+	[ -n "$SERVER" ] || SERVER=127.0.0.1
+	[ -n "$PORT" ] || PORT="$(detect_listener_port 2>/dev/null || true)"
+	[ -n "$PORT" ] || PORT=5333
+
+	case "$ENABLED" in
+		0|1) ;;
+		*) ENABLED=1 ;;
+	esac
+	case "$PROTOCOL" in
+		auto|udp|tcp) ;;
+		*) PROTOCOL=auto ;;
+	esac
+	case "$SERVER" in
+		127.0.0.1) ;;
+		*)
+			# Accept any loopback/private IPv4: the LAN subnet is not always
+			# 192.168.1.0/24, so the old literal-only check silently rewrote
+			# a legitimate LAN address back to 127.0.0.1.
+			if ! private_ipv4 "$SERVER"; then
+				SERVER=127.0.0.1
+			fi
+			;;
+	esac
+	case "$PORT" in
+		''|*[!0-9]*) PORT="$(detect_listener_port 2>/dev/null || true)" ;;
+		*)
+			if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
+				PORT="$(detect_listener_port 2>/dev/null || true)"
+			fi
+			;;
+	esac
+	[ -n "$PORT" ] || PORT=5333
+	case "$INTERVAL" in
+		''|*[!0-9]*) INTERVAL=1200 ;;
+		*)
+			# Mirror rpcd prewarm_save: 0 = run once, otherwise 60..86400.
+			if [ "$INTERVAL" -ne 0 ] && [ "$INTERVAL" -lt 60 ]; then
+				INTERVAL=1200
+			elif [ "$INTERVAL" -gt 86400 ]; then
+				INTERVAL=86400
+			fi
+			;;
+	esac
+}
+
+seed_file() {
+	[ -s "$PREWARM_FILE" ] && [ ! -L "$PREWARM_FILE" ] && return 0
+	[ ! -L "$PREWARM_DIR" ] || return 1
+	mkdir -p "$PREWARM_DIR" 2>/dev/null || return 1
+	[ -s "$PREWARM_DEFAULT_FILE" ] || return 1
+	if cp "$PREWARM_DEFAULT_FILE" "$PREWARM_FILE" 2>/dev/null; then
+		log "seeded default domain list"
+		return 0
+	fi
+	return 1
+}
+
+build_jobs() {
+	awk '
+		{
+			sub(/\r$/, "")
+			gsub(/^[[:space:]]+/, "")
+			gsub(/[[:space:]]+$/, "")
+			if ($0 == "" || substr($0, 1, 1) == "#")
+				next
+			if ($0 ~ /[^A-Za-z0-9._-]/)
+				next
+			print tolower($0)
+		}
+	' "$PREWARM_FILE" 2>/dev/null | sort -u | awk '{ print "A " $0; print "AAAA " $0 }'
+}
+
+# dig is a hard package dependency (bind-dig). The BusyBox resolver applet is
+# not used: its custom-port flag differs across builds (-port vs -p vs
+# unsupported), which once made prewarming issue queries to port 53 instead of
+# the listener and silently warm nothing.
+detect_query_tool() {
+	command -v dig >/dev/null 2>&1 || \
+		fail "dependency_missing: dig is not installed (install bind-dig)" 2
+	QUERY_TOOL=dig
+}
+
+run_query_job() {
+	qtype="$1"
+	name="$2"
+	err_file="$3"
+	tcp_flag=""
+	[ "$ACTIVE_PROTOCOL" = "tcp" ] && tcp_flag="+tcp"
+	dig +time="$PREWARM_QUERY_TIMEOUT" +tries="$PREWARM_RETRIES" \
+		@"$SERVER" -p "$PORT" $tcp_flag "$qtype" "$name" \
+		>/dev/null 2>"$err_file"
+}
+
+# P3/P4: one worker per bounded queue. A slow domain only blocks its own
+# worker instead of holding up the whole batch, and only one aggregate line is
+# logged per pass.
+run_worker() {
+	queue_file="$1"
+	while read -r job_id qtype name; do
+		[ -n "$job_id" ] && [ -n "$qtype" ] && [ -n "$name" ] || continue
+		ERR_FILE="$WORK_DIR/err.$job_id"
+		if run_query_job "$qtype" "$name" "$ERR_FILE"; then
+			: > "$WORK_DIR/results/ok.$job_id"
+		else
+			: > "$WORK_DIR/results/failed.$job_id"
+		fi
+	done < "$queue_file"
+}
+
+# Run one full batch across all workers and tally the outcome into globals.
+# Split out so `protocol=auto` can retry the identical batch over TCP when UDP
+# answered nothing (some images block loopback UDP but allow TCP).
+run_batch() {
+	rm -f "$WORK_DIR/results/ok."* "$WORK_DIR/results/failed."* "$WORK_DIR"/err.* 2>/dev/null || true
+	worker_idx=1
+	while [ "$worker_idx" -le "$WORKERS" ]; do
+		run_worker "$WORK_DIR/queue.$worker_idx" &
+		worker_idx=$((worker_idx + 1))
+	done
+	wait
+
+	FAILED_COUNT="$(find "$WORK_DIR/results" -type f -name 'failed.*' 2>/dev/null | wc -l | tr -d ' ')"
+	OK_COUNT="$(find "$WORK_DIR/results" -type f -name 'ok.*' 2>/dev/null | wc -l | tr -d ' ')"
+	case "$FAILED_COUNT" in ''|*[!0-9]*) FAILED_COUNT=0 ;; esac
+	case "$OK_COUNT" in ''|*[!0-9]*) OK_COUNT=0 ;; esac
+}
+
+run_pass() {
+	if ! seed_file; then
+		fail "domain list unavailable: $PREWARM_FILE" 1
+	fi
+
+	if ! command -v mktemp >/dev/null 2>&1; then
+		fail "dependency_missing: mktemp is not installed" 2
+	fi
+	for REQUIRED_CMD in awk sort wc find rm sed tr chmod date sleep mkdir logger; do
+		if ! command -v "$REQUIRED_CMD" >/dev/null 2>&1; then
+			fail "dependency_missing: $REQUIRED_CMD is not installed" 2
+		fi
+	done
+	WORK_DIR="$(mktemp -d "$TMP_ROOT/oxidns-prewarm.XXXXXX" 2>/dev/null || true)"
+	[ -n "$WORK_DIR" ] || fail "cannot create a private temporary directory" 1
+	chmod 700 "$WORK_DIR" 2>/dev/null || true
+	mkdir -p "$WORK_DIR/results" 2>/dev/null || fail "cannot create the result directory" 1
+
+	JOBS_FILE="$WORK_DIR/jobs"
+	if ! build_jobs > "$JOBS_FILE"; then
+		fail "cannot build the prewarm job list" 1
+	fi
+	# GNU/busybox wc may left-pad the count; strip blanks before the numeric
+	# check or a non-empty list is misread as 0 and prewarming silently quits.
+	JOB_COUNT="$(wc -l < "$JOBS_FILE" 2>/dev/null | tr -d '[:space:]')"
+	case "$JOB_COUNT" in
+		''|*[!0-9]*) JOB_COUNT=0 ;;
+	esac
+	if [ "$JOB_COUNT" -eq 0 ]; then
+		log "domain list is empty"
+		return 0
+	fi
+
+	case "$PREWARM_CONCURRENCY" in
+		''|*[!0-9]*) WORKERS=4 ;;
+		*)
+			WORKERS="$PREWARM_CONCURRENCY"
+			if [ "$WORKERS" -lt 1 ] || [ "$WORKERS" -gt 32 ]; then
+				WORKERS=4
+			fi
+			;;
+	esac
+	[ "$WORKERS" -le "$JOB_COUNT" ] || WORKERS="$JOB_COUNT"
+
+	detect_query_tool
+
+	if ! awk -v workers="$WORKERS" -v dir="$WORK_DIR" '
+		{
+			idx = (NR - 1) % workers + 1;
+			print NR, $1, $2 > (dir "/queue." idx);
+		}
+	' "$JOBS_FILE"; then
+		fail "cannot split the prewarm job list" 1
+	fi
+
+	# auto: UDP first. Only when the entire UDP batch answered nothing do we
+	# repeat the identical batch over TCP; a partial success is left alone so
+	# we do not double-hit healthy upstreams.
+	ACTIVE_PROTOCOL="$PROTOCOL"
+	[ "$ACTIVE_PROTOCOL" = "auto" ] && ACTIVE_PROTOCOL=udp
+	run_batch
+	if [ "$PROTOCOL" = "auto" ] && [ "$OK_COUNT" -eq 0 ] && [ "$FAILED_COUNT" -gt 0 ]; then
+		log "UDP answered 0/$JOB_COUNT, retrying the batch over TCP"
+		ACTIVE_PROTOCOL=tcp
+		run_batch
+	fi
+
+	# "answered" is deliberate: dig getting a reply only proves the listener
+	# responded. A hit inside the fresh/stale window may be served from cache
+	# without going upstream, so this is not a count of cache refills.
+	ERROR_SAMPLE="$(for ERR_FILE in "$WORK_DIR"/err.*; do
+		[ -s "$ERR_FILE" ] || continue
+		sed -n '1,2p' "$ERR_FILE"
+	done 2>/dev/null | awk '{ print substr($0, 1, 160) }' | sort -u | sed -n '1,3p' | tr '\n' ';')"
+	log "answered $OK_COUNT/$JOB_COUNT queries via $ACTIVE_PROTOCOL $SERVER:$PORT (failed=$FAILED_COUNT, tool=$QUERY_TOOL)${ERROR_SAMPLE:+} errors=$ERROR_SAMPLE"
+	rm -rf "$WORK_DIR" 2>/dev/null || true
+	WORK_DIR=""
+	# A pass that answered nothing must not look like success: the UI showed
+	# "prewarm ok" while every query went to a closed port.
+	if [ "$OK_COUNT" -eq 0 ] && [ "$FAILED_COUNT" -gt 0 ]; then
+		printf 'prewarm_failed: 0/%s queries answered on %s %s:%s%s\n' \
+			"$JOB_COUNT" "$ACTIVE_PROTOCOL" "$SERVER" "$PORT" \
+			"${ERROR_SAMPLE:+ (errors=$ERROR_SAMPLE)}" >&2
+		return 1
+	fi
+	return 0
+}
+
+if [ "${1:-}" = "--once" ]; then
+	load_settings
+	run_pass
+	exit $?
+fi
+
+LAST_INTERVAL=""
+NEXT_RUN=0
+while :; do
+	load_settings
+	NOW="$(date +%s 2>/dev/null || printf '0')"
+	DUE=0
+	if [ "$INTERVAL" != "$LAST_INTERVAL" ]; then
+		DUE=1
+		LAST_INTERVAL="$INTERVAL"
+	fi
+	if [ "$ENABLED" = "1" ] && { [ "$DUE" = "1" ] || [ "$NOW" -ge "$NEXT_RUN" ]; }; then
+		run_pass || true
+		if [ "$INTERVAL" -gt 0 ]; then
+			NEXT_RUN=$((NOW + INTERVAL))
+		else
+			# 0 = run once (at start / on config change), matching the UI text
+			# "0 = run once at service start". No periodic re-run; a future
+			# interval change still fires immediately via the DUE=1 path.
+			NEXT_RUN=$((NOW + 31536000))
+		fi
+	fi
+	sleep 5
+done

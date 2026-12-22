@@ -1,6 +1,9 @@
 /dist/
+/dist-*/
 /*.ipk
 /*.apk
 /sha256sums.txt
 .DS_Store
 .history
+# jsdom harness for scripts/luci-client-check.mjs
+/node_modules/

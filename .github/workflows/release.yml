@@ -1,0 +1,164 @@
+name: Release
+
+# Version-tag releases no longer compile the apks here. The buddycompile
+# firmware build publishes the exact apks that ship inside the firmware to
+# this repository's `buddy-latest` release on every successful build; this
+# workflow only mirrors those bytes into an immutable vX.Y.Z tag, so the
+# standalone release never diverges from what is in the firmware.
+#
+# The quick .ipk packages are still built locally because they are a pure
+# packaging step from this repo's source (no cross toolchain, no SDK download)
+# and keep the direct-from-source install path working.
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to publish (vX.Y.Z); must match the root Makefile'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # buddycompile publishes this repo's apks to a rolling release IN THIS REPO.
+  # Mirroring from it into a version tag is a same-repo read, so the built-in
+  # GITHUB_TOKEN is enough -- no cross-repo credential needed here.
+  BUDDY_TAG: buddy-latest
+
+jobs:
+  validate:
+    if: ${{ !endsWith(github.ref_name, '-pre') }}
+    name: Validate and build quick packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = workflow_dispatch ]; then
+            version="$INPUT_VERSION"
+          else
+            version="$REF_NAME"
+          fi
+          case "$version" in
+            v*) ;;
+            *) version="v$version" ;;
+          esac
+          expected="$(sed -n 's/^PKG_VERSION:=//p' Makefile | head -n 1)"
+          if [ "${version#v}" != "$expected" ]; then
+            echo "version $version does not match PKG_VERSION $expected in Makefile" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Run release checks
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: scripts/release-check.sh "$VERSION" dist-quick
+
+      - name: Upload quick packages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: luci-app-oxidns-quick
+          path: dist-quick/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    if: ${{ !endsWith(github.ref_name, '-pre') }}
+    name: Publish release from buddy's apks
+    needs:
+      - validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Download quick packages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: luci-app-oxidns-quick
+          path: quick
+
+      - name: Fetch apks from buddycompile's rolling release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # Same repo, so GITHUB_TOKEN can read the rolling release. The asset
+          # set there is already exactly the OxiDNS-owned subset that
+          # buddycompile staged from the firmware build.
+          gh release download "$BUDDY_TAG" \
+            --repo "$GH_REPO" \
+            --pattern '*.apk' --pattern 'SHA256SUMS.buddy' \
+            --dir apks
+          test -f apks/SHA256SUMS.buddy
+          (cd apks && sha256sum -c SHA256SUMS.buddy)
+          ls -l apks/
+
+      - name: Assemble release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp quick/* dist/ 2>/dev/null || true
+          cp apks/*.apk apks/SHA256SUMS.buddy dist/
+          (cd dist && sha256sum ./*.ipk ./*.apk 2>/dev/null > sha256sums.txt || \
+            sha256sum ./*.apk > sha256sums.txt)
+          cat dist/sha256sums.txt
+
+      - name: Reject an existing tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GH_REPO/tags?per_page=100" --jq '.[].name' > tags.txt
+          if grep -Fxq "$VERSION" tags.txt; then
+            echo "tag $VERSION already exists; a published version is immutable" >&2
+            exit 1
+          fi
+          echo "tag $VERSION is available"
+
+      - name: Publish release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: ${{ needs.validate.outputs.version }}
+          name: OxiDNS LuCI ${{ needs.validate.outputs.version }}
+          files: |
+            dist/*.ipk
+            dist/*.apk
+            dist/sha256sums.txt
+            dist/SHA256SUMS.buddy
+          generate_release_notes: true

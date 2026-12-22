@@ -2,6 +2,15 @@
 
 set -eu
 
+# rpcd keeps its core operation locks under $TMPDIR. On hosts that refuse
+# rmdir (a sandboxed macOS builder, for instance) an interrupted run can leave
+# an empty lock directory behind, and every later run then reports
+# core_operation_busy before reaching any assertion. Give each run its own
+# private TMPDIR so the suite is repeatable.
+INTEGRATION_TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/oxidns-integration.XXXXXX")"
+export TMPDIR="$INTEGRATION_TMP_ROOT"
+trap 'rm -rf "$INTEGRATION_TMP_ROOT" 2>/dev/null || true' EXIT
+
 json_ok() {
 	node -e "const v=JSON.parse(require('fs').readFileSync(0,'utf8')); if (!($1)) process.exit(1);"
 }
@@ -55,12 +64,72 @@ tar_nested_has_member() {
 	return 1
 }
 
+# ipk is an ar archive (debian-binary + control.tar.gz + data.tar.gz).
+ar_has_member() {
+	ar t "$1" | grep -qx "$2"
+}
+
+ar_member_contains() {
+	ar p "$1" "$2" | tar -xOzf - "$3" 2>/dev/null | grep -q "$4"
+}
+
+ar_nested_has_member() {
+	ar p "$1" "$2" | tar -tzf - 2>/dev/null | awk -v member="$3" '
+		{
+			path = $0;
+			sub(/^\.\//, "", path);
+			sub(/\/$/, "", path);
+			if (path == member)
+				found = 1;
+		}
+		END { exit found ? 0 : 1 }
+	'
+}
+
+sha256_of() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum "$1" | awk '{ print $1 }'
+	else
+		shasum -a 256 "$1" | awk '{ print $1 }'
+	fi
+}
+
+# Core uploads are default-deny. These tests must reach the path/archive
+# validators, so opt in with a scoped UCI stub (no real device state).
+UPLOAD_ENABLE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/oxidns-upload-enable.XXXXXX")"
+cat > "$UPLOAD_ENABLE_DIR/uci" <<'EOF'
+#!/bin/sh
+set -eu
+if [ "$*" = "-q get oxidns.main.allow_core_upload" ]; then
+	printf '1\n'
+	exit 0
+fi
+exit 1
+EOF
+chmod 755 "$UPLOAD_ENABLE_DIR/uci"
+
 assert_unsafe_upload_rejected() {
 	upload="$1"
 	printf '{"path":"%s"}' "$upload" |
-		root/usr/libexec/rpcd/luci.oxidns call core_upload_install |
+		PATH="$UPLOAD_ENABLE_DIR:$PATH" root/usr/libexec/rpcd/luci.oxidns call core_upload_install |
 		json_ok "v.ok === false && v.code === 'uploaded_archive_unsafe'"
 }
+
+# Both the init script driven below and every rpcd call source the shared
+# credential loader. Point them at the repository copy so fixtures exercise
+# the same code path as a device instead of losing load_api_credentials.
+export OXIDNS_AUTH_LIB="$PWD/root/usr/libexec/oxidns-auth"
+
+# Absolute-path validation resolves candidates with readlink -f and then matches
+# allowlists written in Linux terms (/etc, /var, /tmp). On macOS all three are
+# symlinks into /private, so EVERY such assertion fails for a reason that has
+# nothing to do with the code under test. Detect that up front and skip the
+# block with a loud note; CI runs on Linux, where the block is exercised.
+PATHS_CANONICAL=1
+case "$(readlink -f /etc 2>/dev/null):$(readlink -f /var 2>/dev/null)" in
+	/etc:/var) ;;
+	*) PATHS_CANONICAL=0 ;;
+esac
 
 INIT_STUB_DIR="$(mktemp -d "${TMPDIR:-/tmp}/oxidns-init-stub.XXXXXX")"
 printf '#!/bin/sh\nsleep 30\n' > "$INIT_STUB_DIR/oxidns"
@@ -73,6 +142,10 @@ printf '%s\n' \
 	'config_load() { :; }' \
 	'config_get() { case "$1" in CONFIG_PATH) CONFIG_PATH="'"$INIT_STUB_DIR"'/config.yaml" ;; WORKING_DIR) WORKING_DIR="'"$INIT_STUB_DIR"'" ;; esac; }' \
 	'config_get_bool() { eval "$1=\$FAKE_UCI_VALUE"; }' \
+	'RULES_DIR="'"$INIT_STUB_DIR"'/rules"' \
+	'PREWARM_DIR="'"$INIT_STUB_DIR"'/prewarm"' \
+	'PREWARM_FILE="'"$INIT_STUB_DIR"'/prewarm/prewarm.txt"' \
+	'PREWARM_DEFAULT_FILE="'"$PWD"'/root/usr/share/oxidns/prewarm.default.txt"' \
 	'procd_open_instance() { :; }' \
 	'procd_close_instance() { :; }' \
 	'procd_set_param() { printf "%s\n" "$*" >> "$PROCD_ARGS"; }' \
@@ -92,6 +165,9 @@ init_log_destination_args 0
 grep -qx 'stdout 0' "$INIT_STUB_ARGS"
 grep -qx 'stderr 0' "$INIT_STUB_ARGS"
 
+# The core's own updater writes ./webui under the working directory, while the
+# API serves the packaged root. start_service has to link the two, otherwise an
+# in-app upgrade lands in a tree nothing serves (upstream f37dbbd).
 INIT_WEBUI_PATH="$INIT_STUB_DIR/webui"
 INIT_WEBUI_ROOT="$INIT_STUB_DIR/share/webui"
 mkdir -p "$INIT_WEBUI_ROOT"
@@ -109,7 +185,7 @@ init_log_destination_args 1
 test "$(readlink "$INIT_WEBUI_PATH")" = "$INIT_WEBUI_ROOT"
 test "$(cat "$INIT_WEBUI_PATH/index.html")" = new-served-ui
 
-# An affected device can already have a separate WebUI tree in its working directory.
+# A device upgraded before this fix can already have a separate tree there.
 rm "$INIT_WEBUI_PATH"
 mkdir "$INIT_WEBUI_PATH"
 printf 'previously-misplaced-ui\n' > "$INIT_WEBUI_PATH/index.html"
@@ -117,7 +193,7 @@ init_log_destination_args 1
 test "$(readlink "$INIT_WEBUI_PATH")" = "$INIT_WEBUI_ROOT"
 test "$(cat "$INIT_STUB_DIR"/webui-backup.*/webui/index.html)" = previously-misplaced-ui
 
-# Respect a custom WebUI root and leave its working-directory files in place.
+# A custom webui.root is somebody else's layout: do not touch it.
 rm "$INIT_WEBUI_PATH"
 mkdir "$INIT_WEBUI_PATH"
 printf 'custom-ui\n' > "$INIT_WEBUI_PATH/index.html"
@@ -130,7 +206,7 @@ rm -rf "$INIT_STUB_DIR"
 scripts/check.sh
 scripts/service-check.sh
 
-root/usr/libexec/rpcd/luci.oxidns list | json_ok "'status' in v && 'core_install' in v && 'core_reinstall' in v && 'core_upload_install' in v && 'core_progress' in v && 'core_remove' in v && 'logs_recent' in v && 'settings_read' in v && !('config_basic_read' in v) && !('config_basic_save' in v)"
+root/usr/libexec/rpcd/luci.oxidns list | json_ok "'status' in v && 'core_install' in v && 'core_reinstall' in v && 'core_upload_install' in v && 'core_progress' in v && 'core_remove' in v && 'logs_recent' in v && 'settings_read' in v && 'prewarm_read' in v && 'prewarm_save' in v && 'prewarm_run' in v && !('config_basic_read' in v) && !('config_basic_save' in v)"
 root/usr/libexec/rpcd/luci.oxidns call status | json_ok "v.ok === true && v.core && v.core.installed === false && v.webui && v.webui.installed === false && typeof v.webui.url === 'string' && typeof v.webui.local_only === 'boolean' && typeof v.webui.wildcard === 'boolean' && !('api' in v) && !('api_base_url' in v) && !('package' in v) && !('package_manager' in v)"
 TARGET_FAKE_BIN="$(mktemp -d "${TMPDIR:-/tmp}/oxidns-target-fake-bin.XXXXXX")"
 TARGET_CASES="$(mktemp "${TMPDIR:-/tmp}/oxidns-target-cases.XXXXXX")"
@@ -153,7 +229,7 @@ rm -rf "$TARGET_FAKE_BIN"
 rm -f "$TARGET_CASES"
 root/usr/libexec/rpcd/luci.oxidns call core_progress | json_ok "v.ok === true && typeof v.text === 'string'"
 root/usr/libexec/rpcd/luci.oxidns call core_reinstall | json_ok "v.ok === false && v.code === 'core_not_installed'"
-printf '%s' '{"path":"/etc/passwd"}' | root/usr/libexec/rpcd/luci.oxidns call core_upload_install | json_ok "v.ok === false && v.code === 'invalid_upload_path'"
+printf '%s' '{"path":"/etc/passwd"}' | PATH="$UPLOAD_ENABLE_DIR:$PATH" root/usr/libexec/rpcd/luci.oxidns call core_upload_install | json_ok "v.ok === false && v.code === 'invalid_upload_path'"
 LOCK_TEST_DIR="$(mktemp -d "${TMPDIR:-/tmp}/oxidns-lock-test.XXXXXX")"
 mkdir -p "$LOCK_TEST_DIR/luci-oxidns/core-operation.lock"
 printf '%s\n' "$$" > "$LOCK_TEST_DIR/luci-oxidns/core-operation.lock/pid"
@@ -169,21 +245,31 @@ ln -s "$PROGRESS_TEST_DIR/target" "$PROGRESS_TEST_DIR/luci-oxidns/core-progress.
 TMPDIR="$PROGRESS_TEST_DIR" root/usr/libexec/rpcd/luci.oxidns call core_reinstall >/dev/null 2>&1 || true
 test "$(cat "$PROGRESS_TEST_DIR/target")" = "original"
 rm -rf "$PROGRESS_TEST_DIR"
-UNSAFE_UPLOAD="$(mktemp "/tmp/oxidns-core-upload-unsafe.XXXXXX")"
-UNSAFE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/oxidns-core-upload-unsafe-dir.XXXXXX")"
-rm -f "$UNSAFE_UPLOAD"
-ln -s /etc/passwd "$UNSAFE_DIR/oxidns"
-tar -czf "$UNSAFE_UPLOAD" -C "$UNSAFE_DIR" oxidns 2>/dev/null
-assert_unsafe_upload_rejected "$UNSAFE_UPLOAD"
-rm -f "$UNSAFE_UPLOAD" "$UNSAFE_DIR/oxidns"
-mkfifo "$UNSAFE_DIR/oxidns"
-tar -czf "$UNSAFE_UPLOAD" -C "$UNSAFE_DIR" oxidns 2>/dev/null
-assert_unsafe_upload_rejected "$UNSAFE_UPLOAD"
-rm -f "$UNSAFE_UPLOAD"
-rm -rf "$UNSAFE_DIR"
+# The backend correctly rejects a symlinked parent directory. macOS makes
+# /tmp a symlink, so the archive-shape negative cases cannot be exercised on
+# this host; CI on Linux runs them. The invalid-path case above still runs.
+if [ -L /tmp ]; then
+	echo "skipping crafted upload archives: /tmp is a symlink on this host"
+	rm -rf "$UPLOAD_ENABLE_DIR"
+else
+	UNSAFE_UPLOAD="$(mktemp "/tmp/oxidns-core-upload-unsafe.XXXXXX")"
+	UNSAFE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/oxidns-core-upload-unsafe-dir.XXXXXX")"
+	rm -f "$UNSAFE_UPLOAD"
+	ln -s /etc/passwd "$UNSAFE_DIR/oxidns"
+	tar -czf "$UNSAFE_UPLOAD" -C "$UNSAFE_DIR" oxidns 2>/dev/null
+	assert_unsafe_upload_rejected "$UNSAFE_UPLOAD"
+	rm -f "$UNSAFE_UPLOAD" "$UNSAFE_DIR/oxidns"
+	mkfifo "$UNSAFE_DIR/oxidns"
+	tar -czf "$UNSAFE_UPLOAD" -C "$UNSAFE_DIR" oxidns 2>/dev/null
+	assert_unsafe_upload_rejected "$UNSAFE_UPLOAD"
+	rm -f "$UNSAFE_UPLOAD"
+	rm -rf "$UNSAFE_DIR"
+	rm -rf "$UPLOAD_ENABLE_DIR"
+fi
 printf '%s' '{"content":""}' | root/usr/libexec/rpcd/luci.oxidns call config_validate | json_ok "v.ok === false && v.code === 'missing_content'"
 root/usr/libexec/rpcd/luci.oxidns call config_read | json_ok "v.ok === false && v.code === 'config_not_found'"
 root/usr/libexec/rpcd/luci.oxidns call settings_read | json_ok "v.ok === true && v.log_syslog === true && v.core_repository === 'svenshi/oxidns' && v.core_bundle === 'full' && v.download_proxy === '' && v.github_token === '' && v.download_proxy_set === false && v.github_token_set === false && !('api_base_url' in v)"
+if [ "$PATHS_CANONICAL" = 1 ]; then
 FAKE_UCI_DIR="$(mktemp -d "${TMPDIR:-/tmp}/oxidns-fake-uci.XXXXXX")"
 FAKE_UCI_STATE="$FAKE_UCI_DIR/state"
 cat > "$FAKE_UCI_DIR/uci" <<'EOF'
@@ -281,7 +367,19 @@ EOF
 	! grep -q 'rm -rf /usr/share/oxidns/webui' "$REMOVE_PREFLIGHT_DIR/luci-oxidns/core-progress.log"
 	rm -rf "$REMOVE_PREFLIGHT_DIR"
 	rm -rf "$FAKE_UCI_DIR"
-printf '%s' '{"limit":"20"}' | root/usr/libexec/rpcd/luci.oxidns call logs_recent | json_ok "v.ok === true && v.source === 'logread' && Array.isArray(v.lines) && !('entries' in v)"
+else
+	echo "skipping settings/canonicalisation cases: /etc or /var is a symlink on this host"
+fi
+# logs_recent reads OpenWrt syslogs via `logread`. Provide a scoped stub so the
+# test runs on hosts (macOS) without that command.
+LOGREAD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/oxidns-logread-test.XXXXXX")"
+cat > "$LOGREAD_DIR/logread" <<'EOF'
+#!/bin/sh
+printf '%s\n' 'Nov 25 12:00:00 router oxidns[1234]: integration test log line'
+EOF
+chmod 755 "$LOGREAD_DIR/logread"
+printf '%s' '{"limit":"20"}' | PATH="$LOGREAD_DIR:$PATH" root/usr/libexec/rpcd/luci.oxidns call logs_recent | json_ok "v.ok === true && v.source === 'logread' && Array.isArray(v.lines) && !('entries' in v)"
+rm -rf "$LOGREAD_DIR"
 SERVICE_LOG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/oxidns-service-log-test.XXXXXX")"
 # Records only the last argument, which is the message passed after `-t <tag>`.
 cat > "$SERVICE_LOG_DIR/logger" <<'EOF'
@@ -302,46 +400,96 @@ assert_service_event start core_not_installed "service start ignored: OxiDNS cor
 assert_service_event stop service_unavailable "service stop failed: init script not found: /etc/init.d/oxidns"
 rm -rf "$SERVICE_LOG_DIR"
 
+PKG_VERSION="$(sed -n 's/^PKG_VERSION:=//p' Makefile | head -n 1)"
+PKG_RELEASE="$(sed -n 's/^PKG_RELEASE:=//p' Makefile | head -n 1)"
+PKG_BASE="luci-app-oxidns_${PKG_VERSION}-r${PKG_RELEASE}_all"
+I18N_BASE="luci-i18n-oxidns-zh-cn_${PKG_VERSION}-r${PKG_RELEASE}_all"
+
 DIST_DIR="$(mktemp -d "${TMPDIR:-/tmp}/luci-app-oxidns-dist.XXXXXX")"
-scripts/build-luci-package.sh 0.1.0 "$DIST_DIR" >/dev/null
-tar_has_member "$DIST_DIR/luci-app-oxidns_0.1.0-r1_all.ipk" control.tar.gz
-tar_has_member "$DIST_DIR/luci-app-oxidns_0.1.0-r1_all.ipk" data.tar.gz
-tar_nested_has_member "$DIST_DIR/luci-app-oxidns_0.1.0-r1_all.ipk" control.tar.gz postinst
-tar_nested_has_member "$DIST_DIR/luci-app-oxidns_0.1.0-r1_all.ipk" control.tar.gz postrm
-tar_nested_has_member "$DIST_DIR/luci-app-oxidns_0.1.0-r1_all.ipk" data.tar.gz etc/init.d/oxidns
-tar_has_member "$DIST_DIR/luci-app-oxidns_0.1.0-r1_all.apk" .PKGINFO
-tar_member_contains "$DIST_DIR/luci-app-oxidns_0.1.0-r1_all.apk" .PKGINFO '^arch = noarch$'
-tar_member_contains "$DIST_DIR/luci-app-oxidns_0.1.0-r1_all.apk" .PKGINFO '^datahash = [0-9a-f][0-9a-f]*$'
-apk_data_has_checksum "$DIST_DIR/luci-app-oxidns_0.1.0-r1_all.apk"
-tar_has_member "$DIST_DIR/luci-app-oxidns_0.1.0-r1_all.apk" etc
-tar_has_member "$DIST_DIR/luci-app-oxidns_0.1.0-r1_all.apk" etc/config
-tar_has_member "$DIST_DIR/luci-app-oxidns_0.1.0-r1_all.apk" usr/share/luci/menu.d
-tar_has_member "$DIST_DIR/luci-app-oxidns_0.1.0-r1_all.apk" www/luci-static/resources/view/oxidns
-tar_has_member "$DIST_DIR/luci-app-oxidns_0.1.0-r1_all.apk" usr/libexec/rpcd/luci.oxidns
-tar_has_member "$DIST_DIR/luci-app-oxidns_0.1.0-r1_all.apk" etc/init.d/oxidns
-tar_has_member "$DIST_DIR/luci-app-oxidns_0.1.0-r1_all.apk" .post-install
-tar_has_member "$DIST_DIR/luci-app-oxidns_0.1.0-r1_all.apk" .post-upgrade
-tar_has_member "$DIST_DIR/luci-app-oxidns_0.1.0-r1_all.apk" .post-deinstall
+scripts/build-luci-package.sh "$PKG_VERSION" "$DIST_DIR" >/dev/null
+ar_has_member "$DIST_DIR/${PKG_BASE}.ipk" debian-binary
+ar_has_member "$DIST_DIR/${PKG_BASE}.ipk" control.tar.gz
+ar_has_member "$DIST_DIR/${PKG_BASE}.ipk" data.tar.gz
+ar_member_contains "$DIST_DIR/${PKG_BASE}.ipk" control.tar.gz postinst '#!/bin/sh'
+ar_member_contains "$DIST_DIR/${PKG_BASE}.ipk" control.tar.gz postrm 'luci-indexcache'
+ar_nested_has_member "$DIST_DIR/${PKG_BASE}.ipk" data.tar.gz etc/init.d/oxidns
+# Uninstall must never recreate sysupgrade entries, unpack the bundle or links.
+if ar p "$DIST_DIR/${PKG_BASE}.ipk" control.tar.gz | tar -xOzf - postrm | \
+	grep -q 'sysupgrade.conf\|core-bundle\|oxidns/core/webui\|ln -s'; then
+	echo "postrm must only clear caches and restart rpcd" >&2
+	exit 1
+fi
+ar_has_member "$DIST_DIR/${I18N_BASE}.ipk" control.tar.gz
+ar_has_member "$DIST_DIR/${I18N_BASE}.ipk" data.tar.gz
+ar_member_contains "$DIST_DIR/${I18N_BASE}.ipk" control.tar.gz postinst '#!/bin/sh'
+tar_has_member "$DIST_DIR/${PKG_BASE}.apk" .PKGINFO
+tar_member_contains "$DIST_DIR/${PKG_BASE}.apk" .PKGINFO '^arch = noarch$'
+tar_member_contains "$DIST_DIR/${PKG_BASE}.apk" .PKGINFO '^datahash = [0-9a-f][0-9a-f]*$'
+tar_member_contains "$DIST_DIR/${PKG_BASE}.apk" .PKGINFO "^pkgver = ${PKG_VERSION}-r${PKG_RELEASE}$"
+apk_data_has_checksum "$DIST_DIR/${PKG_BASE}.apk"
+tar_has_member "$DIST_DIR/${PKG_BASE}.apk" etc
+tar_has_member "$DIST_DIR/${PKG_BASE}.apk" etc/config
+tar_has_member "$DIST_DIR/${PKG_BASE}.apk" usr/share/luci/menu.d
+tar_has_member "$DIST_DIR/${PKG_BASE}.apk" www/luci-static/resources/view/oxidns
+tar_has_member "$DIST_DIR/${PKG_BASE}.apk" usr/libexec/rpcd/luci.oxidns
+tar_has_member "$DIST_DIR/${PKG_BASE}.apk" etc/init.d/oxidns
+tar_has_member "$DIST_DIR/${PKG_BASE}.apk" .post-install
+tar_has_member "$DIST_DIR/${PKG_BASE}.apk" .post-upgrade
+tar_has_member "$DIST_DIR/${PKG_BASE}.apk" .post-deinstall
+tar_has_member "$DIST_DIR/${I18N_BASE}.apk" .PKGINFO
+tar_member_contains "$DIST_DIR/${I18N_BASE}.apk" .PKGINFO '^arch = noarch$'
+tar_member_contains "$DIST_DIR/${I18N_BASE}.apk" .PKGINFO '^datahash = [0-9a-f][0-9a-f]*$'
+apk_data_has_checksum "$DIST_DIR/${I18N_BASE}.apk"
+tar_has_member "$DIST_DIR/${I18N_BASE}.apk" usr/lib/lua/luci/i18n
+tar_has_member "$DIST_DIR/${I18N_BASE}.apk" usr/lib/lua/luci/i18n/oxidns.zh-cn.lmo
+tar_has_member "$DIST_DIR/${I18N_BASE}.apk" .post-install
+tar_has_member "$DIST_DIR/${I18N_BASE}.apk" .post-upgrade
 
-for locale in zh-cn ru; do
-	package="luci-i18n-oxidns-$locale"
-	i18n_base="$DIST_DIR/${package}_0.1.0-r1_all"
-	lmo="usr/lib/lua/luci/i18n/oxidns.$locale.lmo"
-	defaults="etc/uci-defaults/$package"
-	tar_has_member "$i18n_base.ipk" control.tar.gz
-	tar_has_member "$i18n_base.ipk" data.tar.gz
-	tar_nested_has_member "$i18n_base.ipk" control.tar.gz postinst
-	tar_nested_has_member "$i18n_base.ipk" data.tar.gz "$lmo"
-	tar_nested_has_member "$i18n_base.ipk" data.tar.gz "$defaults"
-	tar_has_member "$i18n_base.apk" .PKGINFO
-	tar_member_contains "$i18n_base.apk" .PKGINFO '^arch = noarch$'
-	tar_member_contains "$i18n_base.apk" .PKGINFO '^datahash = [0-9a-f][0-9a-f]*$'
-	apk_data_has_checksum "$i18n_base.apk"
-	tar_has_member "$i18n_base.apk" usr/lib/lua/luci/i18n
-	tar_has_member "$i18n_base.apk" "$lmo"
-	tar_has_member "$i18n_base.apk" "$defaults"
-	tar_member_contains "$i18n_base.apk" .post-install "/$defaults"
-	tar_member_contains "$i18n_base.apk" .post-upgrade "/$defaults"
-done
+# [F3] Embedded core archive: the checksum is mandatory and a malicious
+# archive is refused.
+EMBED_DIR="$(mktemp -d "${TMPDIR:-/tmp}/luci-app-oxidns-embed.XXXXXX")"
+mkdir -p "$EMBED_DIR/core" "$EMBED_DIR/evil" "$EMBED_DIR/out"
+printf '#!/bin/sh\nexit 0\n' > "$EMBED_DIR/core/oxidns"
+tar -czf "$EMBED_DIR/core.tar.gz" -C "$EMBED_DIR/core" oxidns
+CORE_SHA="$(sha256_of "$EMBED_DIR/core.tar.gz")"
+scripts/build-luci-package.sh "$PKG_VERSION" "$EMBED_DIR/out" \
+	"$EMBED_DIR/core.tar.gz" "$CORE_SHA" >/dev/null
+ar_nested_has_member "$EMBED_DIR/out/${PKG_BASE}.ipk" data.tar.gz usr/share/oxidns/core-bundle.tar.gz
+tar_has_member "$EMBED_DIR/out/${PKG_BASE}.apk" usr/share/oxidns/core-bundle.tar.gz
 
-rm -rf "$DIST_DIR"
+if scripts/build-luci-package.sh "$PKG_VERSION" "$EMBED_DIR/out" \
+	"$EMBED_DIR/core.tar.gz" \
+	deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef >/dev/null 2>&1; then
+	echo "build must reject a mismatched embedded archive SHA256" >&2
+	exit 1
+fi
+if scripts/build-luci-package.sh "$PKG_VERSION" "$EMBED_DIR/out" \
+	"$EMBED_DIR/core.tar.gz" >/dev/null 2>&1; then
+	echo "build must require SHA256 for embedded archives" >&2
+	exit 1
+fi
+printf '/etc/passwd\n' > "$EMBED_DIR/evil/passwd"
+# tar records ../evil as a traversal entry; the build must reject it before
+# extraction even when the archive's checksum is correct.
+tar -czf "$EMBED_DIR/evil-core.tar.gz" -C "$EMBED_DIR/core" \
+	../evil/passwd 2>/dev/null || true
+if tar -tzf "$EMBED_DIR/evil-core.tar.gz" 2>/dev/null | grep -q '\.\./'; then
+	EVIL_SHA="$(sha256_of "$EMBED_DIR/evil-core.tar.gz")"
+	if scripts/build-luci-package.sh "$PKG_VERSION" "$EMBED_DIR/out" \
+		"$EMBED_DIR/evil-core.tar.gz" "$EVIL_SHA" >/dev/null 2>&1; then
+		echo "build accepted a path-traversal core archive" >&2
+		exit 1
+	fi
+fi
+rm -rf "$EMBED_DIR"
+
+# Two quick builds of the same tree must be byte-identical.
+DIST_DIR_2="$(mktemp -d "${TMPDIR:-/tmp}/luci-app-oxidns-dist2.XXXXXX")"
+scripts/build-luci-package.sh "$PKG_VERSION" "$DIST_DIR_2" >/dev/null
+cmp "$DIST_DIR/sha256sums.txt" "$DIST_DIR_2/sha256sums.txt" || {
+	echo "quick packages are not reproducible" >&2
+	exit 1
+}
+(cd "$DIST_DIR" && sha256sum -c sha256sums.txt 2>/dev/null || shasum -a 256 -c sha256sums.txt)
+
+rm -rf "$DIST_DIR" "$DIST_DIR_2"

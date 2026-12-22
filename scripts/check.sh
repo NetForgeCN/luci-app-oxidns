@@ -2,18 +2,40 @@
 
 set -eu
 
-node -e "for (const f of ['htdocs/luci-static/resources/view/oxidns/overview.js','htdocs/luci-static/resources/view/oxidns/core.js','htdocs/luci-static/resources/view/oxidns/config.js','htdocs/luci-static/resources/view/oxidns/logs.js','htdocs/luci-static/resources/view/oxidns/settings.js']) new Function(require('fs').readFileSync(f,'utf8'));"
-node -e "for (const f of ['root/usr/share/luci/menu.d/luci-app-oxidns.json','root/usr/share/rpcd/acl.d/luci-app-oxidns.json','root/usr/share/oxidns/targets.json']) JSON.parse(require('fs').readFileSync(f,'utf8'));"
+# Assertions below use paths relative to the package root, so anchor on this
+# file rather than on the caller's cwd (buddycompile runs it from the repo
+# root, and the vendored snapshot also gets checked from elsewhere).
+cd "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+
+# node carries the JS syntax, JSON, PO and pin assertions. A missing tool must
+# never look like a pass, but it must not stop the shell/grep guards either --
+# the snapshot builds are validated on hosts that only have a minimal sh.
+if command -v node >/dev/null 2>&1; then
+	HAVE_NODE=1
+else
+	HAVE_NODE=0
+	echo "SKIP: node not found, JS/JSON/PO assertions will not run" >&2
+fi
+
+if [ "$HAVE_NODE" = 1 ]; then
+node -e "const fs=require('fs'),d='htdocs/luci-static/resources/view/oxidns'; for (const f of fs.readdirSync(d).filter(x=>x.endsWith('.js')).map(x=>d+'/'+x).concat(fs.readdirSync(d+'/parts').filter(x=>x.endsWith('.js')).map(x=>d+'/parts/'+x))) new Function(fs.readFileSync(f,'utf8'));"
+node -e "for (const f of ['root/usr/share/luci/menu.d/luci-app-oxidns.json','root/usr/share/rpcd/acl.d/luci-app-oxidns.json','root/usr/share/oxidns/targets.json','root/usr/share/oxidns/runtime-pins.json']) JSON.parse(require('fs').readFileSync(f,'utf8'));"
 node <<'NODE'
 const fs = require('fs');
 
 const required = new Set();
 for (const file of [
 	'htdocs/luci-static/resources/view/oxidns/overview.js',
-	'htdocs/luci-static/resources/view/oxidns/core.js',
 	'htdocs/luci-static/resources/view/oxidns/config.js',
+	'htdocs/luci-static/resources/view/oxidns/data.js',
 	'htdocs/luci-static/resources/view/oxidns/logs.js',
-	'htdocs/luci-static/resources/view/oxidns/settings.js',
+	'htdocs/luci-static/resources/view/oxidns/modal.js',
+	'htdocs/luci-static/resources/view/oxidns/parts/overview.js',
+	'htdocs/luci-static/resources/view/oxidns/parts/core.js',
+	'htdocs/luci-static/resources/view/oxidns/parts/config.js',
+	'htdocs/luci-static/resources/view/oxidns/parts/settings.js',
+	'htdocs/luci-static/resources/view/oxidns/parts/prewarm.js',
+	'htdocs/luci-static/resources/view/oxidns/parts/hijack.js',
 ]) {
 	const source = fs.readFileSync(file, 'utf8');
 	const re = /_\(\s*(['"])((?:\\.|[^\\])*?)\1\s*\)/g;
@@ -23,9 +45,32 @@ for (const file of [
 }
 
 const menu = JSON.parse(fs.readFileSync('root/usr/share/luci/menu.d/luci-app-oxidns.json', 'utf8'));
+// LuCI looks menu titles up in the same catalogue. A gap silently falls back
+// to English in a Chinese UI, so titles are part of the hard requirement.
 for (const entry of Object.values(menu)) {
 	if (entry.title)
 		required.add(entry.title);
+}
+const menuPaths = Object.keys(menu).filter(k => k !== 'admin/services/oxidns');
+const viewPaths = menuPaths.filter(k => menu[k].hidden !== true);
+if (viewPaths.length !== 4)
+	throw new Error(`expected 4 visible consolidated views, found ${viewPaths.length}: ${viewPaths.join(', ')}`);
+const compatPaths = [
+	'core', 'settings', 'hijack', 'prewarm'
+].map(name => `admin/services/oxidns/${name}`);
+for (const path of compatPaths) {
+	const entry = menu[path];
+	if (!entry || entry.hidden !== true || !entry.action || entry.action.type !== 'view')
+		throw new Error(`missing hidden compatibility route: ${path}`);
+}
+
+const panelDir = 'htdocs/luci-static/resources/view/oxidns/parts';
+const legacyRoute = /L\.url\(['"]admin\/services\/oxidns\/(core|settings|rules|hijack|prewarm)['"]\)/;
+for (const name of fs.readdirSync(panelDir).filter(f => f.endsWith('.js'))) {
+	const source = fs.readFileSync(`${panelDir}/${name}`, 'utf8');
+	const match = source.match(legacyRoute);
+	if (match)
+		throw new Error(`${name}: link to removed top-level route ${match[1]}; use the consolidated view + hash`);
 }
 
 function poIds(file) {
@@ -62,19 +107,1598 @@ NODE
 for script in scripts/po2lmo.mjs scripts/strip-tar-eof.mjs scripts/write-apk-data-tar.mjs scripts/write-ar-archive.mjs; do
 	node --check "$script"
 done
-LMO_DIR="$(mktemp -d "${TMPDIR:-/tmp}/oxidns-lmo-check.XXXXXX")"
-trap 'rm -rf "$LMO_DIR"' EXIT
-for locale in zh_Hans ru; do
-	po_file="po/$locale/oxidns.po"
-	node scripts/po2lmo.mjs "$po_file" "$LMO_DIR/oxidns.$locale.lmo"
-	test -s "$LMO_DIR/oxidns.$locale.lmo"
-	if command -v msgfmt >/dev/null 2>&1; then
-		msgfmt --check "$po_file" -o /dev/null
-	fi
-done
+node scripts/po2lmo.mjs po/zh_Hans/oxidns.po "${TMPDIR:-/tmp}/oxidns.zh-cn.lmo"
+test -s "${TMPDIR:-/tmp}/oxidns.zh-cn.lmo"
+rm -f "${TMPDIR:-/tmp}/oxidns.zh-cn.lmo"
+fi
+if command -v msgfmt >/dev/null 2>&1; then
+	msgfmt --check po/zh_Hans/oxidns.po -o /dev/null
+fi
 sh -n root/usr/libexec/rpcd/luci.oxidns
 sh -n root/etc/init.d/oxidns
+# [CodeMirror] the YAML config panel must use the cmeditor wrapper and the
+# assets must ship. The panel now lives under parts/ so the consolidated
+# Configuration tab can embed it.
+grep -q 'view.oxidns.cmeditor' htdocs/luci-static/resources/view/oxidns/parts/config.js
+grep -q 'cmeditor.defer' htdocs/luci-static/resources/view/oxidns/parts/config.js
+test -s htdocs/luci-static/resources/view/oxidns/cmeditor.js
+test -s htdocs/luci-static/resources/oxidns-codemirror/codemirror.min.js
+test -s htdocs/luci-static/resources/oxidns-codemirror/yaml.min.js
+test -s htdocs/luci-static/resources/oxidns-codemirror/codemirror.min.css
+test -s htdocs/luci-static/resources/oxidns-codemirror/cmtheme.css
+
+# [API credentials] UCI only keeps the legacy fallback; the root-only file is
+# the source of truth. Both callers of `oxidns check/start` must export the
+# credentials: init.d for procd, rpcd for config validate/save and core install.
+grep -q "option api_pass" root/etc/config/oxidns
+test -s root/usr/libexec/oxidns-auth
+sh -n root/usr/libexec/oxidns-auth
+grep -q 'load_api_credentials' root/etc/init.d/oxidns
+grep -q 'load_api_credentials' root/usr/libexec/rpcd/luci.oxidns
+# procd_set_param REPLACES the whole env table on each call, so the two
+# credentials must arrive in a single call. Two calls shipped once and made the
+# core start with OXIDNS_API_PASS only (empty OXIDNS_API_USER), which broke the
+# API for the LuCI page.
+test "$(grep -c 'procd_set_param env' root/etc/init.d/oxidns)" = 1
+grep -q 'procd_set_param env "\$@"' root/etc/init.d/oxidns
+grep -q 'OXIDNS_API_USER=\$API_USER' root/etc/init.d/oxidns
+grep -q 'OXIDNS_API_PASS=\$API_PASS' root/etc/init.d/oxidns
+grep -q 'export OXIDNS_API_USER' root/usr/libexec/rpcd/luci.oxidns
+grep -q 'export OXIDNS_API_PASS' root/usr/libexec/rpcd/luci.oxidns
+# Boot self-heal: missing/unsafe/incomplete credential files must be
+# regenerated before procd builds the env, otherwise a fresh firmware with an
+# unresolvable ${OXIDNS_API_USER}/${OXIDNS_API_PASS} leaves the API/WebUI dead.
+grep -q 'ensure_api_credentials()' root/usr/libexec/oxidns-auth
+grep -q 'auth_random_secret()' root/usr/libexec/oxidns-auth
+grep -q 'auth_random_user()' root/usr/libexec/oxidns-auth
+grep -q 'auth_write_file()' root/usr/libexec/oxidns-auth
+grep -q 'ensure_api_credentials' root/etc/init.d/oxidns
+grep -q 'uci -q delete "$UCI_PACKAGE.$UCI_SECTION.api_pass"' root/usr/libexec/rpcd/luci.oxidns
+grep -q 'api-credentials' htdocs/luci-static/resources/view/oxidns/parts/settings.js
+# [Credential UI] 密码框必须按 LuCI 自带控件渲染：cbi-input-password 星号 +
+# .control-group 里的显示按钮紧随输入框。之前生成/查看凭据用的是明文 input，
+# 一次性密码直接以光文出现在弹窗里。
+SETTINGS=htdocs/luci-static/resources/view/oxidns/parts/settings.js
+grep -q 'function passwordField(input)' "$SETTINGS"
+grep -q 'cbi-input-password' "$SETTINGS"
+grep -q 'cbi-button cbi-button-neutral' "$SETTINGS"
+grep -A1 "passwordField(E('input', {" "$SETTINGS" | grep -q 'oxidns-generated-password'
+grep -A1 "passwordField(E('input', {" "$SETTINGS" | grep -q 'oxidns-revealed-password'
+# 上面这些只能证明函数名和类名还在：输入框可能仍是 type=text，显示按钮可能落在
+# .control-group 外面，保存后 proxy 可能被改回明文。用真实 LuCI 客户端渲染面板、
+# 打开两个凭据弹窗并真的点按钮，断言运行时 DOM。退出码 2 表示缺 jsdom/LUCI_RES，
+# 不能被当成通过。
+if [ -n "${LUCI_RES:-}" ] && command -v node >/dev/null 2>&1; then
+	rc=0
+	node scripts/luci-client-check.mjs || rc=$?
+	case "$rc" in
+		0) echo "ok   node scripts/luci-client-check.mjs" ;;
+		2) echo "SKIP luci-client-check: jsdom or LUCI_RES missing" >&2 ;;
+		*) echo "FAIL node scripts/luci-client-check.mjs" >&2; exit 1 ;;
+	esac
+else
+	echo "skip luci-client-check (export LUCI_RES=... to run it against a real LuCI tree)"
+fi
+grep -q '"credentials_status"' root/usr/share/rpcd/acl.d/luci-app-oxidns.json
+grep -q '"credentials_set"' root/usr/share/rpcd/acl.d/luci-app-oxidns.json
+# [Upstream probe] keep parser, RPC, ACL and both UI entry points wired.
+grep -q 'config_upstreams' root/usr/libexec/rpcd/luci.oxidns
+grep -q ',"ttl":' root/usr/libexec/rpcd/luci.oxidns
+grep -q '"upstream_probe"' root/usr/share/rpcd/acl.d/luci-app-oxidns.json
+grep -q 'upstream-probe' htdocs/luci-static/resources/view/oxidns/logs.js
+grep -q 'upstream-probe' htdocs/luci-static/resources/view/oxidns/parts/overview.js
+# [Full core probe] keep the RPC, ACL and the Logs panel wired together.
+grep -q '"core_probe"' root/usr/libexec/rpcd/luci.oxidns
+grep -q '"core_probe"' root/usr/share/rpcd/acl.d/luci-app-oxidns.json
+grep -q 'core-probe' htdocs/luci-static/resources/view/oxidns/logs.js
+# [Dialogs] every panel must go through the shared modal helper. Native confirm
+# and raw ui.showModal/hideModal calls bypass focus trapping and focus restore.
+# Check each file separately: `grep -q pattern *.js` only proves that ONE of
+# them matched, which is not enough for a package-wide invariant.
+MODAL=htdocs/luci-static/resources/view/oxidns/modal.js
+PANELS=htdocs/luci-static/resources/view/oxidns/parts
+LOGS=htdocs/luci-static/resources/view/oxidns/logs.js
+test -s "$MODAL"
+for panel in "$PANELS"/*.js; do
+	grep -q 'require view\.oxidns\.modal as modal' "$panel" || {
+		echo "$panel: must require the shared modal helper" >&2
+		exit 1
+	}
+done
+if grep -qE 'window\.confirm|ui\.showModal|ui\.hideModal|focusModal' "$PANELS"/*.js "$LOGS"; then
+	echo "panels must use view.oxidns.modal instead of raw or native dialogs" >&2
+	exit 1
+fi
+# LuCI keeps a persistent #modal_overlay and binds its own Escape handler:
+# without consuming the key, closing a dialog also clicks a stale .right button.
+# Promise-based dialogs must settle on every exit path, and the full-screen
+# probe detail must not leave body overflow locked after closing.
+grep -q 'stopPropagation' "$MODAL"
+grep -q 'onDismiss' "$MODAL"
+grep -q 'isOpen' "$MODAL"
+grep -q 'contains(document.activeElement)' "$MODAL"
+grep -q 'contains(document.activeElement)' "$LOGS"
+grep -q 'typeof modal.prevOverflow ===' "$LOGS"
+grep -q 'openProbeDetail' "$LOGS"
+# [Upstream probe parser] Every entry under `upstreams:` may open with any of
+# its keys. Real configs name their upstreams ("- tag: alidns_doh" then
+# "addr:"), so a parser that only looks for "- addr:" silently drops the whole
+# CN/abroad groups and the probe ends up listing just the untagged leftovers --
+# which is exactly how forward_internal (the LAN resolver) became the only row.
+UP_FN="$(awk '/^config_upstreams\(\) \{/{f=1} f{print} f&&/^\}/{exit}' \
+	root/usr/libexec/rpcd/luci.oxidns)"
+PA_FN="$(awk '/^parse_upstream_addr\(\) \{/{f=1} f{print} f&&/^\}/{exit}' \
+	root/usr/libexec/rpcd/luci.oxidns)"
+UP_CFG="$(mktemp)"
+cat > "$UP_CFG" <<'EOF'
+log:
+  level: warn
+plugins:
+  - tag: forward_cn
+    type: forward
+    args:
+      concurrent: 2
+      upstreams:
+        - tag: "alidns_doh"
+          addr: "https://dns.alidns.com/dns-query"
+          bootstrap: "223.5.5.5:53"
+          dial_addr: "223.5.5.5"
+        - tag: "dnspod_udp"
+          addr: "udp://119.29.29.29:53"
+        - addr: "tcp://223.6.6.6:53"
+          bootstrap: "223.5.5.5:53"
+        - { tag: "flow_style", addr: "udp://1.2.3.4:53" }
+  - tag: forward_internal
+    type: forward
+    args:
+      upstreams:
+        - addr: "udp://192.168.1.1:53"
+  - tag: cn_domains
+    type: domain_set
+    args:
+      files:
+        - /etc/oxidns/rules/cn-domains.txt
+EOF
+UP_OUT="$(CONFIG_PATH="$UP_CFG" /bin/sh -c "$UP_FN
+config_upstreams")"
+rm -f "$UP_CFG"
+# Unit separator: a tab would collapse empty fields when `read` uses IFS.
+TAB="$(printf '\037')"
+[ "$(printf '%s\n' "$UP_OUT" | wc -l | tr -d ' ')" = "5" ] || {
+	printf 'config_upstreams must find all five upstreams, got:\n%s\n' "$UP_OUT" >&2
+	exit 1
+}
+printf '%s\n' "$UP_OUT" |
+	grep -qx "forward_cn/alidns_doh${TAB}https://dns.alidns.com/dns-query${TAB}223.5.5.5:53${TAB}223.5.5.5" || {
+	echo "a tag-first upstream lost its name, address, bootstrap or dial_addr" >&2
+	printf '%s\n' "$UP_OUT" >&2
+	exit 1
+}
+printf '%s\n' "$UP_OUT" |
+	grep -qx "forward_cn${TAB}tcp://223.6.6.6:53${TAB}223.5.5.5:53${TAB}" || {
+	echo "an addr-first upstream must use the plugin tag" >&2
+	printf '%s\n' "$UP_OUT" >&2
+	exit 1
+}
+printf '%s\n' "$UP_OUT" |
+	grep -qx "forward_cn/flow_style${TAB}udp://1.2.3.4:53${TAB}${TAB}" || {
+	echo "flow-style upstream entries must be parsed too" >&2
+	printf '%s\n' "$UP_OUT" >&2
+	exit 1
+}
+printf '%s\n' "$UP_OUT" |
+	grep -qx "forward_internal${TAB}udp://192.168.1.1:53${TAB}${TAB}" || {
+	echo "an untagged upstream must keep the plugin tag" >&2
+	printf '%s\n' "$UP_OUT" >&2
+	exit 1
+}
+if printf '%s\n' "$UP_OUT" | grep -q 'cn-domains.txt'; then
+	echo "a rule file must never be reported as an upstream" >&2
+	exit 1
+fi
+# DoQ/DoH3 must be recognised as their own scheme, so the probe can hand them
+# to the core instead of a parse failure or, worse, probing the encrypted
+# endpoint over plain UDP.
+[ "$(/bin/sh -c "$PA_FN
+parse_upstream_addr quic://dns.alidns.com:853" | cut -f1)" = "quic" ] || {
+	echo "parse_upstream_addr must recognise quic://" >&2
+	exit 1
+}
+# [r34] Encrypted upstreams must really be probed. `dig` has no QUIC client and
+# only learned DoH in BIND 9.18, so the rows that used to read "direct probing
+# is not available" -- three DoH endpoints and the DoQ one, i.e. every upstream
+# that actually carries traffic -- have to be answered now: DoH through
+# `dig +https=<path>`, DoQ/DoH3 through the core's own `oxidns probe upstream`,
+# with the core also re-checking a dig failure that is more likely a client
+# limitation than a dead upstream. The real functions are driven against stubbed
+# dig/oxidns/jsonfilter, so a wrong flag or a dropped fallback fails here instead
+# of on a router.
+if [ "$HAVE_NODE" = 1 ]; then
+	PR_TMP="$(mktemp -d)"
+	trap 'rm -rf "$PR_TMP"' EXIT
+	mkdir -p "$PR_TMP/bin"
+	STUB_LOG="$PR_TMP/calls"
+	DIG_STUB_OUT="$PR_TMP/dig-ok.txt"
+	CORE_STUB_OK="$PR_TMP/core-ok.json"
+	CORE_STUB_DOWN="$PR_TMP/core-down.json"
+	export STUB_LOG DIG_STUB_OUT CORE_STUB_OK CORE_STUB_DOWN
+
+	# jsonfilter stand-in: same -i/-e contract, evaluated for real, so a wrong
+	# expression cannot pass as a hit.
+	cat >"$PR_TMP/bin/jsonfilter" <<'EOF'
+#!/bin/sh
+file=''
+expr=''
+while [ $# -gt 0 ]; do
+	case "$1" in
+		-i) file="$2"; shift 2 ;;
+		-e) expr="$2"; shift 2 ;;
+		*) shift ;;
+	esac
+done
+exec node -e '
+const fs = require("fs");
+const doc = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+let cur = doc;
+for (const step of process.argv[2].replace(/^@/, "").split(".").filter(Boolean)) {
+	const parts = step.match(/^([^\[\]]*)((?:\[\d+\])*)$/);
+	if (!parts) { cur = undefined; break; }
+	if (parts[1]) cur = cur == null ? undefined : cur[parts[1]];
+	for (const i of (parts[2].match(/\d+/g) || [])) cur = cur == null ? undefined : cur[Number(i)];
+}
+process.stdout.write((cur === undefined || cur == null ? "null" : String(cur)) + "\n");
+' "$file" "$expr"
+EOF
+	cat >"$PR_TMP/bin/dig" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >>"$STUB_LOG.dig"
+case "${DIG_STUB:-ok}" in
+	ok) cat "$DIG_STUB_OUT" ;;
+	noaddr) echo "dig: couldn't get address for 'dns.google': not found" >&2; exit 9 ;;
+	timeout)
+		echo ';; connection timed out; no servers could be reached' >&2
+		exit 9
+		;;
+	nohttps) echo "dig: unrecognized option: +https=/dns-query" >&2; exit 1 ;;
+esac
+EOF
+	cat >"$PR_TMP/bin/oxidns" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >>"$STUB_LOG.core"
+case "${CORE_STUB:-reachable}" in
+	reachable) cat "$CORE_STUB_OK" ;;
+	unreachable) cat "$CORE_STUB_DOWN" ;;
+	fallback)
+		# First call uses the pinned IP and times out; the retry without
+		# dial_addr reaches the same host through bootstrap/system resolution.
+		if [ "$(wc -l <"$STUB_LOG.core" 2>/dev/null | awk '{ print $1 + 0 }')" -le 1 ]; then
+			cat "$CORE_STUB_DOWN"
+		else
+			cat "$CORE_STUB_OK"
+		fi
+		;;
+	oldcore) echo "error: unrecognized subcommand 'probe'" >&2; exit 2 ;;
+	panic)
+		echo "thread 'main' panicked at src/infra/network/upstream/probe.rs:1110:27:" >&2
+		echo 'attempt to divide by zero' >&2
+		exit 101
+		;;
+esac
+EOF
+	chmod +x "$PR_TMP/bin/jsonfilter" "$PR_TMP/bin/dig" "$PR_TMP/bin/oxidns"
+
+	cat >"$DIG_STUB_OUT" <<'EOF'
+;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 43820
+;; ANSWER SECTION:
+baidu.com.		211	IN	A	124.237.177.164
+baidu.com.		211	IN	A	110.242.74.102
+
+;; Query time: 7 msec
+;; SERVER: 223.5.5.5#443(dns.alidns.com) (HTTPS)
+EOF
+	cat >"$CORE_STUB_OK" <<'EOF'
+{
+  "target": {
+    "address": "quic://dns.alidns.com:853",
+    "protocol": "doq",
+    "server_name": "dns.alidns.com",
+    "port": 853,
+    "resolved_ip": "223.5.5.5",
+    "resolution_source": "bootstrap",
+    "uses_bootstrap": true,
+    "resolution_error": null
+  },
+  "query": { "qname": "baidu.com.", "qtype": "A" },
+  "timeout_ms": 2000,
+  "serial": {
+    "verdict": "reachable",
+    "total_queries": 1,
+    "success_count": 1,
+    "failure_count": 0,
+    "average_latency_ms": 14,
+    "results": [
+      {
+        "index": 0, "query_name": "baidu.com.", "query_id": 16384, "ok": true,
+        "latency_ms": 14, "response_id": 16384, "rcode": "NoError",
+        "answer_count": 4, "authoritative": false, "truncated": false,
+        "recursion_available": true, "error_kind": null, "error": null
+      }
+    ],
+    "errors": []
+  },
+  "pipeline": { "verdict": "supported", "applicable": true }
+}
+EOF
+	cat >"$CORE_STUB_DOWN" <<'EOF'
+{
+  "target": {
+    "address": "quic://dns.alidns.com:853",
+    "protocol": "doq",
+    "server_name": "dns.alidns.com",
+    "port": 853,
+    "resolved_ip": "223.5.5.5",
+    "resolution_source": "bootstrap",
+    "uses_bootstrap": true,
+    "resolution_error": null
+  },
+  "query": { "qname": "baidu.com.", "qtype": "A" },
+  "timeout_ms": 2000,
+  "serial": {
+    "verdict": "unreachable",
+    "total_queries": 1,
+    "success_count": 0,
+    "failure_count": 1,
+    "average_latency_ms": 2001,
+    "results": [
+      {
+        "index": 0, "query_name": "baidu.com.", "query_id": 16384, "ok": false,
+        "latency_ms": null, "response_id": null, "rcode": null,
+        "answer_count": null, "authoritative": false, "truncated": false,
+        "recursion_available": false, "error_kind": "query",
+        "error": "DNS query timeout after 2s"
+      }
+    ],
+    "errors": []
+  },
+  "pipeline": { "verdict": "unsupported", "applicable": false }
+}
+EOF
+
+	HARNESS="$PR_TMP/harness"
+	{
+		echo '#!/bin/sh'
+		echo 'set -eu'
+		echo 'TMP_ROOT="$1"; OXIDNS_BIN="$2"; PERSIST_BIN="$TMP_ROOT/absent-core"; shift 2'
+		for fn in json_escape_stream json_string json_bool parse_upstream_addr \
+			normalize_bootstrap_addr valid_dial_addr core_probe_bin \
+			probe_json_field core_probe_upstream dig_probe \
+			probe_upstream_one; do
+			awk -v name="$fn" '
+				index($0, name "() {") == 1 { f = 1 }
+				f { print }
+				f && /^\}$/ { exit }
+			' root/usr/libexec/rpcd/luci.oxidns
+		done
+		echo 'probe_upstream_one "$1" "$2" "$3" "$4" "$5" "$6"'
+		echo 'echo'
+	} >"$HARNESS"
+
+	run_probe() {
+		rm -f "$STUB_LOG.dig" "$STUB_LOG.core" "$PR_TMP/out" "$PR_TMP/err"
+		PATH="$PR_TMP/bin:$PATH" DIG_STUB="$1" CORE_STUB="$2" sh "$HARNESS" \
+			"$PR_TMP" "${6:-$PR_TMP/bin/oxidns}" "$3" "$4" "$5" baidu.com A "${7:-}" \
+			>"$PR_TMP/out" 2>"$PR_TMP/err" || {
+			echo "probe_upstream_one crashed for $4:" >&2
+			cat "$PR_TMP/err" >&2
+			exit 1
+		}
+	}
+	expect_out() {
+		grep -qF "$1" "$PR_TMP/out" || {
+			printf 'upstream probe: %s\n' "$2" >&2
+			cat "$PR_TMP/out" >&2
+			exit 1
+		}
+	}
+	expect_call() {
+		grep -qF -- "$2" "$STUB_LOG.$1" 2>/dev/null || {
+			printf 'upstream probe: %s (%s never saw %s)\n' "$3" "$1" "$2" >&2
+			cat "$STUB_LOG.$1" 2>/dev/null >&2 || true
+			exit 1
+		}
+	}
+	expect_no_call() {
+		[ ! -f "$STUB_LOG.$1" ] || {
+			printf 'upstream probe: %s\n' "$2" >&2
+			cat "$STUB_LOG.$1" >&2
+			exit 1
+		}
+	}
+
+	# DoH: the answer must come from dig's DoH mode, no core involvement.
+	run_probe ok reachable forward_cn/alidns_doh 'https://dns.alidns.com/dns-query' '223.5.5.5:53'
+	expect_out '"status":"ok"' 'a DoH upstream must be probed, not called unsupported'
+	expect_out '"answer":"124.237.177.164"' 'a DoH answer must come from dig'
+	expect_out '"ttl":"211"' 'a DoH TTL must come from dig'
+	expect_out '"via":"dig"' 'the probe path must be reported'
+	expect_out '"raw":' 'the full dig output must be kept for Details'
+	expect_call dig '+https=/dns-query' 'DoH must be probed with the endpoint path'
+	expect_no_call core 'dig can speak DoH, the core must not be spawned'
+
+	# A self-hosted endpoint keeps its own path and port.
+	run_probe ok reachable forward_abroad/selfhosted 'https://dns.example.net:8443/resolve?ct=application/dns-message' ''
+	expect_call dig '+https=/resolve' 'a custom DoH path must be used, not /dns-query'
+	expect_call dig '-p 8443' 'a custom DoH port must be used'
+
+	# DoQ: nothing but the core can speak QUIC.
+	run_probe ok reachable forward_cn/alidns_doq 'quic://dns.alidns.com:853' '223.5.5.5'
+	expect_out '"status":"ok"' 'a DoQ upstream must be probed by the core'
+	expect_out '"latency_ms":"14"' 'the core probe latency must reach the table'
+	expect_out 'core probe: 4 answer(s) via 223.5.5.5' 'the core verdict must explain the empty answer'
+	expect_call core 'probe upstream quic://dns.alidns.com:853' 'DoQ must be handed to the core probe'
+	expect_call core '--bootstrap 223.5.5.5:53' 'a bare bootstrap address must gain :53'
+	expect_no_call dig 'DoQ must never be probed over UDP'
+	# dial_addr from config.yaml pins the connection IP while the hostname
+	# stays in the URL for TLS SNI; the wrapper must pass it to the core.
+	run_probe ok reachable forward_cn/alidns_doq 'quic://dns.alidns.com:853' '' \
+		"$PR_TMP/bin/oxidns" '223.5.5.5'
+	expect_call core '--dial-addr 223.5.5.5' 'the config dial_addr must reach the core'
+	expect_out '"dial_addr":"223.5.5.5"' 'the report must show the pinned IP'
+
+	run_probe ok unreachable forward_cn/alidns_doq 'quic://dns.alidns.com:853' ''
+	expect_out '"status":"error"' 'an unreachable DoQ upstream must be reported as failed'
+	expect_out 'DNS query timeout after 2s' 'the core error must be shown, not a generic message'
+
+	# A core too old for `probe`, and a core that dies on an unresolvable host
+	# (1.7.1 divides by zero) must both stay explainable.
+	run_probe ok oldcore forward_cn/alidns_doq 'quic://dns.alidns.com:853' ''
+	expect_out '"status":"unsupported"' 'a core without `probe` must be reported as unsupported'
+	expect_out 'OxiDNS 1.7.1 or newer is required' 'the unsupported reason must name the requirement'
+	run_probe ok panic forward_abroad/x 'quic://no-such-host.invalid:853' ''
+	expect_out 'crashed while resolving the upstream host' 'a core panic must not be reported as a dead upstream'
+
+	# dig and DoT/DoH disagree: the core arbitrates instead of a false negative.
+	run_probe noaddr reachable forward_abroad/google_dot 'tls://dns.google:853' '223.5.5.5:53'
+	expect_out '"status":"ok"' 'a system-resolver failure must be re-checked by the core'
+	expect_out 'dig said:' 'the disagreement must be visible'
+	# A literal address that times out is a real failure: re-probing it with
+	# the core would only cost another timeout and report the same thing.
+	run_probe timeout reachable forward_abroad/literal 'tls://1.1.1.1:853' ''
+	expect_out '"status":"error"' 'a literal-IP timeout must stay a failure'
+	expect_out 'connection timed out' 'the dig message must be shown, not a generic one'
+	expect_no_call core 'a literal-IP timeout must not be re-probed'
+	# …and a dig without DoH support falls back to the core too.
+	run_probe nohttps reachable forward_cn/alidns_doh 'https://dns.alidns.com/dns-query' ''
+	expect_out '"status":"ok"' 'a dig without +https must fall back to the core'
+	expect_call core 'probe upstream https://dns.alidns.com/dns-query' 'the fallback must probe the real endpoint'
+
+	# Plain transports keep their dig path (answers, TTL, no core spawn), and a
+	# missing core only degrades what dig cannot speak.
+	run_probe ok reachable forward_internal 'udp://192.168.1.1:53' ''
+	expect_out '"answer":"124.237.177.164"' 'a UDP upstream keeps dig answers'
+	expect_no_call core 'a UDP upstream must not spawn the core'
+	run_probe ok reachable forward_cn/alidns_doq 'quic://dns.alidns.com:853' '' "$PR_TMP/absent-core"
+	expect_out 'the core is not installed' 'a missing core must be named as the reason'
+	run_probe ok reachable forward_internal 'socks5://127.0.0.1:1080' ''
+	expect_out 'proxy settings, not DNS endpoints' 'a socks5 entry is not a DNS endpoint'
+
+	# The full core probe must report BOTH stages and honour the config's
+	# dial_addr / bootstrap / outbound instead of re-resolving the hostname.
+	FULL_HARNESS="$PR_TMP/full-harness"
+	{
+		echo '#!/bin/sh'
+		echo 'set -eu'
+		echo 'TMP_ROOT="$1"; OXIDNS_BIN="$2"; CONFIG_PATH="$3"; PERSIST_BIN="$TMP_ROOT/absent-core"; shift 3'
+		for fn in json_escape_stream json_string json_bool normalize_bootstrap_addr \
+			valid_dial_addr core_probe_bin probe_json_field parse_upstream_addr \
+			dig_probe core_probe_full_attempt core_probe_full_one; do
+			awk -v name="$fn" '
+				index($0, name "() {") == 1 { f = 1 }
+				f { print }
+				f && /^\}$/ { exit }
+			' root/usr/libexec/rpcd/luci.oxidns
+		done
+		echo 'core_probe_full_one "$1" "$2" "$3" "$4" "$5" baidu.com A "${6:-5s}"'
+	} >"$FULL_HARNESS"
+	rm -f "$STUB_LOG.core" "$PR_TMP/full-out" "$PR_TMP/full-err"
+	PATH="$PR_TMP/bin:$PATH" DIG_STUB=ok CORE_STUB=reachable sh "$FULL_HARNESS" \
+		"$PR_TMP" "$PR_TMP/bin/oxidns" "$PR_TMP/cfg.yaml" \
+		'quic://dns.alidns.com:853' 'forward_cn/alidns_doq' '223.5.5.5' \
+		'223.5.5.5:53' 'direct' >"$PR_TMP/full-out" 2>"$PR_TMP/full-err" || {
+		echo "core_probe_full_one crashed:" >&2
+		cat "$PR_TMP/full-err" >&2
+		exit 1
+	}
+	for expect in '"status":"ok"' '"serial_verdict":"reachable"' \
+		'"pipeline_verdict":"supported"' '"pipeline_applicable":true' \
+		'"resolved_ip":"223.5.5.5"' '"rcode":"NoError"' \
+		'"answer_ips":[]' '"report":' '"recommendation":'; do
+		grep -qF "$expect" "$PR_TMP/full-out" || {
+			printf 'full core probe: missing %s\n' "$expect" >&2
+			cat "$PR_TMP/full-out" >&2
+			exit 1
+		}
+	done
+	for expect in '--dial-addr 223.5.5.5' '--outbound direct' \
+		'--timeout 5s' '--pipeline-concurrency 4'; do
+		grep -qF -- "$expect" "$STUB_LOG.core" || {
+			printf 'full core probe: core never saw %s\n' "$expect" >&2
+			cat "$STUB_LOG.core" >&2
+			exit 1
+		}
+	done
+	# A stale dial_addr must not be reported as a dead upstream when the same
+	# host answers without the pin. The retry has to be explicit in the report.
+	rm -f "$STUB_LOG.core" "$PR_TMP/full-out" "$PR_TMP/full-err"
+	PATH="$PR_TMP/bin:$PATH" DIG_STUB=ok CORE_STUB=fallback sh "$FULL_HARNESS" \
+		"$PR_TMP" "$PR_TMP/bin/oxidns" "$PR_TMP/cfg.yaml" \
+		'https://doh.pub/dns-query' 'forward_cn/dnspod_doh' '119.29.29.29' \
+		'223.5.5.5:53' '' '10s' >"$PR_TMP/full-out" 2>"$PR_TMP/full-err" || {
+		echo "core_probe_full_one fallback crashed:" >&2
+		cat "$PR_TMP/full-err" >&2
+		exit 1
+	}
+	for expect in '"status":"ok"' '"fallback_dial":"119.29.29.29"' \
+		'"answer_ips":["124.237.177.164","110.242.74.102"]'; do
+		grep -qF "$expect" "$PR_TMP/full-out" || {
+			printf 'fallback probe: missing %s\n' "$expect" >&2
+			cat "$PR_TMP/full-out" >&2
+			exit 1
+		}
+	done
+	[ "$(wc -l <"$STUB_LOG.core" | awk '{ print $1 + 0 }')" = 2 ] || {
+		echo 'fallback probe: expected exactly two core calls' >&2
+		cat "$STUB_LOG.core" >&2
+		exit 1
+	}
+	grep -qF -- '--dial-addr 119.29.29.29' "$STUB_LOG.core" || {
+		echo 'fallback probe: first call lost the pinned IP' >&2
+		exit 1
+	}
+	grep -qF -- '--timeout 10s' "$STUB_LOG.core" || {
+		echo 'fallback probe: the chosen timeout was ignored' >&2
+		exit 1
+	}
+	case "$(sed -n '2p' "$STUB_LOG.core")" in
+		*--dial-addr*) echo 'fallback probe: retry still pinned the stale IP' >&2; exit 1 ;;
+	esac
+	echo "ok   upstream probe behaviour (r34)"
+fi
+
+# In-process reload: the core API path must exist, must read its listen
+# address from config.yaml, must send Basic Auth via a 0600 curl config (never
+# argv), must poll /api/reload/status and must be offered as a separate RPC.
+RL_FN="$(awk '/^core_api_reload\(\) \{/{f=1} f{print} f&&/^\}/{exit}' \
+	root/usr/libexec/rpcd/luci.oxidns)"
+for RL_STEP in '-X POST' 'api/reload/status' '-K "$AR_AUTH"' \
+	'chmod 600 "$AR_AUTH"' 'last_started_ms' 'last_completed_ms' \
+	'AR_BEFORE_COMPLETED' 'AR_SUCCESS" != "$AR_COMPLETED' 'last_error' \
+	'AR_HTTP" != "202' 'AR_HTTP" != "200'; do
+	printf '%s\n' "$RL_FN" | grep -qF -- "$RL_STEP" || {
+		echo "core_api_reload lost step: $RL_STEP" >&2
+		exit 1
+	}
+done
+for RL_GUARD in 'service_reload' '"service_reload":{}'; do
+	grep -qF "$RL_GUARD" root/usr/libexec/rpcd/luci.oxidns || {
+		echo "service_reload RPC registration was lost" >&2
+		exit 1
+	}
+done
+awk '/^emit_config_save\(\) \{/{f=1} f{print} f&&/^\}/{exit}' \
+	root/usr/libexec/rpcd/luci.oxidns | grep -qF 'core_api_reload' || {
+	echo "config_save must prefer the in-process reload" >&2
+	exit 1
+}
+echo "ok   in-process reload via core API"
+if grep -q 'credentials_set.*api_pass' root/usr/libexec/rpcd/luci.oxidns; then
+	echo "credentials_set must never write the password back into UCI" >&2
+	exit 1
+fi
+# Random credential generation must survive a minimal firmware without
+# openssl, coreutils base64 or coreutils od. OpenWrt 25.12's busybox builds
+# NONE of those three (no od applet, no base64 applet) and no openssl package
+# is installed, so the only branch that actually runs on a stock image is the
+# dd + tr loop. The first three steps are optional shortcuts for hosts that
+# happen to have them; the last one is mandatory.
+CRED_FN="$(awk '/^credentials_random_secret\(\) \{/{f=1} f{print} f&&/^\}/{exit}' \
+	root/usr/libexec/rpcd/luci.oxidns)"
+for CRED_STEP in 'command -v openssl' 'command -v base64' 'command -v od' 'dd if=/dev/urandom'; do
+	printf '%s\n' "$CRED_FN" | grep -qF "$CRED_STEP" || {
+		echo "credentials_random_secret lost fallback step: $CRED_STEP" >&2
+		exit 1
+	}
+done
+# String presence is not enough: an `if/elif/else` chain keeps all three
+# strings yet returns empty when the first tool exists but fails. Exercise the
+# real function in two hostile PATHs and require a non-empty secret each time.
+CRED_TMP="$(mktemp -d)"
+# Case 1: openssl is present but `rand -base64` fails -> must fall through.
+mkdir -p "$CRED_TMP/broken"
+printf '%s\n' '#!/bin/sh' 'exit 1' > "$CRED_TMP/broken/openssl"
+chmod 755 "$CRED_TMP/broken/openssl"
+CRED_OUT="$(PATH="$CRED_TMP/broken:$PATH" /bin/sh -c "$CRED_FN
+credentials_random_secret")" || CRED_OUT=''
+[ "${#CRED_OUT}" -ge 8 ] || {
+	echo "credentials_random_secret returned empty when openssl rand fails" >&2
+	rm -rf "$CRED_TMP"
+	exit 1
+}
+# Case 2: stock OpenWrt 25.12 -- busybox has NO od applet, NO base64 applet and
+# the image ships no openssl binary. Only dd, tr and cut remain, so this is the
+# configuration that actually runs on a real 25.12 device.
+#
+# dd is stubbed with a fixed byte stream instead of /dev/urandom: the point of
+# this check is that the busybox-only branch is reachable and yields a full
+# 32-character secret, and some CI/sandbox environments block /dev/urandom
+# reads. The real /dev/urandom path is covered by the device build.
+mkdir -p "$CRED_TMP/minimal"
+printf '%s\n' '#!/bin/sh' \
+	'printf "abcdefghijklmnopqrstuvwxyzABCDEFGHIJ"' \
+	> "$CRED_TMP/minimal/dd"
+chmod 755 "$CRED_TMP/minimal/dd"
+for CRED_TOOL in tr cut; do
+	CRED_ABS="$(command -v "$CRED_TOOL" 2>/dev/null || true)"
+	[ -n "$CRED_ABS" ] && ln -s "$CRED_ABS" "$CRED_TMP/minimal/$CRED_TOOL"
+done
+CRED_OUT="$(PATH="$CRED_TMP/minimal" /bin/sh -c "$CRED_FN
+credentials_random_secret")" || CRED_OUT=''
+[ "${#CRED_OUT}" -eq 32 ] || {
+	echo "credentials_random_secret returned '${CRED_OUT}' (len ${#CRED_OUT}) with only dd/tr/cut (stock 25.12 busybox)" >&2
+	rm -rf "$CRED_TMP"
+	exit 1
+}
+rm -rf "$CRED_TMP"
+# [credential boot self-heal] Exercise the real boot path with the real shared
+# library: no file, partial file and unsafe mode must all end in a complete
+# 0600 pair; a complete safe pair must be left byte-for-byte untouched.
+AUTH_ENSURE_FN="$(awk '/^ensure_api_credentials\(\) \{/{f=1} f{print} f&&/^\}/{exit}' \
+	root/usr/libexec/oxidns-auth)"
+for ENSURE_STEP in 'load_api_credentials' 'auth_random_user' 'auth_random_secret' \
+	'auth_valid_user' 'auth_valid_pass' 'auth_write_file'; do
+	printf '%s\n' "$AUTH_ENSURE_FN" | grep -qF "$ENSURE_STEP" || {
+		echo "ensure_api_credentials lost step: $ENSURE_STEP" >&2
+		exit 1
+	}
+done
+ENSURE_TMP="$(mktemp -d)"
+cat > "$ENSURE_TMP/harness.sh" <<'EOF'
+#!/bin/sh
+set -eu
+. "$AUTH_LIB"
+case "$1" in
+	write) ensure_api_credentials ;;
+	read) load_api_credentials ;;
+esac
+printf 'user=%s\npass=%s\npresent=%s\nsafe=%s\n' \
+	"$API_USER" "$API_PASS" "$AUTH_FILE_PRESENT" "$AUTH_FILE_SAFE"
+EOF
+chmod 755 "$ENSURE_TMP/harness.sh"
+ENSURE_LIB="$PWD/root/usr/libexec/oxidns-auth"
+ENSURE_FILE="$ENSURE_TMP/api-auth.env"
+export AUTH_LIB="$ENSURE_LIB" OXIDNS_AUTH_FILE="$ENSURE_FILE"
+ensured="$("$ENSURE_TMP/harness.sh" write)"
+printf '%s\n' "$ensured" | grep -q '^user=op_[A-Za-z0-9]\{8\}$' || {
+	echo "ensure_api_credentials produced bad username: $ensured" >&2
+	rm -rf "$ENSURE_TMP"
+	exit 1
+}
+printf '%s\n' "$ensured" | grep -q '^pass=[A-Za-z0-9]\{32\}$' || {
+	echo "ensure_api_credentials produced bad password length: $ensured" >&2
+	rm -rf "$ENSURE_TMP"
+	exit 1
+}
+printf '%s\n' "$ensured" | grep -q '^safe=1$' || {
+	echo "ensure_api_credentials did not create a safe credential file" >&2
+	rm -rf "$ENSURE_TMP"
+	exit 1
+}
+perms="$(ls -l "$ENSURE_FILE" | cut -c1-10)"
+[ "$perms" = '-rw-------' ] || {
+	echo "ensure_api_credentials wrote mode $perms (want -rw-------)" >&2
+	rm -rf "$ENSURE_TMP"
+	exit 1
+}
+first_content="$(cat "$ENSURE_FILE")"
+again="$("$ENSURE_TMP/harness.sh" write)"
+[ "$(cat "$ENSURE_FILE")" = "$first_content" ] || {
+	echo "ensure_api_credentials rewrote a valid credential pair" >&2
+	rm -rf "$ENSURE_TMP"
+	exit 1
+}
+printf 'OXIDNS_API_USER=%s\n' "$(printf '%s\n' "$first_content" | sed -n "s/^OXIDNS_API_USER='//p" | tr -d "'")" > "$ENSURE_FILE"
+chmod 600 "$ENSURE_FILE"
+partial="$("$ENSURE_TMP/harness.sh" write)"
+printf '%s\n' "$partial" | grep -q '^pass=[A-Za-z0-9]\{32\}$' || {
+	echo "ensure_api_credentials did not repair a partial pair" >&2
+	rm -rf "$ENSURE_TMP"
+	exit 1
+}
+chmod 644 "$ENSURE_FILE"
+loose="$("$ENSURE_TMP/harness.sh" write)"
+printf '%s\n' "$loose" | grep -q '^safe=1$' || {
+	echo "ensure_api_credentials did not repair unsafe file mode" >&2
+	rm -rf "$ENSURE_TMP"
+	exit 1
+}
+[ "$(ls -l "$ENSURE_FILE" | cut -c1-10)" = '-rw-------' ] || {
+	echo "ensure_api_credentials left an unsafe file mode" >&2
+	rm -rf "$ENSURE_TMP"
+	exit 1
+}
+rm -rf "$ENSURE_TMP"
+# The boot helper's random generator must use the same busybox-only fallback
+# as the UI generator: stock 25.12 has no openssl/base64/od applet.
+AUTH_SECRET_FN="$(awk '/^auth_random_secret\(\) \{/{f=1} f{print} f&&/^\}/{exit}' \
+	root/usr/libexec/oxidns-auth)"
+BOOT_SECRET_TMP="$(mktemp -d)"
+mkdir -p "$BOOT_SECRET_TMP/bin"
+printf '%s\n' '#!/bin/sh' \
+	'printf "abcdefghijklmnopqrstuvwxyzABCDEFGHIJ"' \
+	> "$BOOT_SECRET_TMP/bin/dd"
+chmod 755 "$BOOT_SECRET_TMP/bin/dd"
+for BOOT_TOOL in tr cut; do
+	BOOT_ABS="$(command -v "$BOOT_TOOL" 2>/dev/null || true)"
+	[ -n "$BOOT_ABS" ] && ln -s "$BOOT_ABS" "$BOOT_SECRET_TMP/bin/$BOOT_TOOL"
+done
+BOOT_SECRET_OUT="$(PATH="$BOOT_SECRET_TMP/bin" /bin/sh -c "$AUTH_SECRET_FN
+auth_random_secret")" || BOOT_SECRET_OUT=''
+[ "${#BOOT_SECRET_OUT}" -eq 32 ] || {
+	echo "auth_random_secret returned '${BOOT_SECRET_OUT}' (len ${#BOOT_SECRET_OUT}) with only dd/tr/cut" >&2
+	rm -rf "$BOOT_SECRET_TMP"
+	exit 1
+}
+rm -rf "$BOOT_SECRET_TMP"
+unset AUTH_LIB OXIDNS_AUTH_FILE
+# [credential file mode] Stock OpenWrt busybox has no stat applet at all, so a
+# stat-only mode check returns empty -> file_safe:false -> generate/reveal fail.
+# The package depends on coreutils-stat so a real stat is present on a normal
+# build; auth_file_mode ALSO keeps an `ls -ld` fallback for stripped images and
+# must still fail closed on loose modes.
+grep -q '+coreutils-stat' Makefile || {
+	echo "LUCI_DEPENDS must include +coreutils-stat for the credential mode check" >&2
+	exit 1
+}
+# The shipped config reads /usr/share/v2ray/{geoip,geosite}.dat through
+# file-backed providers; a missing file aborts the whole resolver. A standalone
+# install must therefore pull both data packages, not just the firmware kit.
+for dep in v2ray-geoip v2ray-geosite; do
+	grep -q "+$dep" Makefile || {
+		echo "LUCI_DEPENDS must include +$dep for the shipped geo providers" >&2
+		exit 1
+	}
+done
+AUTH_MODE_FN="$(awk '/^auth_file_mode\(\) \{/{f=1} f{print} f&&/^\}/{exit}' \
+	root/usr/libexec/oxidns-auth)"
+MODE_TMP="$(mktemp -d)"
+mkdir -p "$MODE_TMP/bin"
+# A stat that exists but fails forces the ls -ld fallback (same branch as a
+# missing stat applet), while letting ls/grep come from the normal PATH.
+printf '%s\n' '#!/bin/sh' 'exit 1' > "$MODE_TMP/bin/stat"
+chmod 755 "$MODE_TMP/bin/stat"
+printf 'credential\n' > "$MODE_TMP/auth.env"
+chmod 600 "$MODE_TMP/auth.env"
+MODE_OUT="$(PATH="$MODE_TMP/bin:$PATH" /bin/sh -c "$AUTH_MODE_FN
+auth_file_mode \"$MODE_TMP/auth.env\"")" || MODE_OUT=''
+[ "$MODE_OUT" = '600' ] || {
+	echo "auth_file_mode returned '$MODE_OUT' (expected 600) with no stat applet" >&2
+	rm -rf "$MODE_TMP"
+	exit 1
+}
+chmod 644 "$MODE_TMP/auth.env"
+MODE_OUT="$(PATH="$MODE_TMP/bin:$PATH" /bin/sh -c "$AUTH_MODE_FN
+auth_file_mode \"$MODE_TMP/auth.env\"")" || MODE_OUT=''
+[ -z "$MODE_OUT" ] || {
+	echo "auth_file_mode accepted a world-readable file without stat" >&2
+	rm -rf "$MODE_TMP"
+	exit 1
+}
+rm -rf "$MODE_TMP"
+# BSD/macOS ls appends '@' for xattrs and SELinux-enabled GNU ls appends '.';
+# both are harmless. An ACL '+' must still fail closed. Feed the fallback a
+# fake ls so this is testable on any host, including macOS.
+MARK_TMP="$(mktemp -d)"
+mkdir -p "$MARK_TMP/bin"
+printf '%s\n' '#!/bin/sh' 'exit 1' > "$MARK_TMP/bin/stat"
+cat > "$MARK_TMP/bin/ls" <<'EOF'
+#!/bin/sh
+printf '%s 1 root root 0 Jan 1 00:00 credential\n' "$FAKE_LS_MODE"
+EOF
+chmod 755 "$MARK_TMP/bin/stat" "$MARK_TMP/bin/ls"
+printf 'credential\n' > "$MARK_TMP/auth.env"
+for MARK_MODE in '-rw-------@' '-rw-------.' '-r--------@' '-rw-------+'; do
+	MODE_OUT="$(PATH="$MARK_TMP/bin:$PATH" FAKE_LS_MODE="$MARK_MODE" /bin/sh -c "$AUTH_MODE_FN
+auth_file_mode \"$MARK_TMP/auth.env\"")" || MODE_OUT=''
+	case "$MARK_MODE" in
+		-r--------@) MARK_WANT='400' ;;
+		-rw-------+) MARK_WANT='' ;;
+		*) MARK_WANT='600' ;;
+	esac
+	[ "$MODE_OUT" = "$MARK_WANT" ] || {
+		echo "auth_file_mode returned '$MODE_OUT' for '$MARK_MODE' (expected '$MARK_WANT')" >&2
+		rm -rf "$MARK_TMP"
+		exit 1
+	}
+done
+rm -rf "$MARK_TMP"
+# [var symlink] OpenWrt mounts /var -> /tmp, so readlink -f rewrites the
+# canonical /var/lib/oxidns into /tmp/lib/oxidns. resolved_path must fold that
+# back or settings/config saves fail with invalid_working_dir / invalid_config_path.
+RESOLVED_FN="$(awk '/^resolved_path\(\) \{/{f=1} f{print} f&&/^\}/{exit}' \
+	root/usr/libexec/rpcd/luci.oxidns)"
+PARENT_FN="$(awk '/^path_has_parent_ref\(\) \{/{f=1} f{print} f&&/^\}/{exit}' \
+	root/usr/libexec/rpcd/luci.oxidns)"
+printf '%s\n' "$RESOLVED_FN" | grep -qF '/tmp/lib/oxidns' || {
+	echo "resolved_path lost the /var -> /tmp symlink fold" >&2
+	exit 1
+}
+FOLD_TMP="$(mktemp -d)"
+mkdir -p "$FOLD_TMP/bin"
+# A readlink stub that reports the physical /tmp path; real grep etc. stay on
+# the normal PATH. resolved_path must fold /tmp/lib/oxidns back to /var.
+printf '%s\n' '#!/bin/sh' '[ "$1" = "-f" ] || exit 1' \
+	'case "$2" in' \
+	'  /var/lib/oxidns) printf "/tmp/lib/oxidns\\n" ;;' \
+	'  /var/lib/oxidns/*) printf "/tmp/lib/oxidns/%s\\n" "${2#/var/lib/oxidns/}" ;;' \
+	'  *) printf "%s\\n" "$2" ;;' \
+	'esac' > "$FOLD_TMP/bin/readlink"
+chmod 755 "$FOLD_TMP/bin/readlink"
+FOLD_OUT="$(PATH="$FOLD_TMP/bin:$PATH" /bin/sh -c "$PARENT_FN
+$RESOLVED_FN
+resolved_path /var/lib/oxidns/config.yaml")" || FOLD_OUT=''
+[ "$FOLD_OUT" = '/var/lib/oxidns/config.yaml' ] || {
+	echo "resolved_path returned '$FOLD_OUT' for /var/lib/oxidns/config.yaml" >&2
+	rm -rf "$FOLD_TMP"
+	exit 1
+}
+rm -rf "$FOLD_TMP"
+# [prewarm] Keep the LuCI panel, ACL endpoint, helper script and default list
+# wired together. The panel is now the fourth tab of the Configuration view.
+grep -q 'parts.prewarm' htdocs/luci-static/resources/view/oxidns/config.js
+test -s htdocs/luci-static/resources/view/oxidns/parts/prewarm.js
+grep -q '"prewarm_read"' root/usr/share/rpcd/acl.d/luci-app-oxidns.json
+grep -q '"prewarm_save"' root/usr/share/rpcd/acl.d/luci-app-oxidns.json
+grep -q '"prewarm_run"' root/usr/share/rpcd/acl.d/luci-app-oxidns.json
+grep -q 'config prewarm' root/etc/config/oxidns
+# Section IDs must be unique. `config prewarm 'main'` collides with the
+# `settings 'main'` section, so `uci get oxidns.main.api_pass` returns the
+# prewarm section and ${OXIDNS_API_PASS} expansion fails in the UI check.
+grep -q "^config prewarm 'prewarm'" root/etc/config/oxidns
+if grep -q "^config prewarm 'main'" root/etc/config/oxidns; then
+	echo "prewarm section ID must not be 'main' (collides with settings main)" >&2
+	exit 1
+fi
+# Legacy releases shipped `config prewarm 'main'`, which collided with
+# `config settings 'main'` and hid api_pass. The shipped config uses a distinct
+# section ID, and the init script migrates persisted bad configs on service
+# start -- the only path allowed to rewrite /etc/config/oxidns. rpcd read paths
+# must stay read-only, so rpcd no longer heals; it just reads the corrected
+# section.
+grep -q 'heal_prewarm_section_id' root/etc/init.d/oxidns
+if ! awk '/^start_service\(\) \{/{f=1} f{print} f&&/^}/{exit}' \
+	root/etc/init.d/oxidns | grep -q 'heal_prewarm_section_id'; then
+	echo "start_service() must call heal_prewarm_section_id" >&2
+	exit 1
+fi
+# The core's own updater unpacks into ./webui under its working directory, but
+# the API serves /usr/share/oxidns/webui. start_service must link the two, or an
+# in-app upgrade writes a tree nothing serves and the page stays stale
+# (upstream f37dbbd). Removing the core must drop that link again.
+grep -q 'prepare_webui_upgrade_path' root/etc/init.d/oxidns
+if ! awk '/^start_service\(\) \{/{f=1} f{print} f&&/^}/{exit}' \
+	root/etc/init.d/oxidns | grep -q 'prepare_webui_upgrade_path'; then
+	echo "start_service() must call prepare_webui_upgrade_path" >&2
+	exit 1
+fi
+grep -q 'UPGRADE_WEBUI_PATH' root/usr/libexec/rpcd/luci.oxidns
+# Regression guard: rpcd's prewarm reader must use the corrected section ID,
+# not the legacy 'main' one that shadowed the settings section.
+if ! awk '/^load_prewarm_settings\(\) \{/{f=1} f{print} f&&/^}/{exit}' \
+	root/usr/libexec/rpcd/luci.oxidns | grep -q 'oxidns\.prewarm\.'; then
+	echo "load_prewarm_settings() must read the oxidns.prewarm.* section" >&2
+	exit 1
+fi
+test -s root/usr/share/oxidns/prewarm.default.txt
+# The shipped general-purpose config must stay installable and generic.
+# A device's real config (LAN addresses, privacy/ad domain lists, blacklist)
+# must never be committed: config.full.yaml is the only tracked YAML.
+test -s root/usr/share/oxidns/config.full.yaml
+if find . -path ./.git -prune -o -name '*v12*.yaml' -print | grep -q .; then
+	echo "a device-specific v12 config must not be committed" >&2
+	exit 1
+fi
+grep -q 'response_selection: consensus' root/usr/share/oxidns/config.full.yaml
+grep -q 'type: learn_domain' root/usr/share/oxidns/config.full.yaml
+grep -q 'type: has_wanted_ans' root/usr/share/oxidns/config.full.yaml
+grep -q 'qname \$learned_cn' root/usr/share/oxidns/config.full.yaml || {
+	echo "the generic config must route learned domains to the CN upstream" >&2
+	exit 1
+}
+if grep -qE 'missav|jable|my-home|corp\.example|2026-12-04' root/usr/share/oxidns/config.full.yaml; then
+	echo "config.full.yaml must not contain personal or revision-only content" >&2
+	exit 1
+fi
+# The self-maintained geo source is the one vendor-specific URL the generic
+# template is allowed to carry; anything else NetForgeCN-specific stays out.
+if grep 'NetForgeCN' root/usr/share/oxidns/config.full.yaml |
+	grep -vq 'NetForgeCN/v2ray-rules-dat'; then
+	echo "config.full.yaml may only name NetForgeCN as the geo data source" >&2
+	exit 1
+fi
+test -x root/usr/libexec/oxidns-prewarm
+sh -n root/usr/libexec/oxidns-prewarm
+# BusyBox xargs has no -P; the prewarmer must use shell background jobs.
+# `xargs -P ... || true` used to fail silently on stock OpenWrt and warm zero
+# domains while still logging "answered N queries".
+if grep -q 'xargs .*-P' root/usr/libexec/oxidns-prewarm; then
+	echo "prewarmer must not use xargs -P (unavailable in BusyBox)" >&2
+	exit 1
+fi
+grep -q 'wait' root/usr/libexec/oxidns-prewarm
+# Prewarming issues queries with `dig` only. BusyBox nslookup's custom-port
+# flag differs across builds (-port/-p/unsupported) and once sent queries to
+# port 53, so it must not come back. bind-dig must be a hard package dependency
+# for a standalone install to have the required binary.
+grep -q 'dig +time=' root/usr/libexec/oxidns-prewarm
+if grep -q 'nslookup' root/usr/libexec/oxidns-prewarm; then
+	echo "prewarmer must use dig (bind-dig), not nslookup" >&2
+	exit 1
+fi
+grep -q '+bind-dig' Makefile
+if grep -q 'nslookup' root/usr/libexec/rpcd/luci.oxidns; then
+	echo "rpcd prewarm_run must not accept nslookup as a query tool" >&2
+	exit 1
+fi
+grep -q 'require_commands mktemp awk sort wc find logger dig' root/usr/libexec/rpcd/luci.oxidns
+# [prewarm auto-target guards] protocol/server/port must follow config.yaml by
+# default, protocol=auto retries over TCP only after a fully failed UDP batch,
+# and the log says "answered" (a dig reply is not necessarily a cache refill).
+grep -q 'PROTOCOL=auto' root/usr/libexec/oxidns-prewarm
+grep -q 'ACTIVE_PROTOCOL=tcp' root/usr/libexec/oxidns-prewarm
+grep -q 'detect_listener_server' root/usr/libexec/oxidns-prewarm
+grep -q 'detect_listener_server' root/usr/libexec/rpcd/luci.oxidns
+grep -q 'detect_lazy_cache_ttl' root/usr/libexec/rpcd/luci.oxidns
+grep -q 'answered \$OK_COUNT/\$JOB_COUNT' root/usr/libexec/oxidns-prewarm
+if grep -q 'refreshed \$OK_COUNT' root/usr/libexec/oxidns-prewarm; then
+	echo "prewarm must not claim 'refreshed' — a dig reply may be a cache hit" >&2
+	exit 1
+fi
+# The default period must stay below the bundled cache lazy_cache_ttl (1800s),
+# otherwise entries expire before the next pass and leave a cold gap.
+grep -q "option interval '1200'" root/etc/config/oxidns
+grep -q 'INTERVAL=1200' root/usr/libexec/oxidns-prewarm
+grep -q 'PREWARM_INTERVAL=1200' root/usr/libexec/rpcd/luci.oxidns
+# An empty/0 protocol/server/port means "follow config": the backend deletes
+# the option so later config.yaml changes are picked up automatically.
+grep -q 'uci -q delete oxidns.prewarm.port' root/usr/libexec/rpcd/luci.oxidns
+grep -q 'CLEAR_PORT=1' root/usr/libexec/rpcd/luci.oxidns
+# [regression guards] Three defects that only showed up on a real device.
+# 1) version_sort() compared in the wrong direction, so `version_sort | tail -n 1`
+#    picked the OLDEST rules tag whenever `sort -V` was unavailable (busybox).
+if ! awk '/^version_sort\(\) \{/{f=1} f{print} f&&/^}/{exit}' \
+	root/usr/libexec/rpcd/luci.oxidns | grep -Fq 'version_less(key, lines[j])'; then
+	echo "version_sort() must sort ascending: callers take tail -n 1" >&2
+	exit 1
+fi
+# 2) load_prewarm_settings()/emit_prewarm_save() only accepted the literals
+#    127.0.0.1 and 192.168.1.1, so on any other LAN subnet the "LAN address"
+#    choice pointed at nothing. The address must be detected, not assumed.
+if grep -hE '192\.168\.1\.1' \
+	root/usr/libexec/rpcd/luci.oxidns \
+	root/usr/libexec/oxidns-prewarm \
+	htdocs/luci-static/resources/view/oxidns/parts/prewarm.js \
+	| grep -vE '^[[:space:]]*(#|//|\*)' | grep -q .; then
+	echo "prewarm must not hardcode a LAN address; detect it (lan_ipv4_address)" >&2
+	exit 1
+fi
+# 3) stat is a hard dependency (coreutils-stat), but a stripped image must not
+#    turn every mtime into a bogus value: config_save's conflict detection and
+#    every cache-age check depend on it.
+if ! awk '/^stat_mtime\(\) \{/{f=1} f{print} f&&/^}/{exit}' \
+	root/usr/libexec/rpcd/luci.oxidns | grep -q 'date -r'; then
+	echo "stat_mtime() must keep a non-stat fallback" >&2
+	exit 1
+fi
+# [OpenWrt 25.12 guards] The app was originally written against LuCI main.
+# 25.12 ships a busybox that builds neither the `od` nor the `base64` applet,
+# has no `openssl` binary by default, and this package pulls in no coreutils
+# helper for them. Anything that must work on a stock image therefore has to be
+# expressible with dd/tr/cut/cmp only.
+#
+# 4) validate_uploaded_binary() parsed `od -An -tx1` output. With od missing,
+#    MAGIC was always empty, so every uploaded core was rejected as "not ELF".
+if awk '/^validate_uploaded_binary\(\) \{/{f=1} f{print} f&&/^}/{exit}' \
+	root/usr/libexec/rpcd/luci.oxidns | grep -qE '(^|[^A-Za-z0-9_-])od[[:space:]]'; then
+	echo "validate_uploaded_binary() must not rely on od; use dd + cmp" >&2
+	exit 1
+fi
+if ! awk '/^validate_uploaded_binary\(\) \{/{f=1} f{print} f&&/^}/{exit}' \
+	root/usr/libexec/rpcd/luci.oxidns | grep -q 'cmp -s'; then
+	echo "validate_uploaded_binary() must compare the ELF magic with cmp" >&2
+	exit 1
+fi
+# 5) credentials_random_secret() only knew openssl -> base64 -> od, all absent
+#    on 25.12, so every "Generate credentials" click failed with random_failed.
+if ! awk '/^credentials_random_secret\(\) \{/{f=1} f{print} f&&/^}/{exit}' \
+	root/usr/libexec/rpcd/luci.oxidns | grep -q 'dd if=/dev/urandom'; then
+	echo "credentials_random_secret() needs a dd/tr fallback (no openssl/base64/od on 25.12)" >&2
+	exit 1
+fi
+# 6) core upload preflight must not demand od either.
+if grep -q 'require_commands .*\bod\b' root/usr/libexec/rpcd/luci.oxidns; then
+	echo "core upload must not require od" >&2
+	exit 1
+fi
+# 7) apk (25.12+) does not export IPKG_INSTROOT. Keep the second guard that
+#    keeps the image builder from running the uci/firewall fixups. Both the
+#    postinst and the postrm need it, hence the count check.
+APK_GUARD_COUNT="$(grep -cF '[ -d /proc/1 ] || exit 0' Makefile || true)"
+if [ "${APK_GUARD_COUNT:-0}" -lt 2 ]; then
+	echo "postinst and postrm both need the apk guard ([ -d /proc/1 ] || exit 0); found ${APK_GUARD_COUNT:-0}" >&2
+	exit 1
+fi
 sh -n scripts/build-luci-package.sh
 sh -n scripts/integration-check.sh
 sh -n scripts/service-check.sh
 sh -n scripts/release-check.sh
+# [cache lookup removed] Keep the page and its RPC surface gone. A stale menu
+# entry or ACL method would leave a dead view in LuCI, so fail if any of them
+# ever comes back.
+if grep -rqi 'cache.js\|Cache Lookup\|cache_suggest\|cache_detail\|probe_upstreams\|zone_info\|trace_route' \
+	htdocs root 2>/dev/null; then
+	echo "Cache Lookup page artifacts are still present" >&2
+	exit 1
+fi
+
+# jsonfilter rejects "@.[*]" (dot before the bracket): it exits non-zero and
+# prints nothing, which is indistinguishable from an empty result and once
+# surfaced as a bogus "no release" error. Only the "@[*].field" form is valid.
+if grep -v '^[[:space:]]*#' root/usr/libexec/rpcd/luci.oxidns | grep -q '@\.\['; then
+	echo "invalid jsonfilter expression in luci.oxidns: use @[*].field, not @.[*].field" >&2
+	exit 1
+fi
+
+# Package/xxx/install gets $(1) = $(PKG_BUILD_DIR)/ipkg-<arch>/<pkg>, i.e. a
+# directory *inside* the build directory. Copying "$(PKG_BUILD_DIR)/." into it
+# makes cp fail with "cannot copy a directory ... into itself", so install from
+# a subdirectory instead (this repo uses $(PKG_BUILD_DIR)/src).
+self_copy="$(grep -rnF --include=Makefile '$(PKG_BUILD_DIR)/.' . 2>/dev/null \
+	| grep -v ': *#' || true)"
+if [ -n "$self_copy" ]; then
+	echo 'Makefile copies $(PKG_BUILD_DIR)/. into the package dir: use a subdirectory such as $(PKG_BUILD_DIR)/src' >&2
+	echo "$self_copy" >&2
+	exit 1
+fi
+
+# [r13] v12 config and r13 package removed the hand-maintained force_cn /
+# force_abroad split lists, their baseline files, and every seeding path.
+# Guard against accidental reintroduction (scripts/ itself is excluded
+# because this assertion necessarily mentions the names).
+if grep -rqi 'force-cn\|force-abroad\|force_cn\|force_abroad' \
+	root htdocs 2>/dev/null; then
+	echo "force split lists must stay removed (r13)" >&2
+	exit 1
+fi
+
+# [r35] The rule subscriptions are part of the geo data now, so the separate
+# baseline package is gone. Nothing may bring it back: the package directory,
+# the seeding paths, the rpcd methods, the LuCI page and the menu entry.
+# A baseline that reappears would ship a second copy of the rule data and
+# the config would have to read it again.
+# The Makefile may still mention the package in a comment that explains why it
+# is gone, so only a real dependency line counts.
+if grep -rq 'oxidns-rules-baseline\|rules_baseline\|RULES_BASELINE' \
+	root htdocs 2>/dev/null; then
+	echo "the rules baseline must stay removed (r35)" >&2
+	exit 1
+fi
+if grep -Eq '^[[:space:]]*\+?[^#]*oxidns-rules-baseline' Makefile 2>/dev/null; then
+	echo "the rules baseline must not be a dependency any more (r35)" >&2
+	exit 1
+fi
+test ! -e oxidns-rules-baseline || {
+	echo "the rules baseline package directory must stay removed (r35)" >&2
+	exit 1
+}
+test ! -e scripts/build-rules-baseline.sh || {
+	echo "the rules baseline builder must stay removed (r35)" >&2
+	exit 1
+}
+# The config must not reference a rule file any more: a file-backed provider
+# aborts the whole resolver when its file is missing.
+if grep -q '/etc/oxidns/rules/cn-domains.txt\|/etc/oxidns/rules/adguard-hostlist.txt' \
+	root/usr/share/oxidns/config.full.yaml; then
+	echo "the config must not read rule files any more (r35)" >&2
+	exit 1
+fi
+# The CN set and the ad blocking come from the geo data.
+grep -q 'geosite_cn' root/usr/share/oxidns/config.full.yaml || {
+	echo "the config must use the geosite CN tag (r35)" >&2
+	exit 1
+}
+grep -q 'geosite_ads' root/usr/share/oxidns/config.full.yaml || {
+	echo "the config must use the geosite ads tag (r35)" >&2
+	exit 1
+}
+# The LuCI page, the menu entry and the rpcd methods are gone with it.
+test ! -e htdocs/luci-static/resources/view/oxidns/parts/rules.js || {
+	echo "the rules page must stay removed (r35)" >&2
+	exit 1
+}
+test ! -e htdocs/luci-static/resources/view/oxidns/rules.js || {
+	echo "the rules page shim must stay removed (r35)" >&2
+	exit 1
+}
+if grep -q 'oxidns/rules' root/usr/share/luci/menu.d/luci-app-oxidns.json; then
+	echo "the rules menu entry must stay removed (r35)" >&2
+	exit 1
+fi
+for method in rules_status rules_check rules_update rules_restore; do
+	if grep -q "\"$method\"" root/usr/share/rpcd/acl.d/luci-app-oxidns.json; then
+		echo "the $method ACL method must stay removed (r35)" >&2
+		exit 1
+	fi
+done
+# The retired baseline also had a scheduled workflow that rebuilt it from the
+# two old upstream lists every morning. It referenced the deleted builder and
+# package Makefile, so it would fail on every run. The rule data now lives in
+# geosite.dat and is published by the geo repository instead.
+test ! -e .github/workflows/rules-release.yml || {
+	echo "the retired rules-baseline workflow must stay removed (r35)" >&2
+	exit 1
+}
+if grep -rq 'build-rules-baseline\|oxidns-rules-baseline\|rules-v' .github 2>/dev/null; then
+	echo "no workflow may rebuild the retired rules baseline (r35)" >&2
+	exit 1
+fi
+# Docs are read by operators and by the next agent; they must not point at the
+# removed Rules page or the retired baseline package. Keep this scoped to the
+# user-facing files so source comments can still explain the removal.
+if grep -nE 'oxidns-rules-baseline|Assets[[:space:]]*->[[:space:]]*Rules|`Rules`|[Rr]ule subscriptions?|规则订阅' \
+	README.md README.en.md AGENTS.md 2>/dev/null; then
+	echo "documentation must not reference the retired rules baseline or Rules page (r35)" >&2
+	exit 1
+fi
+
+# [geo via core] Geo data is now downloaded by the core's `download` executor
+# and refreshed by a cron job. The LuCI page, rpcd endpoints and shell timer
+# must stay gone: leaving any of them behind gives two conflicting writers.
+test ! -e root/usr/libexec/oxidns-geo-timer || {
+	echo "the retired geo timer must stay removed" >&2
+	exit 1
+}
+test ! -e scripts/test-geo-timer.sh || {
+	echo "the retired geo timer test must stay removed" >&2
+	exit 1
+}
+test ! -e scripts/test-geo-latest.sh || {
+	echo "the retired geo rpcd test must stay removed" >&2
+	exit 1
+}
+if grep -q 'oxidns-geo-timer' root/etc/init.d/oxidns scripts/build-luci-package.sh; then
+	echo "no init/package hook may start the retired geo timer" >&2
+	exit 1
+fi
+if grep -q 'oxidns/geo' root/usr/share/luci/menu.d/luci-app-oxidns.json; then
+	echo "the Geo Data menu entry must stay removed" >&2
+	exit 1
+fi
+for method in geo_get geo_save geo_reset geo_download geo_progress; do
+	if grep -q "\"$method\"" root/usr/share/rpcd/acl.d/luci-app-oxidns.json ||
+	   grep -q "$method)" root/usr/libexec/rpcd/luci.oxidns; then
+		echo "the $method rpcd method must stay removed" >&2
+		exit 1
+	fi
+done
+
+# The shipped config owns the geo update: latest pointers, no digest, no
+# startup fetch (a cold boot may have no uplink), and a cron job that reloads
+# the providers after the download.
+CONFIG=root/usr/share/oxidns/config.full.yaml
+grep -q 'type: download' "$CONFIG" || {
+	echo "the shipped config must use the core download executor" >&2
+	exit 1
+}
+for url in releases/latest/download/geoip.dat releases/latest/download/geosite.dat; do
+	grep -q "$url" "$CONFIG" || {
+		echo "the download executor must follow $url" >&2
+		exit 1
+	}
+done
+grep -q 'startup_if_missing: false' "$CONFIG" || {
+	echo "startup download must stay off so a cold boot cannot abort the core" >&2
+	exit 1
+}
+grep -q 'schedule: "0 3 \* \* \*"' "$CONFIG" || {
+	echo "the geo cron job must run daily at 03:00 local time" >&2
+	exit 1
+}
+geo_job="$(awk '/name: geo_data_update/{f=1} f{print} f&&/reload_geoip/{exit}' "$CONFIG")"
+case "$geo_job" in
+	*'$geo_download'*'$reload_geosite'*'$reload_geoip'*) ;;
+	*)
+		echo "the geo cron job must download first, then reload geo providers" >&2
+		exit 1
+		;;
+esac
+
+# [r22] apk protects /etc/init.d/*: without taking over the .apk-new copy, every
+# fix in the init script stays invisible on upgrade.
+grep -q '/etc/init.d/oxidns.apk-new' Makefile || {
+	echo "postinst must take over the protected init script (r22)" >&2
+	exit 1
+}
+
+# [r17] DNS hijack and the CodeMirror editor must stay wired: consolidated
+# tabs + ACL methods + rpcd emitters + frontend panels. A missing piece leaves
+# a dead tab or a page whose buttons all fail. DNS hijack belongs under
+# Configuration now; Runtime stays read-only status.
+grep -q 'parts.hijack' htdocs/luci-static/resources/view/oxidns/config.js
+if grep -q 'parts.hijack' htdocs/luci-static/resources/view/oxidns/overview.js; then
+	echo "DNS hijack must not be nested under Runtime" >&2
+	exit 1
+fi
+if grep -q 'parts.geo' htdocs/luci-static/resources/view/oxidns/data.js; then
+	echo "the Assets page must not load the retired geo panel" >&2
+	exit 1
+fi
+# Every render() of a consolidated view installs a hashchange listener. Without
+# removing the previous one, re-rendering leaks listeners bound to dead panes.
+grep -q "removeEventListener('hashchange'" htdocs/luci-static/resources/view/oxidns/tabs.js
+test -s htdocs/luci-static/resources/view/oxidns/parts/hijack.js
+for method in hijack_get hijack_save; do
+	grep -q "\"$method\"" root/usr/share/rpcd/acl.d/luci-app-oxidns.json
+	grep -q "$method)" root/usr/libexec/rpcd/luci.oxidns
+done
+for view in hijack core; do
+	test -s "htdocs/luci-static/resources/view/oxidns/parts/$view.js"
+done
+
+# [versions] Makefile, README examples and release workflow must agree. A
+# stale example is how users end up building a package whose version does not
+# match the Makefile metadata.
+ROOT_VERSION="$(sed -n 's/^PKG_VERSION:=//p' Makefile | head -n 1)"
+ROOT_RELEASE="$(sed -n 's/^PKG_RELEASE:=//p' Makefile | head -n 1)"
+[ -n "$ROOT_VERSION" ] && [ -n "$ROOT_RELEASE" ] || {
+	echo "cannot read PKG_VERSION/PKG_RELEASE from Makefile" >&2
+	exit 1
+}
+root_version_re="$(printf '%s' "$ROOT_VERSION" | sed 's/\./\\./g')"
+for readme in README.md README.en.md; do
+	grep -Eq "build-luci-package\.sh[[:space:]]+${root_version_re}([[:space:]]|$)" "$readme" || {
+		echo "$readme quick-packaging example must use PKG_VERSION=$ROOT_VERSION" >&2
+		exit 1
+	}
+	grep -q 'sha256sum -c' "$readme" || {
+		echo "$readme must show checksum-verified downloads" >&2
+		exit 1
+	}
+done
+# These two blocks assert properties of THIS repo's GitHub workflows. The
+# buddycompile snapshot vendors the package with .github/ deliberately stripped
+# (pin-sources.py ALWAYS_SKIP), so the files are absent there by design: skip
+# loudly instead of failing a check that cannot possibly read them.
+if [ -d .github/workflows ]; then
+
+# [workflow hardening] every action must be pinned to a full 40-hex SHA with a
+# trailing '# vX' comment, every job must declare a timeout, and the default
+# GITHUB_TOKEN must be read-only (write scopes are granted per publish job).
+for workflow in .github/workflows/*.yml; do
+	if grep -E '^[[:space:]]+uses: ' "$workflow" | grep -vE '@[0-9a-f]{40} # v[0-9]+$'; then
+		echo "$workflow has an unpinned action (need a full SHA + '# vX' comment)" >&2
+		exit 1
+	fi
+	jobs_count="$(awk '/^jobs:$/{f=1;next} f && /^  [a-z][a-z0-9-]*:$/{c++} END{print c+0}' "$workflow")"
+	timeouts_count="$(grep -Ec '^    timeout-minutes:' "$workflow")"
+	[ "$jobs_count" -eq "$timeouts_count" ] || {
+		echo "$workflow: $jobs_count jobs but $timeouts_count timeout-minutes" >&2
+		exit 1
+	}
+	grep -q '^permissions:$' "$workflow" || {
+		echo "$workflow missing top-level permissions" >&2
+		exit 1
+	}
+done
+else
+	echo "skip .github workflow assertions (workflows are not vendored here)"
+fi
+
+# [licenses] core carries the upstream license, rules use a valid SPDX
+# expression, and the vendored CodeMirror MIT license ships in metadata.
+grep -q '^PKG_LICENSE_FILES:=LICENSE' oxidns-core/Makefile || {
+	echo "oxidns-core/Makefile must declare PKG_LICENSE_FILES for upstream LICENSE" >&2
+	exit 1
+}
+grep -q 'oxidns-codemirror/LICENSE' Makefile || {
+	echo "root Makefile must declare the vendored CodeMirror MIT license" >&2
+	exit 1
+}
+
+# [targets] Buildroot mapping and runtime targets.json must not drift; the
+# Makefile's TARGET MAP comment is the cross-check source.
+if [ "$HAVE_NODE" = 1 ]; then
+node <<'NODE'
+const fs = require('fs');
+const mk = fs.readFileSync('oxidns-core/Makefile', 'utf8');
+const data = JSON.parse(fs.readFileSync('root/usr/share/oxidns/targets.json', 'utf8'));
+const known = new Set(data.targets.map((t) => t.rust_target));
+const rows = [...mk.matchAll(/^#\s+(x86_64|aarch64|i386|arm \([^)]*\))\s+->\s+(\S+)/gm)];
+if (rows.length !== 5)
+	throw new Error(`oxidns-core TARGET MAP has ${rows.length} rows, expected 5`);
+for (const [, arch, target] of rows) {
+	if (!known.has(target))
+		throw new Error(`Makefile mapping ${arch} -> ${target} missing from targets.json`);
+}
+if (!mk.includes('CONFIG_SOFTFLOAT'))
+	throw new Error('soft-float ARM must be excluded from the hard-float core build');
+
+// package.mk calls Download/default whenever PKG_SOURCE_URL is non-empty,
+// but FILE comes from PKG_SOURCE which is only set for a recognised ARCH.
+// An unconditional URL breaks feed index generation (ARCH is undefined then).
+const guard = mk.match(/ifneq \(\$\(OXIDNS_PKG_HASH\),skip\)([\s\S]*?)^endif/m);
+if (!guard || !/PKG_SOURCE_URL:=/.test(guard[1]))
+	throw new Error('PKG_SOURCE_URL must be inside the OXIDNS_PKG_HASH guard');
+if (/^PKG_SOURCE_URL:=/m.test(mk.replace(guard[0], '')))
+	throw new Error('PKG_SOURCE_URL must not be declared outside the OXIDNS_PKG_HASH guard');
+NODE
+fi
+
+# [poll] LuCI poll.start() runs step() immediately on add(). A refresh callback
+# that unregisters itself while detach-checking kills the loop before the view
+# is ever inserted; registration must also wait for the post-mount setTimeout.
+# Tabbed panels must additionally stop polling when their tab becomes inactive.
+if [ "$HAVE_NODE" = 1 ]; then
+node <<'NODE'
+const fs = require('fs');
+const base = 'htdocs/luci-static/resources/view/oxidns';
+
+function noSelfDestruct(src, name) {
+	if (/if \(!isAttached\(viewRoot\)\) \{\s*\n\s*unregisterPoll\(\);/.test(src))
+		throw new Error(`${name}: refresh must not unregisterPoll() while detached`);
+}
+
+function blocksAfter(src, headerRe) {
+	const blocks = [];
+	const re = new RegExp(headerRe.source, 'g');
+	let match;
+	while ((match = re.exec(src))) {
+		const rest = src.slice(match.index);
+		const endRel = rest.search(/\n\s*\}/);
+		if (endRel >= 0)
+			blocks.push({ start: match.index, end: match.index + endRel + 1 });
+	}
+	return blocks;
+}
+
+function withinAny(idx, blocks) {
+	return blocks.some(b => idx > b.start && idx < b.end);
+}
+
+function addIndex(src, name) {
+	const idx = src.search(/^\s*poll\.add\(/m);
+	if (idx < 0)
+		throw new Error(`${name}: poll.add() not found`);
+	return idx;
+}
+
+/* Standalone views register poll directly inside the post-mount setTimeout. */
+function assertPostMountPoll(src, name, guard) {
+	noSelfDestruct(src, name);
+	if (!src.includes(guard))
+		throw new Error(`${name}: missing ${guard}`);
+	if (!withinAny(addIndex(src, name), blocksAfter(src, /window\.setTimeout\(function\(\)\s*\{/)))
+		throw new Error(`${name}: poll.add() must be inside the post-mount setTimeout`);
+}
+
+/* Tabbed panels register in startPolling(), which the post-mount setTimeout
+ * calls and the cbi-tab-active handler calls again after a tab switch. */
+function assertTabbedPoll(src, name) {
+	noSelfDestruct(src, name);
+	if (!src.includes('tabs.isActive(viewRoot)'))
+		throw new Error(`${name}: missing tabs.isActive(viewRoot)`);
+	if (!withinAny(addIndex(src, name), blocksAfter(src, /function startPolling\(\)\s*\{/)))
+		throw new Error(`${name}: poll.add() must live inside startPolling()`);
+
+	const mount = blocksAfter(src, /window\.setTimeout\(function\(\)\s*\{/)
+		.find(b => src.slice(b.start, b.end).includes('startPolling()'));
+	if (!mount)
+		throw new Error(`${name}: startPolling() must run from the post-mount setTimeout`);
+
+	if (!/watchActivation\(/.test(src) || !/stopPolling\(/.test(src))
+		throw new Error(`${name}: tabbed panels must stop polling on cbi-tab-inactive`);
+}
+
+assertPostMountPoll(fs.readFileSync(`${base}/logs.js`, 'utf8'), 'logs.js',
+	'isAttached(viewRoot)');
+
+for (const name of ['parts/hijack', 'parts/overview'])
+	assertTabbedPoll(fs.readFileSync(`${base}/${name}.js`, 'utf8'), `${name}.js`);
+
+for (const name of ['parts/core']) {
+	const src = fs.readFileSync(`${base}/${name}.js`, 'utf8');
+	if (!/watchActivation\(/.test(src))
+		throw new Error(`${name}.js: progress polling must pause on cbi-tab-inactive`);
+}
+
+const tabs = fs.readFileSync(`${base}/tabs.js`, 'utf8');
+if (!/cbi-tab-inactive/.test(tabs) || !/watchActivation/.test(tabs))
+	throw new Error('tabs.js must dispatch cbi-tab-inactive and expose watchActivation()');
+
+/* Every JS module under view/ is loaded through LuCI.require(), whose loader
+ * rejects any factory not returning a Class subclass constructor with
+ * "<name> factory yields invalid constructor" (seen on OpenWrt 25.12 LuCI).
+ * Guard all view modules, especially the tabs helper that used to return a
+ * plain object literal. */
+for (const file of fs.readdirSync(base).filter(f => f.endsWith('.js'))) {
+	const src = fs.readFileSync(`${base}/${file}`, 'utf8');
+	if (/^return\s*\{/m.test(src))
+		throw new Error(`${file}: LuCI factory must return view.extend()/baseclass.extend(), not a plain object`);
+}
+if (!/return\s+baseclass\.extend\(\{/.test(tabs))
+	throw new Error('tabs.js must return baseclass.extend() so Class.isSubclass() accepts it');
+for (const file of fs.readdirSync(`${base}/parts`).filter(f => f.endsWith('.js'))) {
+	const src = fs.readFileSync(`${base}/parts/${file}`, 'utf8');
+	if (/^return\s*\{/m.test(src))
+		throw new Error(`parts/${file}: LuCI factory must return baseclass.extend(), not a plain object`);
+}
+
+let rejected = false;
+try {
+	assertPostMountPoll(
+		'function render() { isAttached(viewRoot); poll.add(fn, 5); return map; }',
+		'negative fixture', 'isAttached(viewRoot)');
+}
+catch (e) {
+	rejected = true;
+}
+if (!rejected)
+	throw new Error('poll validator accepted add() outside post-mount setTimeout');
+NODE
+fi
+
+
+# [cross-agent contracts] Guards for fixes owned by other agents. Patterns
+# are deliberately tolerant of quoting/formatting changes.
+settings_save_emissions="$(grep -c '"settings_save":{' root/usr/libexec/rpcd/luci.oxidns || true)"
+if [ "${settings_save_emissions:-0}" -gt 1 ]; then
+	echo "rpcd list emits settings_save more than once" >&2
+	exit 1
+fi
+if ! awk '/^valid_upload_path\(\) \{/{f=1} f{print} f&&/^}/{exit}' \
+	root/usr/libexec/rpcd/luci.oxidns | grep -Eq '(\.\.|path_has_parent_ref)'; then
+	echo "valid_upload_path must reject parent directory references" >&2
+	exit 1
+fi
+if ! grep -q 'mktemp' root/usr/libexec/oxidns-prewarm; then
+	echo "prewarmer must use mktemp for its temporary files" >&2
+	exit 1
+fi
+grep -q 'run_with_core_lock' root/usr/libexec/rpcd/luci.oxidns || {
+	echo "core write paths must hold the shared lock" >&2
+	exit 1
+}
+grep -q 'rollback' root/usr/libexec/rpcd/luci.oxidns || {
+	echo "write paths need a rollback path on failure" >&2
+	exit 1
+}
+
+# [runtime trust root] pin manifest must be well-formed and self-consistent
+# with the build-time hashes; rpcd must fail closed when no pin is present.
+if [ "$HAVE_NODE" = 1 ]; then
+node <<'NODE'
+const fs = require('fs');
+const pins = JSON.parse(fs.readFileSync('root/usr/share/oxidns/runtime-pins.json', 'utf8'));
+const sha = /^[0-9a-f]{64}$/;
+for (const key of ['core', 'geoip', 'geosite']) {
+  if (!pins[key] || !/^v?[0-9][0-9A-Za-z.\-_]*$/.test(String(pins[key].tag)))
+    throw new Error(`${key}.tag missing or invalid`);
+  if (!sha.test(pins[key].sha256))
+    throw new Error(`${key}.sha256 must be 64 lowercase hex`);
+}
+// Domain rules are a data channel and must never be pinned to the firmware:
+// they live in geosite.dat, which follows the newest published release. A
+// pinned rules tag would freeze the data until the whole firmware is rebuilt.
+if (pins.rules)
+  throw new Error('runtime-pins.json must not pin rules; the channel follows the newest published release');
+if (!sha.test(pins.core.binary_sha256))
+  throw new Error('core.binary_sha256 must be 64 lowercase hex');
+const coreMk = fs.readFileSync('oxidns-core/Makefile', 'utf8');
+for (const [, hash] of coreMk.matchAll(/PKG_HASH:=([0-9a-f]{64})/g)) {
+  if (hash !== pins.core.sha256) continue;
+  process.exit(0);
+}
+throw new Error('core.sha256 must match a PKG_HASH pinned in oxidns-core/Makefile');
+NODE
+fi
+# [geo follows releases/latest] Geo data is a data channel, not an executable.
+# The shipped config uses GitHub's /releases/latest/download/ pointers: GitHub
+# redirects them to the newest published release at fetch time. There is no
+# release-API lookup, no dated tag and no SHA-256 pin. The core executor
+# replaces the target only after a successful fetch, so a failed download
+# leaves the previous file in place.
+if grep -Eq 'releases/download/20[0-9]{10}/' "$CONFIG"; then
+	echo "geo downloads must not be pinned to a dated release tag" >&2
+	exit 1
+fi
+# The retired resolver / digest machinery must not come back in either layer.
+for dead in geo_resolve_latest geo_apply_latest GEO_LATEST_IP_SHA256 \
+	GEO_LATEST_SITE_SHA256 GEOIP_SHA256 GEOSITE_SHA256 geo_is_legacy_default \
+	GEO_MIN_BYTES 'has no valid SHA-256 digest' 'custom GeoIP URL requires'; do
+	if grep -q "$dead" root/usr/libexec/rpcd/luci.oxidns "$CONFIG"; then
+		echo "the retired geo machinery must stay removed: $dead" >&2
+		exit 1
+	fi
+done
+if ! grep -q 'release_pin_required' root/usr/libexec/rpcd/luci.oxidns; then
+	echo "runtime updates must fail closed when no pin is available" >&2
+	exit 1
+fi
+if ! awk '/^default_api_listen\(\) \{/{f=1} f{print} f&&/^}/{exit}' \
+	root/usr/libexec/rpcd/luci.oxidns | grep -q '127.0.0.1'; then
+	echo "API listen fallback must be loopback, not 0.0.0.0" >&2
+	exit 1
+fi
+
+# [OpenWrt 25.12.6] busybox awk interprets backslashes in gsub() replacement
+# strings differently from gawk/mawk. The flow-check JSON encoder escapes one
+# character at a time; going back to gsub silently produces invalid JSON and
+# four bogus config_save failures that look like a broken backend.
+if grep -qE 'gsub\(/' scripts/flow-check-2512.sh; then
+	echo "flow-check file_json must not rely on gsub() replacement escapes" >&2
+	exit 1
+fi
+if ! grep -q 'sprintf("%c", 92)' scripts/flow-check-2512.sh; then
+	echo "flow-check file_json must build escapes explicitly (25.12 busybox awk)" >&2
+	exit 1
+fi
+if ! grep -q 'oxidns check stub' scripts/run-flow-2512.sh; then
+	echo "run-flow must provide a check stub when the rootfs has no OxiDNS core" >&2
+	exit 1
+fi
+# A malformed request body must be reported as invalid_json, not as an empty
+# config. jsonfilter returns nothing for broken input, so this distinction has
+# to be made explicitly and translated in both catalogs.
+grep -q 'json_body_valid' root/usr/libexec/rpcd/luci.oxidns || {
+	echo "config_save/validate must distinguish malformed JSON from missing content" >&2
+	exit 1
+}
+grep -q 'invalid_json' htdocs/luci-static/resources/view/oxidns/parts/config.js || {
+	echo "config panel must translate the invalid_json backend error" >&2
+	exit 1
+}
+grep -q 'The request could not be parsed' po/templates/oxidns.pot || {
+	echo "invalid_json message missing from the translation template" >&2
+	exit 1
+}
+grep -q '请求数据无法解析' po/zh_Hans/oxidns.po || {
+	echo "invalid_json message missing from the Chinese catalog" >&2
+	exit 1
+}
+
+# The config file panel must have one action per button: no duplicate
+# "restart after saving" checkbox, a confirmed reload when the editor is
+# dirty, and a refreshed baseline when the file was saved but applying failed.
+CFG_PANEL='htdocs/luci-static/resources/view/oxidns/parts/config.js'
+if grep -q 'oxidns-config-restart' "$CFG_PANEL"; then
+	echo "config panel still has the duplicate restart checkbox" >&2
+	exit 1
+fi
+for CFG_STEP in 'requestReloadFromDevice' 'result.saved' 'markSaved(result)' \
+	'showConflict(!!restart)' 'saveYaml(false)' 'saveYaml(true)'; do
+	grep -qF "$CFG_STEP" "$CFG_PANEL" || {
+		echo "config panel lost step: $CFG_STEP" >&2
+		exit 1
+	}
+done
+grep -q 'json_saved_error' root/usr/libexec/rpcd/luci.oxidns || {
+	echo "config_save must report saved:true when only the apply step failed" >&2
+	exit 1
+}
+
+# The shell guards above run unconditionally. If node was absent, report that
+# with a distinct exit code (2 = tooling missing, 1 = assertion failed) so a
+# skipped assertion can never be read as a pass.
+if [ "$HAVE_NODE" = 0 ]; then
+	echo "check.sh: node is required for the JS/JSON/PO/pin assertions; install nodejs and re-run" >&2
+	exit 2
+fi
