@@ -1222,6 +1222,23 @@ out = r.stdout
 assert 'cache_cn\t900' in out, out
 assert 'cache_warm\t86700' in out, out
 PY
+# ---- Daily rebuild cron registration (audit fix P1-1) -----------------------
+# --rebuild must have an actual scheduler: init.d owns ONE tagged line in
+# /etc/crontabs/root, gated by oxidns.prewarm.rebuild_cron (default on).
+INITD=root/etc/init.d/oxidns
+for pat in \
+	'REBUILD_CRON_MARKER=' \
+	'sync_rebuild_cron()' \
+	'remove_rebuild_cron()' \
+	'0 4 \* \* \*'; do
+	grep -q -- "$pat" "$INITD" || { echo "rebuild cron: init.d missing: $pat" >&2; exit 1; }
+done
+grep -q "rebuild_cron_line" "$INITD" || { echo "rebuild cron: line builder missing" >&2; exit 1; }
+grep -q "option rebuild_cron '1'" root/etc/config/oxidns || {
+	echo "rebuild cron: UCI default switch missing" >&2; exit 1; }
+# stop_service must retire the job, and start_service must sync it.
+grep -q 'stop_service()' "$INITD" || { echo "rebuild cron: stop_service hook missing" >&2; exit 1; }
+grep -q 'sync_rebuild_cron' "$INITD" || { echo "rebuild cron: start sync call missing" >&2; exit 1; }
 if grep -qE 'missav|jable|my-home|corp\.example|2026-12-04' root/usr/share/oxidns/config.full.yaml; then
 	echo "config.full.yaml must not contain personal or revision-only content" >&2
 	exit 1
