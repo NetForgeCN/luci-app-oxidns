@@ -129,7 +129,6 @@ the offline check suites (`scripts/check.sh`, `scripts/service-check.sh`).
 - **R4 — dynamic prewarm & tiered cache**: warm-keeper heat scoring, promotion
   and expiry, TTL-tiered scheduling, three-state health gate, tiered cache UI,
   console shell, two-layer navigation, packaging updates.
-- svenshi-side translations (`README.ru.md`, `po/ru/oxidns.po`) preserved.
 
 ### Fixed (audit must-fix)
 
