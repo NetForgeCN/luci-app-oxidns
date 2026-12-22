@@ -1,0 +1,216 @@
+name: Standalone release (build packages + fetch core)
+
+# Independent build-and-release path for the whole OxiDNS package family.
+#
+# The existing release.yml mirrors apks produced by the buddycompile firmware
+# build (buddy-latest) into immutable vX.Y.Z tags. That path is correct when a
+# firmware is being built, but it means this repository cannot publish on its
+# own: without a firmware run there is nothing to mirror.
+#
+# This workflow removes that dependency. It builds, from this repository's
+# source alone:
+#   * luci-app-oxidns  (.ipk + .apk)
+#   * luci-i18n-oxidns-zh-cn (.ipk + .apk)
+# and stages, from the pinned upstream core release:
+#   * oxidns-<rust-target>.tar.gz for every supported architecture
+#     (SHA-256 verified against root/usr/share/oxidns/runtime-pins.json)
+#   * SHA256SUMS.core
+# then publishes all of them as one GitHub release, plus a combined
+# sha256sums.txt. No SDK, no cross toolchain, no other repository required.
+#
+# Note on scope: OxiDNS core is a Rust binary that upstream publishes
+# prebuilt; this repository does not vendor its source and does not compile
+# Rust. "Build" here means packaging the LuCI app and fetching the pinned,
+# byte-verified core artifacts. Those tarballs are exactly the assets the
+# Core page and oxidns-core/Makefile consume, so the release is complete and
+# independently reproducible.
+#
+# Trigger is deliberately a distinct tag prefix (standalone-v*) plus manual
+# dispatch, so it never collides with release.yml's v* firmware mirror.
+on:
+  push:
+    tags:
+      - 'standalone-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Package version to publish (X.Y.Z); must match the root Makefile'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: standalone-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build packages and stage verified core
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+
+      - name: Resolve and validate version
+        id: version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = workflow_dispatch ]; then
+            version="$INPUT_VERSION"
+          else
+            version="${REF_NAME#standalone-v}"
+          fi
+          version="${version#v}"
+          expected="$(sed -n 's/^PKG_VERSION:=//p' Makefile | head -n 1)"
+          case "$version" in
+            [0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "invalid version: $version" >&2; exit 1 ;;
+          esac
+          if [ "$version" != "$expected" ]; then
+            echo "version $version does not match Makefile PKG_VERSION $expected" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # Full validation suite so a release can never be cut from a broken tree.
+      - name: Static and service checks
+        run: |
+          set -euo pipefail
+          sh scripts/check.sh
+          sh scripts/service-check.sh
+          sh scripts/integration-check.sh
+
+      - name: Build LuCI packages (native ADB apk via apk mkpkg)
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          # OpenWrt 25.12 ships apk-tools 3.x, whose packages use the ADB
+          # container ("ADBd" magic) -- the same format QiuSimons/luci-app-
+          # daeuniverse publishes and dae's repack consumes. Alpine 3.23
+          # carries apk-tools 3.0.x from the same upstream, so building inside
+          # that container yields byte-compatible native apks via `apk mkpkg`
+          # without cloning or compiling the whole OpenWrt tree. GNU tar is
+          # added because build-luci-package.sh needs --format=ustar for the
+          # .ipk ar archive (Alpine's default busybox tar cannot do that).
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/work" -w /work \
+            alpine:3.23 sh -euxc '
+              apk add --no-cache nodejs tar
+              apk --version | grep -q "^apk-tools 3\." || {
+                echo "expected apk-tools 3.x for ADB packages" >&2; exit 1;
+              }
+              APK_TOOL="$(command -v apk)" \
+                sh scripts/build-luci-package.sh "$1" dist-luci
+            ' sh "$VERSION"
+          # Fail closed: both released apks must be real ADB containers, not
+          # the legacy gzip-tar concatenation.
+          for apk_file in dist-luci/*.apk; do
+            [ "$(head -c 4 "$apk_file")" = "ADBd" ] || {
+              echo "$apk_file is not a native ADB apk" >&2
+              exit 1
+            }
+          done
+          echo "Verified native ADB apks:" dist-luci/*.apk
+
+      - name: Fetch and verify pinned core artifacts
+        run: |
+          set -euo pipefail
+          sh scripts/fetch-core-assets.sh dist-core
+
+      - name: Assemble release directory
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          cp dist-luci/*.ipk dist-luci/*.apk release/
+          cp dist-core/*.tar.gz dist-core/SHA256SUMS.core release/
+          (
+            cd release
+            mapfile -t files < <(find . -maxdepth 1 -type f \
+              \( -name '*.ipk' -o -name '*.apk' -o -name '*.tar.gz' \) \
+              -printf '%f\n' | LC_ALL=C sort)
+            if [ "${#files[@]}" -lt 9 ]; then
+              echo "expected >= 4 LuCI packages and >= 5 core tarballs, got ${#files[@]}" >&2
+              exit 1
+            fi
+            sha256sum "${files[@]}" > sha256sums.txt
+            sha256sum -c sha256sums.txt
+          )
+          # Re-verify the core list inside the assembled directory too.
+          (cd release && sha256sum -c SHA256SUMS.core)
+          ls -l release/
+
+      - name: Upload assembled release
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: standalone-release-assets
+          path: release/*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish standalone release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download assembled release
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: standalone-release-assets
+          path: release
+
+      - name: Re-verify checksums before publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd release && sha256sum -c sha256sums.txt && sha256sum -c SHA256SUMS.core)
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="standalone-v$VERSION"
+          title="OxiDNS standalone v$VERSION (LuCI packages + verified core)"
+          notes="$(cat <<'EOF'
+          Independently built from this repository: LuCI app and i18n packages
+          packaged here, plus upstream OxiDNS core tarballs verified against the
+          SHA-256 pins in root/usr/share/oxidns/runtime-pins.json. No firmware
+          build or buddycompile dependency. Verify with `sha256sum -c sha256sums.txt`;
+          core assets additionally checked with `sha256sum -c SHA256SUMS.core`.
+
+          Install: pick the .ipk (opkg) or .apk (apk) for your firmware. Core is a
+          prebuilt musl binary per architecture; install it from the LuCI Core page
+          or through the buildroot `oxidns-core` package.
+          EOF
+          )"
+          if gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "release $tag exists; standalone tags are immutable, refusing to overwrite" >&2
+            exit 1
+          fi
+          gh release create "$tag" release/* \
+            --repo "$GH_REPO" --title "$title" --notes "$notes"

@@ -156,6 +156,14 @@ function backendMessage(err, fallback) {
 	return fallback || _('Operation failed');
 }
 
+/* rpcd 的 reload 成功消息来自核心探测结果，是固定英文文本；显示前转成中文。 */
+function localizeServiceMessage(message) {
+	var text = String(message == null ? '' : message);
+	if (/^the core reloaded in place without restarting the DNS service$/i.test(text.trim()))
+		return _('Core reloaded in place without restarting the DNS service.');
+	return text;
+}
+
 function scheduleRetry() {
 	cancelRetry();
 	if (retryCount >= 4) {
@@ -418,8 +426,8 @@ function handleServiceAction(action) {
 			return;
 		}
 		return refreshStatus().then(function() {
-			var done = (action === 'reload' && result && result.message)
-				? result.message : _('Service action completed.');
+		var done = (action === 'reload' && result && result.message)
+			? localizeServiceMessage(result.message) : _('Service action completed.');
 			ui.addNotification(null, E('p', {}, done), 'info');
 		});
 	}).catch(function(err) {
@@ -460,7 +468,7 @@ function disabledActionButton(label, hint, id) {
 function coreInstallLink() {
 	return E('a', {
 		'class': 'btn cbi-button cbi-button-action',
-		'href': L.url('admin/services/oxidns/data') + '#core'
+		'href': L.url('admin/services/oxidns/config') + '#core'
 	}, _('Install Core'));
 }
 
@@ -552,9 +560,6 @@ return baseclass.extend({
 		serviceActionsKey = serviceActionStateKey(statusState);
 
 		var map = E('div', { 'class': 'cbi-map' }, [
-			E('h2', {}, _('OxiDNS')),
-			E('div', { 'class': 'cbi-map-descr' },
-				_('Manage the OxiDNS runtime, service, configuration, and logs from LuCI.')),
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, _('Runtime status')),
 				E('div', { 'class': 'table cbi-section-table' }, rows)
@@ -599,7 +604,7 @@ return baseclass.extend({
 			startPolling();
 		}, 0);
 
-		return map;
+		return styles.scope(map);
 	},
 
 	handleSaveApply: null,

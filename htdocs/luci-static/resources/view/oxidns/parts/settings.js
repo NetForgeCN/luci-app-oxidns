@@ -55,13 +55,6 @@ var callCredentialsReveal = rpc.declare({
 	expect: {}
 });
 
-var callCredentialsMigrate = rpc.declare({
-	object: 'luci.oxidns',
-	method: 'credentials_migrate',
-	params: ['username'],
-	expect: {}
-});
-
 var callCredentialsClear = rpc.declare({
 	object: 'luci.oxidns',
 	method: 'credentials_clear',
@@ -79,11 +72,9 @@ var BACKEND_ERRORS = {
 	settings_save_failed: _('Failed to save settings.'),
 	invalid_credentials: _('The username or password does not meet the requirements.'),
 	credentials_write_failed: _('Failed to write the credential file.'),
-	credentials_migrate_failed: _('Credentials were written but the old UCI password remains.'),
 	credentials_missing: _('No credential file is configured.'),
 	credentials_clear_failed: _('Failed to remove the credential file.'),
 	random_failed: _('Could not generate credentials.'),
-	nothing_to_migrate: _('No legacy UCI password was found.'),
 	rpc_unavailable: _('The LuCI backend is unavailable.')
 };
 
@@ -384,9 +375,6 @@ function applyCredentialStatus(result) {
 	var user = credentialNode('oxidns-cred-user');
 	if (user)
 		user.textContent = result.user_masked || '';
-	var fingerprint = credentialNode('oxidns-cred-fingerprint');
-	if (fingerprint)
-		fingerprint.textContent = result.fingerprint || '';
 	var source = credentialNode('oxidns-cred-source');
 	if (source)
 		source.textContent = result.source === 'file' ? _('Root-only file')
@@ -399,28 +387,20 @@ function applyCredentialStatus(result) {
 		var messages = [];
 		if (result.file_present && !result.file_safe)
 			messages.push(_('The credential file has unsafe permissions. It was ignored.'));
-		if (result.legacy_plain)
-			messages.push(_('A plaintext password is still stored in UCI. Migrate it to the credential file.'));
+		if (result.file_incomplete)
+			messages.push(_('The credential file is incomplete; save a new username and password.'));
+		if (result.core_restart === 'failed')
+			messages.push(_('The credential file was updated, but the OxiDNS service could not be restarted; restart it manually.'));
+		else if (result.core_restart === 'restarted')
+			messages.push(_('The OxiDNS core was restarted to apply the credentials.'));
 		if (result.expose_warning)
 			messages.push(_('The API listens outside loopback without TLS. Basic Auth sends credentials as Base64.'));
 		warning.textContent = messages.join(' ');
 		warning.style.display = messages.length ? 'block' : 'none';
 	}
-	var migrate = credentialNode('oxidns-cred-migrate');
-	if (migrate)
-		migrate.disabled = !result.legacy_plain;
 	var clear = credentialNode('oxidns-cred-clear');
 	if (clear)
 		clear.disabled = !result.configured;
-}
-
-function refreshCredentials() {
-	return Promise.resolve(callCredentialsStatus()).then(function(result) {
-		applyCredentialStatus(result);
-		return result;
-	}).catch(function(err) {
-		setCredentialStatus(backendMessage(err, _('Failed to read credentials')), true);
-	});
 }
 
 function setCredentialStatus(message, danger) {
@@ -431,8 +411,8 @@ function setCredentialStatus(message, danger) {
 	node.className = danger ? 'alert-message error' : 'alert-message info';
 }
 
-function showCredentialModal(title, content) {
-	modal.show(title, content);
+function showCredentialModal(title, content, options) {
+	modal.show(title, content, options);
 }
 
 function generateCredentials() {
@@ -441,6 +421,7 @@ function generateCredentials() {
 			setCredentialStatus(backendMessage(result, _('Could not generate credentials.')), true);
 			return;
 		}
+		var savedOk = false;
 		showCredentialModal(_('Save these credentials now'), [
 			E('p', {}, _('They are shown once. Copy them before closing this dialog.')),
 			row(_('Username'), E('input', {
@@ -453,12 +434,31 @@ function generateCredentials() {
 				'class': 'cbi-input-text',
 				'value': result.password || ''
 			}))),
+			E('div', { 'id': 'oxidns-generated-copy-status', 'role': 'status', 'aria-live': 'polite', 'class': 'cbi-section-descr' }),
 			E('div', { 'class': 'cbi-button-row' }, [
 				E('button', {
 					'type': 'button',
 					'class': 'btn cbi-button cbi-button-neutral',
 					'click': function(ev) { ev.preventDefault(); modal.hide(); }
 				}, _('Cancel')),
+				E('button', {
+					'type': 'button',
+					'class': 'btn cbi-button cbi-button-neutral',
+					'click': function(ev) {
+						ev.preventDefault();
+						var note = document.getElementById('oxidns-generated-copy-status');
+						function report(ok) {
+							if (note)
+								note.textContent = ok ? _('Copied to clipboard.') : _('Copy failed; select the values manually.');
+						}
+						var text = (result.username || '') + '\n' + (result.password || '');
+						if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+							navigator.clipboard.writeText(text).then(function() { report(true); }, function() { report(false); });
+						} else {
+							report(false);
+						}
+					}
+				}, _('Copy credentials')),
 				E('button', {
 					'type': 'button',
 					'class': 'btn cbi-button cbi-button-positive',
@@ -468,11 +468,13 @@ function generateCredentials() {
 							field('oxidns-generated-user'),
 							field('oxidns-generated-password')
 						)).then(function(saved) {
-							modal.hide();
 							if (!saved || saved.ok === false) {
+								modal.hide();
 								setCredentialStatus(backendMessage(saved, _('Failed to write the credential file.')), true);
 								return;
 							}
+							savedOk = true;
+							modal.hide();
 							setCredentialStatus(_('Credentials saved.'), false);
 							applyCredentialStatus(saved);
 						}).catch(function(err) {
@@ -482,7 +484,13 @@ function generateCredentials() {
 					}
 				}, _('Save credentials'))
 			])
-		]);
+		], {
+			'onDismiss': function() {
+				if (!savedOk) {
+					setCredentialStatus(_('Generated credentials were discarded without saving. Generate new credentials.'), true);
+				}
+			}
+		});
 	}).catch(function(err) {
 		setCredentialStatus(backendMessage(err, _('Could not generate credentials.')), true);
 	});
@@ -508,19 +516,6 @@ function revealCredentials() {
 		]);
 	}).catch(function(err) {
 		setCredentialStatus(backendMessage(err, _('Failed to read credentials')), true);
-	});
-}
-
-function migrateCredentials() {
-	return Promise.resolve(callCredentialsMigrate('admin')).then(function(result) {
-		if (!result || result.ok === false) {
-			setCredentialStatus(backendMessage(result, _('Failed to migrate credentials')), true);
-			return;
-		}
-		setCredentialStatus(_('Migrated to the credential file.'), false);
-		applyCredentialStatus(result);
-	}).catch(function(err) {
-		setCredentialStatus(backendMessage(err, _('Failed to migrate credentials')), true);
 	});
 }
 
@@ -566,10 +561,7 @@ return baseclass.extend({
 		var settings = data.settings || data;
 		var credentials = data.credentials || {};
 
-		return E('div', { 'class': 'cbi-map' }, [
-			E('h2', {}, _('OxiDNS Settings')),
-			E('div', { 'class': 'cbi-map-descr' },
-				_('Configure OxiDNS core download sources, runtime paths, and optional download credentials.')),
+		return styles.scope(E('div', { 'class': 'cbi-map' }, [
 			E('h3', { 'id': 'api-credentials' }, _('API credentials')),
 			E('div', { 'class': 'cbi-map-descr' },
 				_('Basic Auth credentials are kept in a root-only file and injected into OxiDNS at runtime. They are never written to UCI.')),
@@ -589,10 +581,6 @@ return baseclass.extend({
 						'id': 'oxidns-cred-user',
 						'class': 'cbi-value-description'
 					}, credentials.user_masked || '')),
-					row(_('Fingerprint'), E('div', {
-						'id': 'oxidns-cred-fingerprint',
-						'class': 'cbi-value-description'
-					}, credentials.fingerprint || ''))
 				]),
 				E('div', {
 					'id': 'oxidns-cred-warning',
@@ -611,13 +599,6 @@ return baseclass.extend({
 						'class': 'btn cbi-button cbi-button-neutral',
 						'click': function(ev) { ev.preventDefault(); return revealCredentials(); }
 					}, _('View credentials')),
-					E('button', {
-						'id': 'oxidns-cred-migrate',
-						'type': 'button',
-						'class': 'btn cbi-button cbi-button-neutral',
-						'disabled': credentials.legacy_plain ? null : 'disabled',
-						'click': function(ev) { ev.preventDefault(); return migrateCredentials(); }
-					}, _('Migrate UCI password')),
 					E('button', {
 						'id': 'oxidns-cred-clear',
 						'type': 'button',
@@ -698,7 +679,7 @@ return baseclass.extend({
 					'class': 'oxidns-status'
 				})
 			])
-		]);
+		]));
 	},
 
 	handleSaveApply: null,

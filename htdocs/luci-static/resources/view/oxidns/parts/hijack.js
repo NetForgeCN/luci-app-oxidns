@@ -497,9 +497,6 @@ return baseclass.extend({
 		addCleanup(stopPolling);
 
 		var map = E('div', { 'class': 'cbi-map' }, [
-			E('h2', {}, _('DNS Hijack')),
-			E('div', { 'class': 'cbi-map-descr' },
-				_('Redirect LAN DNS requests on port 53 (TCP and UDP, IPv4 and IPv6) to the local OxiDNS DNS listener.')),
 			E('div', { 'class': 'cbi-section', 'id': 'oxidns-hijack-section' }, [
 				E('h3', {}, _('Status')),
 				E('div', {
@@ -628,7 +625,7 @@ return baseclass.extend({
 			startPolling();
 		}, 0);
 
-		return map;
+		return styles.scope(map);
 	},
 
 	handleSaveApply: null,

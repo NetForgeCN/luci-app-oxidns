@@ -54,7 +54,10 @@ jobs:
             --prefix "$RUNNER_TEMP/jsdom" jsdom
           ln -s "$RUNNER_TEMP/jsdom/node_modules" node_modules
 
-      - name: Static checks
+      - name: Static + Console architecture checks
+        # check.sh now also enforces the unified OxiDNS Console shell contract:
+        # the four workspaces, shell.wrap() wiring in every top-level view and
+        # the shell stylesheet, alongside the existing data/RPC contracts.
         run: scripts/check.sh
 
       - name: Service restart checks
@@ -87,3 +90,17 @@ jobs:
           path: dist/*
           if-no-files-found: error
           retention-days: 7
+
+  busybox:
+    name: BusyBox-only compatibility (no od/base64/openssl)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: BusyBox query encoding, credentials and ELF check
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD:/repo:ro" -w /repo busybox:1.36 \
+            sh scripts/busybox-check.sh

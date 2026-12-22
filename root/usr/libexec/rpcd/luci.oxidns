@@ -99,6 +99,7 @@ DOWNLOAD_RC=""
 MAX_JSON_FILE_BYTES=262144		# cap for file-backed JSON string values
 PROGRESS_MAX_BYTES=262144		# rotate progress logs past this size
 PROGRESS_KEEP=1					# rotated progress logs to keep
+CONFIG_BACKUP_KEEP=10			# config.yaml.* backups kept under working_dir
 DOWNLOAD_MAX_SECONDS=600		# hard timeout for a single download attempt
 DOWNLOAD_CONNECT_SECONDS=20	# connection timeout (curl)
 DOWNLOAD_MAX_BYTES=268435456	# 256 MiB upper bound for downloaded artifacts
@@ -245,7 +246,7 @@ json_saved_error() {
 	printf ',"message":'
 	json_string "$MESSAGE"
 	printf ',"saved":true,"mtime":'
-	json_string "$(stat_mtime "$CONFIG_PATH" 2>/dev/null || printf '0')"
+	json_string "$(config_fingerprint "$CONFIG_PATH" 2>/dev/null || printf '')"
 	if [ -n "$DETAIL" ]; then
 		printf ',"detail":'
 		json_string "$DETAIL"
@@ -402,7 +403,12 @@ clear_stale_dir_lock() {
 		return 1
 	fi
 	rm -f "$LOCK_DIR_PATH/pid" 2>/dev/null || return 1
-	rmdir "$LOCK_DIR_PATH" 2>/dev/null || return 1
+	if ! rmdir "$LOCK_DIR_PATH" 2>/dev/null; then
+		# Some hardened hosts deny rmdir(2) on tmpfs-like trees; remove the
+		# verified, non-symlink lock directory directly as a fallback.
+		[ -d "$LOCK_DIR_PATH" ] && [ ! -L "$LOCK_DIR_PATH" ] || return 1
+		rm -rf "$LOCK_DIR_PATH" 2>/dev/null || return 1
+	fi
 	return 0
 }
 
@@ -417,7 +423,9 @@ acquire_dir_lock() {
 			return 0
 		fi
 		rm -f "$LOCK_DIR_PATH/pid" 2>/dev/null || true
-		rmdir "$LOCK_DIR_PATH" 2>/dev/null || true
+		rmdir "$LOCK_DIR_PATH" 2>/dev/null || {
+			[ -d "$LOCK_DIR_PATH" ] && [ ! -L "$LOCK_DIR_PATH" ] && rm -rf "$LOCK_DIR_PATH" 2>/dev/null
+		} || true
 		return 1
 	fi
 	return 1
@@ -430,7 +438,9 @@ release_dir_lock() {
 	# Never remove a lock that belongs to somebody else.
 	[ "$LOCK_PID" = "$EXPECTED_PID" ] || return 0
 	rm -f "$LOCK_DIR_PATH/pid" 2>/dev/null || true
-	rmdir "$LOCK_DIR_PATH" 2>/dev/null || true
+	rmdir "$LOCK_DIR_PATH" 2>/dev/null || {
+		[ -d "$LOCK_DIR_PATH" ] && [ ! -L "$LOCK_DIR_PATH" ] && rm -rf "$LOCK_DIR_PATH" 2>/dev/null
+	} || true
 	return 0
 }
 
@@ -770,17 +780,24 @@ config_bootstrap_warnings() {
 }
 
 # Emit a JSON array of non-blocking bootstrap warnings for a config file.
+# A2/A3: collect hosts into a temp file instead of piping into `while` (ash
+# runs the loop in a subshell, so BW_SEP never survives to the next item and
+# multiple warnings lose their comma); encode each message with json_string
+# so quotes/backslashes/control bytes in a host cannot break the RPC JSON.
 emit_bootstrap_warnings_json() {
 	BW_WARN_FILE="$1"
 	[ -r "$BW_WARN_FILE" ] || { printf '[]'; return 0; }
+	BW_HOSTS="$(mktemp "$TMP_ROOT/oxidns-bw.XXXXXX")" || { printf '[]'; return 0; }
+	config_bootstrap_warnings "$BW_WARN_FILE" > "$BW_HOSTS"
 	BW_SEP=""
 	printf '['
-	config_bootstrap_warnings "$BW_WARN_FILE" | while IFS= read -r BW_HOST; do
+	while IFS= read -r BW_HOST; do
 		[ -n "$BW_HOST" ] || continue
 		printf '%s' "$BW_SEP"
-		printf '"Encrypted upstream host %s has no Dial address or Bootstrap server. When dnsmasq forwards queries to OxiDNS, resolving this host can loop back to OxiDNS."' "$BW_HOST"
+		json_string "Encrypted upstream host $BW_HOST has no Dial address or Bootstrap server. When dnsmasq forwards queries to OxiDNS, resolving this host can loop back to OxiDNS."
 		BW_SEP=","
-	done
+	done < "$BW_HOSTS"
+	rm -f "$BW_HOSTS"
 	printf ']'
 }
 
@@ -1341,6 +1358,23 @@ run_service() {
 	fi
 }
 
+# Opaque conflict token for config_save / config_read. Second-resolution
+# mtime alone misses a second edit within the same second, so combine mtime,
+# byte size and a short SHA-256 of the content. The UI treats this as an
+# opaque string and only echoes it back as base_mtime.
+config_fingerprint() {
+	CF_PATH="$1"
+	[ -e "$CF_PATH" ] || return 0
+	CF_MTIME="$(stat_mtime "$CF_PATH" 2>/dev/null || printf '0')"
+	CF_SIZE="$(file_size_bytes "$CF_PATH" 2>/dev/null || printf '0')"
+	CF_SHA=""
+	if command -v sha256sum >/dev/null 2>&1; then
+		CF_SHA="$(sha256sum "$CF_PATH" 2>/dev/null | awk '{ print substr($1, 1, 16) }' || true)"
+	fi
+	[ -n "$CF_SHA" ] || CF_SHA="nosha"
+	printf '%s-%s-%s' "$CF_MTIME" "$CF_SIZE" "$CF_SHA"
+}
+
 # Epoch seconds of a file's mtime; 0 when it cannot be determined.
 #
 # `stat` is a hard dependency (coreutils-stat), but a stripped image must not
@@ -1380,7 +1414,7 @@ emit_config_read() {
 	printf '"path":'
 	json_string "$CONFIG_PATH"
 	printf ',"mtime":'
-	json_string "$(stat_mtime "$CONFIG_PATH")"
+	json_string "$(config_fingerprint "$CONFIG_PATH")"
 	printf ',"content":'
 	json_file_string "$CONFIG_PATH"
 	printf '}\n'
@@ -1424,7 +1458,7 @@ emit_settings_read() {
 	printf ',"allow_core_upload":'
 	json_bool "$ALLOW_CORE_UPLOAD"
 	printf ','
-	json_field_string download_proxy "$DOWNLOAD_PROXY"
+	json_field_string download_proxy ""
 	printf ','
 	json_field_string github_token ''
 	printf ',"download_proxy_set":'
@@ -1534,15 +1568,14 @@ emit_settings_save() {
 		esac
 	fi
 
-	case "$REPOSITORY_VALUE" in
-		*/*) ;;
-		*)
-			json_error "invalid_core_repository" "core_repository must use owner/repo format"
-			return 1
-			;;
-	esac
-	if printf '%s' "$REPOSITORY_VALUE" | grep -q '[^A-Za-z0-9_.\/-]'; then
-		json_error "invalid_core_repository" "core_repository contains unsupported characters"
+	if ! valid_repo_slug "$REPOSITORY_VALUE"; then
+		json_error "invalid_core_repository" "core_repository must use owner/repo format"
+		return 1
+	fi
+	# Proxy URLs and tokens are stored as single UCI strings and may carry
+	# credentials; restrict them to a conservative single-line character set.
+	if [ -n "$PROXY_VALUE" ] && ! printf '%s' "$PROXY_VALUE" | grep -Eq '^[][A-Za-z0-9._~:/@!$&()*+,;=%-]+$'; then
+		json_error "invalid_download_proxy" "download_proxy must be a single-line proxy URL"
 		return 1
 	fi
 
@@ -1563,8 +1596,8 @@ emit_settings_save() {
 	fi
 
 	NEW_TOKEN="$(input_value github_token "$INPUT")"
-	if [ -n "$NEW_TOKEN" ] && ! safe_single_line_value "$NEW_TOKEN"; then
-		json_error "invalid_token" "github_token must be a single-line value"
+	if [ -n "$NEW_TOKEN" ] && { ! safe_single_line_value "$NEW_TOKEN" || ! printf '%s' "$NEW_TOKEN" | grep -Eq '^[A-Za-z0-9_.-]+$'; }; then
+		json_error "invalid_token" "github_token must be a single-line token without spaces or quotes"
 		return 1
 	fi
 
@@ -1614,16 +1647,30 @@ decode_json_escapes() {
 				else if (e == "f") { out = out sprintf("%c", 12); i++; }
 				else if (e == "\"" || e == "\\" || e == "/") { out = out e; i++; }
 				else if (e == "u") {
-					cp = codepoint(substr(s, i + 2, 4));
-					i += 5;
-					if (cp >= 55296 && cp <= 56319 && substr(s, i + 1, 2) == "\\u") {
-						low = codepoint(substr(s, i + 3, 4));
-						if (low >= 56320 && low <= 57343) {
-							cp = 65536 + (cp - 55296) * 1024 + (low - 56320);
-							i += 6;
+					hex = substr(s, i + 2, 4);
+					if (hex !~ /^[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]$/) {
+						out = out "\\u";
+						i++;
+					} else {
+						cp = codepoint(hex);
+						i += 5;
+						if (cp >= 55296 && cp <= 56319) {
+							lowhex = substr(s, i + 3, 4);
+							low = -1;
+							if (substr(s, i + 1, 2) == "\\u" &&
+								lowhex ~ /^[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]$/)
+								low = codepoint(lowhex);
+							if (low >= 56320 && low <= 57343) {
+								cp = 65536 + (cp - 55296) * 1024 + (low - 56320);
+								i += 6;
+							} else {
+								cp = 65533;
+							}
+						} else if (cp >= 56320 && cp <= 57343) {
+							cp = 65533;
 						}
+						out = out utf8(cp);
 					}
-					out = out utf8(cp);
 				}
 				else out = out c;
 			}
@@ -1653,9 +1700,12 @@ input_value() {
 		VALUE="$(printf '%s' "$INPUT" | awk -v key="$KEY" '{
 			s = $0;
 			needle = "\"" key "\"";
-			pos = index(s, needle);
-			if (pos == 0) next;
-			s = substr(s, pos + length(needle));
+			found = 0;
+			while ((pos = index(s, needle)) > 0) {
+				s = substr(s, pos + length(needle));
+				if (s ~ /^[[:space:]]*:/) { found = 1; break; }
+			}
+			if (!found) next;
 			sub(/^[[:space:]]*:[[:space:]]*/, "", s);
 			# Numeric / boolean literals are not quoted. Fallback parsing used
 			# to skip them, so on devices without jsonfilter every numeric RPC
@@ -1815,16 +1865,57 @@ path_has_parent_ref() {
 	return 1
 }
 
+# R5: runtime path validation is intentionally separate from the deletion
+# allowlists (safe_remove_*). Those are conservative on purpose - they guard
+# recursive removal during core cleanup - so reusing them here rejected legal
+# custom config/work paths. Accept any path inside an OxiDNS-owned data tree,
+# but reject parent refs, symlinks, and anything under a system root.
+valid_oxidns_data_file() {
+	PATH_VALUE="$1"
+	case "$PATH_VALUE" in
+		/*) ;;
+		*) return 1 ;;
+	esac
+	[ -L "$PATH_VALUE" ] && return 1
+	[ -d "$PATH_VALUE" ] && return 1
+	RESOLVED="$(resolved_path "$PATH_VALUE")" || return 1
+	case "$RESOLVED" in
+		/etc/oxidns/*|/var/lib/oxidns/*|/tmp/oxidns-*/*|\
+		/srv/oxidns-*/*|/opt/oxidns-*/*)
+			return 0
+			;;
+	esac
+	return 1
+}
+
+valid_oxidns_data_dir() {
+	PATH_VALUE="$1"
+	case "$PATH_VALUE" in
+		/*) ;;
+		*) return 1 ;;
+	esac
+	[ -L "$PATH_VALUE" ] && return 1
+	[ -f "$PATH_VALUE" ] && return 1
+	RESOLVED="$(resolved_path "$PATH_VALUE")" || return 1
+	case "$RESOLVED" in
+		/var/lib/oxidns|/var/lib/oxidns/*|/tmp/oxidns-*|/tmp/oxidns-*/*|\
+		/srv/oxidns-*|/srv/oxidns-*/*|/opt/oxidns-*|/opt/oxidns-*/*)
+			return 0
+			;;
+	esac
+	return 1
+}
+
 valid_config_path_setting() {
 	PATH_VALUE="$1"
 	path_has_parent_ref "$PATH_VALUE" && return 1
-	safe_remove_config_path "$PATH_VALUE"
+	valid_oxidns_data_file "$PATH_VALUE"
 }
 
 valid_working_dir_setting() {
 	PATH_VALUE="$1"
 	path_has_parent_ref "$PATH_VALUE" && return 1
-	safe_remove_working_dir "$PATH_VALUE"
+	valid_oxidns_data_dir "$PATH_VALUE"
 }
 
 validate_config_file() {
@@ -1863,6 +1954,12 @@ emit_config_validate() {
 		json_error "config_missing" "no configuration content or file available"
 		return 1
 	fi
+	VALIDATE_BYTES="$(file_size_bytes "$TMP_FILE")"
+	if [ "$VALIDATE_BYTES" -gt "$MAX_JSON_FILE_BYTES" ]; then
+		rm -f "$TMP_FILE"
+		json_detailed_error "config_too_large" "configuration exceeds the readable size limit" "config_validate" "size=$VALIDATE_BYTES limit=$MAX_JSON_FILE_BYTES"
+		return 1
+	fi
 	if OUTPUT="$(validate_config_file "$TMP_FILE")"; then
 		printf '{"ok":true,"message":'
 		json_string "${OUTPUT:-configuration is valid}"
@@ -1879,22 +1976,35 @@ emit_config_validate() {
 
 # Read api.http.listen from config.yaml. A bare ":port" or "0.0.0.0:port"
 # binds every interface; callers should prefer loopback for those.
+# L6: reuse the single config_api_listen parser so reload/metrics targets
+# can never drift from the WebUI URL derived from the same config file.
 api_listen_addr() {
-	[ -r "$CONFIG_PATH" ] || return 1
-	awk '
-function indent(s) { match(s, /[^ ]/); return RSTART ? RSTART - 1 : length(s) }
-/^api:[[:space:]]*(#.*)?$/ { inapi = 1; next }
-inapi && indent($0) == 0 && $0 !~ /^[[:space:]]*#/ { inapi = 0 }
-inapi {
-  if ($0 ~ /^[[:space:]]*http:[[:space:]]*(#.*)?$/) { level = indent($0); inhttp = 1; next }
-  if (inhttp && indent($0) <= level && $0 !~ /^[[:space:]]*#/) inhttp = 0
-  if (inhttp && $0 ~ /^[[:space:]]*listen:/) {
-    v = $0; sub(/^[^:]*:[[:space:]]*/, "", v)
-    gsub(/["'"'"']/, "", v); gsub(/[[:space:]]/, "", v)
-    print v; exit
-  }
+	config_api_listen
 }
-' "$CONFIG_PATH"
+
+# Normalised base URL ("http://host:port" or "https://host:port") for the core
+# management API. Handles an explicit scheme in listen, api.http.ssl and
+# wildcard binds (":9199", "0.0.0.0:9199", "[::]:9199").
+core_api_base_url() {
+	CAB_LISTEN="$(api_listen_addr 2>/dev/null || true)"
+	[ -n "$CAB_LISTEN" ] || CAB_LISTEN="127.0.0.1:9199"
+	CAB_SCHEME=""
+	case "$CAB_LISTEN" in
+		https://*) CAB_SCHEME="https"; CAB_LISTEN="${CAB_LISTEN#https://}" ;;
+		http://*)  CAB_SCHEME="http";  CAB_LISTEN="${CAB_LISTEN#http://}" ;;
+	esac
+	if [ -z "$CAB_SCHEME" ]; then
+		if [ -n "$(config_api_tls 2>/dev/null || true)" ]; then
+			CAB_SCHEME="https"
+		else
+			CAB_SCHEME="http"
+		fi
+	fi
+	CAB_HOST="${CAB_LISTEN%/}"
+	case "$CAB_HOST" in
+		:*|0.0.0.0:*|'[::]:'*|'::'*) CAB_HOST="127.0.0.1:${CAB_HOST##*:}" ;;
+	esac
+	printf '%s://%s' "$CAB_SCHEME" "$CAB_HOST"
 }
 
 # Request an in-process reload via POST /api/reload and wait for
@@ -1917,12 +2027,8 @@ core_api_reload() {
 		AR_DETAIL="the OxiDNS core is not installed"; return 1;
 	}
 
-	AR_LISTEN="$(api_listen_addr)"
-	[ -n "$AR_LISTEN" ] || AR_LISTEN="127.0.0.1:9199"
-	case "$AR_LISTEN" in
-		:*|0.0.0.0:*) AR_HOST="127.0.0.1:${AR_LISTEN##*:}" ;;
-		*)            AR_HOST="$AR_LISTEN" ;;
-	esac
+	AR_BASE="$(core_api_base_url)"
+	AR_HOST="$AR_BASE"
 
 	# Never put the password on the command line: curl reads it from a 0600
 	# config file. Basic Auth applies to every /api/* route.
@@ -1930,8 +2036,8 @@ core_api_reload() {
 		AR_STATUS="error"; AR_DETAIL="cannot create a temporary auth file"; return 1;
 	}
 	chmod 600 "$AR_AUTH" 2>/dev/null || true
-	AR_U="$(printf '%s' "${OXIDNS_API_USER:-}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
-	AR_P="$(printf '%s' "${OXIDNS_API_PASS:-}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+	AR_U="$(printf '%s' "${OXIDNS_API_USER:-}" | tr -d '\r\n' | sed 's/\\/\\\\/g; s/"/\\"/g')"
+	AR_P="$(printf '%s' "${OXIDNS_API_PASS:-}" | tr -d '\r\n' | sed 's/\\/\\\\/g; s/"/\\"/g')"
 	printf 'user = "%s:%s"\n' "$AR_U" "$AR_P" > "$AR_AUTH"
 
 	AR_BODY="$(mktemp "$TMP_ROOT/oxidns-api-body.XXXXXX")" || {
@@ -1943,6 +2049,14 @@ core_api_reload() {
 	AR_CODE="$(mktemp "$TMP_ROOT/oxidns-api-code.XXXXXX")" || {
 		rm -f "$AR_AUTH" "$AR_BODY" "$AR_STATE"; AR_STATUS="error"; AR_DETAIL="cannot create a temporary file"; return 1;
 	}
+	# Signals/early exit must never leave the 0600 Basic Auth file behind.
+	# core_api_reload runs in its own rpcd worker; normal returns remove the
+	# files explicitly and clear the trap below.
+	CORE_API_CLEANUP_FILES="$AR_AUTH $AR_BODY $AR_STATE $AR_CODE"
+	trap 'rm -f $CORE_API_CLEANUP_FILES' EXIT
+	trap 'rm -f $CORE_API_CLEANUP_FILES; exit 129' HUP
+	trap 'rm -f $CORE_API_CLEANUP_FILES; exit 130' INT
+	trap 'rm -f $CORE_API_CLEANUP_FILES; exit 143' TERM
 
 	# Snapshot the current reload generation so a stale success is not mistaken
 	# for this request (a busy core may still report the previous completion).
@@ -1950,24 +2064,26 @@ core_api_reload() {
 	# core: the former is written when the reload begins, the latter when it
 	# finishes. Only the completion timestamp can prove this request settled.
 	curl -sS -K "$AR_AUTH" --connect-timeout 2 --max-time 5 -o "$AR_STATE" \
-		-w '%{http_code}' "http://$AR_HOST/api/reload/status" >"$AR_CODE" 2>/dev/null || true
+		-w '%{http_code}' "$AR_BASE/api/reload/status" >"$AR_CODE" 2>/dev/null || true
 	AR_HTTP="$(cat "$AR_CODE" 2>/dev/null)"
 	AR_BEFORE_STARTED="$(probe_json_field "$AR_STATE" '@.last_started_ms')"
 	AR_BEFORE_COMPLETED="$(probe_json_field "$AR_STATE" '@.last_completed_ms')"
 	if [ "$AR_HTTP" != "200" ]; then
 		rm -f "$AR_AUTH" "$AR_BODY" "$AR_STATE" "$AR_CODE"
+		trap - EXIT HUP INT TERM
 		AR_STATUS="unavailable"
 		AR_DETAIL="the core API is not reachable at $AR_HOST (HTTP ${AR_HTTP:-none})"
 		return 1
 	fi
 
 	curl -sS -K "$AR_AUTH" -X POST --connect-timeout 2 --max-time 5 -o "$AR_BODY" \
-		-w '%{http_code}' "http://$AR_HOST/api/reload" >"$AR_CODE" 2>/dev/null || true
+		-w '%{http_code}' "$AR_BASE/api/reload" >"$AR_CODE" 2>/dev/null || true
 	AR_HTTP="$(cat "$AR_CODE" 2>/dev/null)"
 	if [ "$AR_HTTP" != "202" ]; then
 		AR_MSG="$(probe_json_field "$AR_BODY" '@.message')"
 		[ -n "$AR_MSG" ] || AR_MSG="$(tr -d '\r' <"$AR_BODY" 2>/dev/null | cut -c1-200)"
 		rm -f "$AR_AUTH" "$AR_BODY" "$AR_STATE" "$AR_CODE"
+		trap - EXIT HUP INT TERM
 		AR_STATUS="error"
 		case "$AR_HTTP" in
 			409) AR_DETAIL="another reload is already in progress; try again shortly" ;;
@@ -1985,7 +2101,7 @@ core_api_reload() {
 		AR_TRY=$((AR_TRY + 1))
 		sleep 1
 		curl -sS -K "$AR_AUTH" --connect-timeout 2 --max-time 5 -o "$AR_STATE" \
-			-w '%{http_code}' "http://$AR_HOST/api/reload/status" >"$AR_CODE" 2>/dev/null || true
+			-w '%{http_code}' "$AR_BASE/api/reload/status" >"$AR_CODE" 2>/dev/null || true
 		AR_HTTP="$(cat "$AR_CODE" 2>/dev/null)"
 		[ "$AR_HTTP" = "200" ] || continue
 		AR_STARTED="$(probe_json_field "$AR_STATE" '@.last_started_ms')"
@@ -2001,6 +2117,7 @@ core_api_reload() {
 	AR_SUCCESS="$(probe_json_field "$AR_STATE" '@.last_success_ms')"
 	AR_COMPLETED="$(probe_json_field "$AR_STATE" '@.last_completed_ms')"
 	rm -f "$AR_AUTH" "$AR_BODY" "$AR_STATE" "$AR_CODE"
+	trap - EXIT HUP INT TERM
 	# The core records completion and success in the same millisecond on a
 	# successful reload; a failed reload updates completion but keeps the old
 	# success timestamp and fills last_error.
@@ -2032,7 +2149,35 @@ emit_service_reload() {
 	fi
 }
 
+# Serialise configuration writes against each other (and against a second
+# rpcd invocation): a lock directory under the shared runtime lock root, same
+# primitive as core/UCI operations.
+run_with_config_lock() {
+	prepare_core_progress_dir || {
+		json_error "config_busy" "cannot prepare the configuration lock directory"
+		return 1
+	}
+	if ! acquire_dir_lock "$CORE_PROGRESS_DIR/config-operation.lock"; then
+		json_error "config_busy" "another configuration write is in progress"
+		return 1
+	fi
+	trap 'release_dir_lock "$CORE_PROGRESS_DIR/config-operation.lock"' EXIT
+	trap 'release_dir_lock "$CORE_PROGRESS_DIR/config-operation.lock"; exit 1' HUP INT TERM
+	if "$@"; then
+		CONFIG_ACTION_RC=0
+	else
+		CONFIG_ACTION_RC=$?
+	fi
+	release_dir_lock "$CORE_PROGRESS_DIR/config-operation.lock"
+	trap - EXIT HUP INT TERM
+	return "$CONFIG_ACTION_RC"
+}
+
 emit_config_save() {
+	run_with_config_lock emit_config_save_locked
+}
+
+emit_config_save_locked() {
 	load_settings
 	INPUT="$(cat)"
 	CONTENT="$(input_value content "$INPUT")"
@@ -2051,16 +2196,35 @@ emit_config_save() {
 		json_error "missing_content" "configuration content is required"
 		return 1
 	fi
-	if [ -n "$BASE_MTIME" ] && [ -e "$CONFIG_PATH" ] && [ "$BASE_MTIME" != "$(stat_mtime "$CONFIG_PATH")" ]; then
+	if [ -n "$BASE_MTIME" ] && [ -e "$CONFIG_PATH" ] && [ "$BASE_MTIME" != "$(config_fingerprint "$CONFIG_PATH")" ]; then
 		json_error "config_conflict" "configuration file changed since it was loaded"
 		return 1
 	fi
 
-	TMP_FILE="$(mktemp "$TMP_ROOT/oxidns-config.XXXXXX")" || {
+	CONFIG_DIR="$(dirname "$CONFIG_PATH")"
+	if ! mkdir -p "$CONFIG_DIR" 2>/dev/null; then
+		json_detailed_error "config_dir_failed" "cannot create the configuration directory" "config_save" "path=$CONFIG_PATH"
+		return 1
+	fi
+	# Create the staging file in the SAME directory as the target so the final
+	# mv is an atomic same-filesystem rename. Putting it under /tmp made the
+	# move a cross-filesystem copy that could leave a truncated config.yaml on
+	# ENOSPC or an interrupted write.
+	TMP_FILE="$(mktemp "$CONFIG_DIR/.config.yaml.XXXXXX")" || {
 		json_error "mktemp_unavailable" "cannot create a temporary configuration file"
 		return 1
 	}
-	printf '%s' "$CONTENT" > "$TMP_FILE"
+	if ! printf '%s' "$CONTENT" > "$TMP_FILE"; then
+		rm -f "$TMP_FILE"
+		json_detailed_error "config_write_failed" "cannot write the configuration file" "config_save" "path=$CONFIG_PATH"
+		return 1
+	fi
+	SAVE_BYTES="$(file_size_bytes "$TMP_FILE")"
+	if [ "$SAVE_BYTES" -gt "$MAX_JSON_FILE_BYTES" ]; then
+		rm -f "$TMP_FILE"
+		json_detailed_error "config_too_large" "configuration exceeds the readable size limit" "config_save" "size=$SAVE_BYTES limit=$MAX_JSON_FILE_BYTES"
+		return 1
+	fi
 	if ! OUTPUT="$(validate_config_file "$TMP_FILE")"; then
 		rm -f "$TMP_FILE"
 		json_error "config_invalid" "$OUTPUT"
@@ -2070,21 +2234,24 @@ emit_config_save() {
 	# it is moved to CONFIG_PATH below.
 	SAVE_WARNINGS="$(emit_bootstrap_warnings_json "$TMP_FILE")"
 
-	if ! mkdir -p "$(dirname "$CONFIG_PATH")"; then
-		rm -f "$TMP_FILE"
-		json_detailed_error "config_dir_failed" "cannot create the configuration directory" "config_save" "path=$CONFIG_PATH"
-		return 1
-	fi
 	if [ -e "$CONFIG_PATH" ] && [ ! -L "$CONFIG_PATH" ]; then
 		BACKUP_STAMP="$(date +%Y%m%d%H%M%S).$$"
 		if ! mkdir -p "$WORKING_DIR/config-backups" 2>/dev/null ||
-			! cp "$CONFIG_PATH" "$WORKING_DIR/config-backups/config.yaml.$BACKUP_STAMP" 2>/dev/null; then
+			! chmod 700 "$WORKING_DIR/config-backups" 2>/dev/null ||
+			! cp "$CONFIG_PATH" "$WORKING_DIR/config-backups/config.yaml.$BACKUP_STAMP" 2>/dev/null ||
+			! chmod 600 "$WORKING_DIR/config-backups/config.yaml.$BACKUP_STAMP" 2>/dev/null; then
 			rm -f "$TMP_FILE"
 			json_detailed_error "config_backup_failed" "cannot back up the existing configuration" "config_save" "path=$CONFIG_PATH backup=$BACKUP_STAMP"
 			return 1
 		fi
+		# Bound backup growth: keep the newest CONFIG_BACKUP_KEEP files.
+		ls -1 "$WORKING_DIR/config-backups"/config.yaml.* 2>/dev/null | sort -r |
+			sed -n "$((CONFIG_BACKUP_KEEP + 1)),\$p" |
+			while IFS= read -r OLD_BACKUP; do
+				[ -n "$OLD_BACKUP" ] && rm -f "$OLD_BACKUP" 2>/dev/null || true
+			done
 	fi
-	if ! mv "$TMP_FILE" "$CONFIG_PATH"; then
+	if ! chmod 600 "$TMP_FILE" 2>/dev/null || ! mv -f "$TMP_FILE" "$CONFIG_PATH"; then
 		rm -f "$TMP_FILE"
 		json_detailed_error "config_write_failed" "cannot write the configuration file" "config_save" "path=$CONFIG_PATH"
 		return 1
@@ -2093,7 +2260,7 @@ emit_config_save() {
 	RESTART_STATUS="not_requested"
 	RELOAD_DETAIL=""
 	MESSAGE="configuration saved"
-	if [ "$RESTART" = "true" ] || [ "$RESTART" = "1" ]; then
+	if [ "$RESTART" = "1" ]; then
 		# Prefer the core's in-process reload: it swaps the runtime without
 		# dropping DNS traffic. Only fall back to a full init restart when the
 		# core API is genuinely unavailable (old core, no curl, not listening).
@@ -2133,7 +2300,7 @@ emit_config_save() {
 	printf '{"ok":true,"path":'
 	json_string "$CONFIG_PATH"
 	printf ',"mtime":'
-	json_string "$(stat_mtime "$CONFIG_PATH")"
+	json_string "$(config_fingerprint "$CONFIG_PATH")"
 	printf ',"restart":'
 	json_string "$RESTART_STATUS"
 	printf ',"message":'
@@ -2183,8 +2350,14 @@ read_core_log_file() {
 	RCL_LIMIT="$1"
 	RCL_OUT="$2"
 	RCL_FILE="$(core_log_file_path 2>/dev/null || true)"
-	[ -n "$RCL_FILE" ] && [ -r "$RCL_FILE" ] || RCL_FILE="/tmp/oxidns.log"
-	[ -r "$RCL_FILE" ] || return 1
+	case "$RCL_FILE" in
+		/tmp/oxidns*.log|/tmp/oxidns/*.log|/var/log/oxidns*.log|/var/log/oxidns/*.log|/etc/oxidns/*.log|/etc/oxidns/*/*.log) ;;
+		*) RCL_FILE="/tmp/oxidns.log" ;;
+	esac
+	case "$RCL_FILE" in
+		*..*) RCL_FILE="/tmp/oxidns.log" ;;
+	esac
+	[ -n "$RCL_FILE" ] && [ -f "$RCL_FILE" ] && [ ! -L "$RCL_FILE" ] && [ -r "$RCL_FILE" ] || return 1
 	tail -n "$RCL_LIMIT" "$RCL_FILE" 2>/dev/null | awk '
 		BEGIN {
 			esc = sprintf("%c", 27);
@@ -2513,6 +2686,27 @@ asset_name_for_bundle() {
 	esac
 }
 
+# Repository slugs are interpolated into the GitHub API path. Restrict them to
+# one owner/repo pair so "..", extra path segments or odd characters can never
+# redirect release lookups to another API path.
+valid_repo_slug() {
+	vrs_slug="${1:-}"
+	case "$vrs_slug" in
+		''|*..*|*/*/*|*[!A-Za-z0-9_./-]*) return 1 ;;
+		*/*) ;;
+		*) return 1 ;;
+	esac
+	vrs_owner="${vrs_slug%%/*}"
+	vrs_repo="${vrs_slug#*/}"
+	case "$vrs_owner" in
+		''|.*|*.|-*|*-) return 1 ;;
+	esac
+	case "$vrs_repo" in
+		''|.*|*.) return 1 ;;
+	esac
+	[ "${#vrs_owner}" -le 39 ] && [ "${#vrs_repo}" -le 100 ]
+}
+
 release_api_url() {
 	REPOSITORY="$1"
 	TARGET="$2"
@@ -2682,8 +2876,60 @@ runtime_pin_get() {
 	printf '%s' "$PIN_VALUE"
 }
 
+# Map a Rust target to the short, jsonfilter-friendly key used in
+# runtime-pins.json format 2 (core.targets.<key>). Keys avoid '.'/'-' so a
+# plain jsonfilter path expression can address them on every rpcd build.
+runtime_pin_target_key() {
+	case "${1:-}" in
+		x86_64-unknown-linux-musl) printf 'x86_64' ;;
+		aarch64-unknown-linux-musl) printf 'aarch64' ;;
+		i686-unknown-linux-musl) printf 'i386' ;;
+		armv7-unknown-linux-musleabihf) printf 'armv7' ;;
+		arm-unknown-linux-musleabihf) printf 'armv6' ;;
+		*) return 1 ;;
+	esac
+}
+
+# Read a per-target core pin field (sha256 / binary_sha256). Format 2 keeps
+# one entry per published architecture. A legacy format-1 manifest only ever
+# pinned the x86_64 asset, so its top-level core.<field> is accepted only on
+# x86_64; other targets fail closed instead of comparing against a foreign
+# architecture's hash.
+runtime_pin_core_field() {
+	RPCF_FIELD="$1"
+	RPCF_TARGET="$2"
+	RPCF_KEY="$(runtime_pin_target_key "$RPCF_TARGET" 2>/dev/null || true)"
+	[ -n "$RPCF_KEY" ] || return 1
+	RPCF_VALUE="$(runtime_pin_get "@.core.targets.${RPCF_KEY}.${RPCF_FIELD}" || true)"
+	if [ -z "$RPCF_VALUE" ] && [ "$RPCF_KEY" = "x86_64" ]; then
+		RPCF_VALUE="$(runtime_pin_get "@.core.${RPCF_FIELD}" || true)"
+	fi
+	[ -n "$RPCF_VALUE" ] || return 1
+	printf '%s' "$RPCF_VALUE"
+}
+
+# P4 A-21: only the five architectures that oxidns-core/Makefile actually
+# builds and runtime-pins.json pins have published release assets. Runtime
+# detection still reports mips/armv5 (status shows them), but install/update
+# must reject them early with unsupported_target instead of asking GitHub for
+# an asset that does not exist. Both the static list and the shipped manifest
+# must agree.
+rust_target_is_published() {
+	case "${1:-}" in
+		x86_64-unknown-linux-musl|aarch64-unknown-linux-musl|i686-unknown-linux-musl|armv7-unknown-linux-musleabihf|arm-unknown-linux-musleabihf) ;;
+		*) return 1 ;;
+	esac
+	# A shipped manifest that lacks the target also rejects it; a missing
+	# manifest is handled by the pin policy (fail closed unless opted in).
+	if [ -r "$RUNTIME_PINS_FILE" ]; then
+		grep -qE "\"rust_target\"[[:space:]]*:[[:space:]]*\"$1\"" "$RUNTIME_PINS_FILE" 2>/dev/null || return 1
+	fi
+	return 0
+}
+
 # T1: resolve the update policy for a release channel (core/rules).
-# Sets (global, for the caller): RUNTIME_PIN_TAG, RUNTIME_PIN_SHA256.
+# Sets (global, for the caller): RUNTIME_PIN_TAG, RUNTIME_PIN_SHA256,
+# RUNTIME_PIN_TARGET.
 # Returns 0 when pinned, 1 when the operator opted in to unpinned latest,
 # 2 when neither a valid pin nor an explicit opt-in exists (fail closed).
 runtime_pin_policy() {
@@ -2692,23 +2938,26 @@ runtime_pin_policy() {
 	ALLOW_UNPINNED_RELEASE="${ALLOW_UNPINNED_RELEASE:-0}"
 	RUNTIME_PIN_TAG=""
 	RUNTIME_PIN_SHA256=""
-	if [ "$ALLOW_UNPINNED_RELEASE" != "1" ]; then
+	RUNTIME_PIN_TARGET="${RUST_TARGET:-}"
+	if [ "$CHANNEL" = "core" ] && [ -z "$RUNTIME_PIN_TARGET" ]; then
+		RUNTIME_PIN_TARGET="$(detect_rust_target 2>/dev/null || true)"
+	fi
+	if [ "$CHANNEL" = "core" ]; then
+		RUNTIME_PIN_TAG="$(runtime_pin_get "@.core.tag" || true)"
+		[ -n "$RUNTIME_PIN_TARGET" ] && \
+			RUNTIME_PIN_SHA256="$(runtime_pin_core_field sha256 "$RUNTIME_PIN_TARGET" || true)"
+	else
 		RUNTIME_PIN_TAG="$(runtime_pin_get "@.${CHANNEL}.tag" || true)"
 		RUNTIME_PIN_SHA256="$(runtime_pin_get "@.${CHANNEL}.sha256" || true)"
-		valid_sha256 "$RUNTIME_PIN_SHA256" || RUNTIME_PIN_SHA256=""
-		if [ -n "$RUNTIME_PIN_TAG" ] && [ -n "$RUNTIME_PIN_SHA256" ]; then
-			return 0
-		fi
-		return 2
 	fi
-	# Explicit opt-in: pins, when present, still win and are still enforced.
-	RUNTIME_PIN_TAG="$(runtime_pin_get "@.${CHANNEL}.tag" || true)"
-	RUNTIME_PIN_SHA256="$(runtime_pin_get "@.${CHANNEL}.sha256" || true)"
 	valid_sha256 "$RUNTIME_PIN_SHA256" || RUNTIME_PIN_SHA256=""
 	if [ -n "$RUNTIME_PIN_TAG" ] && [ -n "$RUNTIME_PIN_SHA256" ]; then
 		return 0
 	fi
-	return 1
+	if [ "$ALLOW_UNPINNED_RELEASE" = "1" ]; then
+		return 1
+	fi
+	return 2
 }
 
 # R8: never pipe tar into awk without checking tar's exit status. Both listings
@@ -3052,17 +3301,14 @@ install_core_from_release() {
 		return 1
 	fi
 
-	case "$CORE_REPOSITORY" in
-		*/*) ;;
-		*)
-			core_progress_log "error" "invalid core_repository: $CORE_REPOSITORY"
-			json_error "invalid_core_repository" "core_repository must use owner/repo format"
-			return 1
-			;;
-	esac
+	if ! valid_repo_slug "$CORE_REPOSITORY"; then
+		core_progress_log "error" "invalid core_repository: $CORE_REPOSITORY"
+		json_error "invalid_core_repository" "core_repository must use owner/repo format"
+		return 1
+	fi
 
 	core_progress_command "uname -m"
-	if ! RUST_TARGET="$(detect_rust_target 2>/dev/null)"; then
+	if ! RUST_TARGET="$(detect_rust_target 2>/dev/null)" || ! rust_target_is_published "$RUST_TARGET"; then
 		core_progress_log "error" "unsupported CPU architecture"
 		json_error "unsupported_target" "current CPU architecture does not match a published OxiDNS Linux musl release"
 		return 1
@@ -3090,7 +3336,7 @@ install_core_from_release() {
 	POLICY_RC=0
 	runtime_pin_policy core || POLICY_RC=$?
 	if [ "$POLICY_RC" -eq 2 ]; then
-		core_install_error "release_pin_required" "core updates require a firmware runtime pin or allow_unpinned_release=1" "verify_runtime_pin" "asset=$ASSET_NAME pins=$RUNTIME_PINS_FILE"
+		core_install_error "release_pin_required" "core updates require a firmware runtime pin for target $RUST_TARGET or allow_unpinned_release=1" "verify_runtime_pin" "asset=$ASSET_NAME target=$RUST_TARGET pins=$RUNTIME_PINS_FILE"
 		return 1
 	fi
 	if [ "$POLICY_RC" -eq 0 ]; then
@@ -3195,9 +3441,9 @@ install_core_from_release() {
 	if [ "$SERVICE_WAS_RUNNING" = "1" ] && [ -x "$INIT" ]; then
 		core_progress_command "$INIT stop"
 		SERVICE_OUT="$(mktemp "$TMP_ROOT/oxidns-service.XXXXXX")" || {
-		json_error "mktemp_unavailable" "cannot create a temporary service output file"
-		return 1
-	}
+			core_install_error "mktemp_unavailable" "cannot create a temporary service output file" "restart_service"
+			return 1
+		}
 		if ! run_init_action "$INIT" stop >"$SERVICE_OUT" 2>&1; then
 			MSG="$(read_error_detail_file "$SERVICE_OUT" 2>/dev/null || true)"
 			rm -f "$SERVICE_OUT"
@@ -3212,9 +3458,19 @@ install_core_from_release() {
 		core_install_error "core_backup_failed" "cannot back up the current core before replacement" "backup_core" "dir=$CORE_TMP_DIR"
 		return 1
 	fi
+	# R4: helper to bring the pre-existing service back after any rollback.
+	# The service was stopped above only when it was running beforehand, so
+	# restoring it here keeps release installs consistent with the upload path.
+	restore_service_after_rollback() {
+		if [ "$SERVICE_WAS_RUNNING" = "1" ] && [ -x "$INIT" ]; then
+			"$INIT" start >/dev/null 2>&1 || true
+		fi
+	}
+
 	core_progress_command "install core files"
 	if ! install_core_files "$UNPACK_DIR"; then
 		restore_core_files || true
+		restore_service_after_rollback
 		core_install_error "core_install_failed" "failed to install the new core files; previous core restored" "install_files" "asset=$SELECT_ASSET_NAME"
 		return 1
 	fi
@@ -3223,6 +3479,7 @@ install_core_from_release() {
 		core_progress_command "install default config to $CONFIG_PATH"
 		if ! mkdir -p "$(dirname "$CONFIG_PATH")" || ! mv "$CONFIG_TMP" "$CONFIG_PATH"; then
 			restore_core_files || true
+			restore_service_after_rollback
 			core_install_error "config_install_failed" "failed to install the default configuration; previous core restored" "install_files" "config=$CONFIG_PATH"
 			return 1
 		fi
@@ -3241,7 +3498,9 @@ install_core_from_release() {
 		CONFIG_CHECK_OUTPUT="${CONFIG_CHECK_OUTPUT:-configuration check failed}"
 		core_progress_log "error" "$CONFIG_CHECK_OUTPUT"
 		# R1: never report success when the new core cannot load the config.
+		# R4: also restart the previously running service after restoring.
 		restore_core_files || true
+		restore_service_after_rollback
 		core_install_error "config_check_failed" "the new core failed the configuration check; previous core restored" "config_check" "${CONFIG_CHECK_OUTPUT:-config check failed}"
 		return 1
 	fi
@@ -3334,13 +3593,10 @@ emit_core_update_check() {
 	PROGRESS_LOG_FILE="$CORE_PROGRESS_DIR/core-check.log"
 	core_progress_reset "check OxiDNS core updates"
 
-	case "$CORE_REPOSITORY" in
-		*/*) ;;
-		*)
-			json_error "invalid_core_repository" "core_repository must use owner/repo format"
-			return 1
-			;;
-	esac
+	if ! valid_repo_slug "$CORE_REPOSITORY"; then
+		json_error "invalid_core_repository" "core_repository must use owner/repo format"
+		return 1
+	fi
 
 	BUILD_JSON="$(build_info_json)"
 	CURRENT_VERSION="$(json_value_from_string version "$BUILD_JSON")"
@@ -3349,7 +3605,7 @@ emit_core_update_check() {
 		return 1
 	fi
 
-	if ! RUST_TARGET="$(detect_rust_target 2>/dev/null)"; then
+	if ! RUST_TARGET="$(detect_rust_target 2>/dev/null)" || ! rust_target_is_published "$RUST_TARGET"; then
 		json_error "unsupported_target" "current CPU architecture does not match a published OxiDNS Linux musl release"
 		return 1
 	fi
@@ -3358,7 +3614,42 @@ emit_core_update_check() {
 		return 1
 	fi
 
-	RELEASE_URL="$(release_api_url "$CORE_REPOSITORY" latest)"
+	# T1: the check path must obey the same runtime-pin trust policy as the
+	# install path. Otherwise a pinned deployment (ALLOW_UNPINNED_RELEASE=0)
+	# would query releases/latest and advertise an update that update can
+	# never install. Mirror runtime_pin_policy from install_core_from_release:
+	#   rc=2 -> no pin and no opt-in: do not query latest at all
+	#   rc=0 -> pinned: check the pinned tag, not the mutable latest pointer
+	#   rc=1 -> explicit opt-in without pin: keep the latest behaviour
+	POLICY_RC=0
+	runtime_pin_policy core || POLICY_RC=$?
+	if [ "$POLICY_RC" -eq 2 ]; then
+		printf '{"ok":true'
+		printf ',"current_version":'
+		json_string "$CURRENT_VERSION"
+		printf ',"latest_version":'
+		json_string ""
+		printf ',"update_available":false'
+		printf ',"update_check":"disabled_by_pin_policy"'
+		printf ',"reason":'
+		json_string "core updates are pinned by firmware; set allow_unpinned_release=1 to enable latest checks"
+		printf ',"repository":'
+		json_string "$CORE_REPOSITORY"
+		printf ',"bundle":'
+		json_string "$CORE_BUNDLE"
+		printf ',"target":'
+		json_string "$RUST_TARGET"
+		printf '}\n'
+		core_progress_log "info" "update check disabled by runtime pin policy"
+		return 0
+	fi
+	CHECK_RELEASE="latest"
+	if [ "$POLICY_RC" -eq 0 ]; then
+		CHECK_RELEASE="$(version_tag "$RUNTIME_PIN_TAG")"
+		core_progress_log "info" "pinned update check: $CHECK_RELEASE"
+	fi
+
+	RELEASE_URL="$(release_api_url "$CORE_REPOSITORY" "$CHECK_RELEASE")"
 	RELEASE_FILE="$(mktemp "$TMP_ROOT/oxidns-update-check.XXXXXX")" || {
 		json_error "mktemp_unavailable" "cannot create a temporary release metadata file"
 		return 1
@@ -3393,6 +3684,12 @@ emit_core_update_check() {
 	json_string "$LATEST_VERSION"
 	printf ',"update_available":'
 	json_bool "$UPDATE_AVAILABLE"
+	printf ',"update_check":'
+	if [ "$POLICY_RC" -eq 0 ]; then
+		json_string "pinned"
+	else
+		json_string "latest"
+	fi
 	printf ',"repository":'
 	json_string "$CORE_REPOSITORY"
 	printf ',"bundle":'
@@ -3507,9 +3804,14 @@ validate_uploaded_core_pin() {
 		syslog_service_event "BLOCKED core upload: cannot compute binary sha256"
 		return 1
 	fi
-	PIN_BIN_SHA="$(runtime_pin_get '@.core.binary_sha256' || true)"
+	UPLOAD_TARGET="$(detect_rust_target 2>/dev/null || true)"
+	if [ -z "$UPLOAD_TARGET" ]; then
+		syslog_service_event "BLOCKED core upload: unsupported CPU architecture (sha=$UPLOAD_BIN_SHA)"
+		return 1
+	fi
+	PIN_BIN_SHA="$(runtime_pin_core_field binary_sha256 "$UPLOAD_TARGET" || true)"
 	if ! valid_sha256 "$PIN_BIN_SHA"; then
-		syslog_service_event "BLOCKED core upload: no firmware core.binary_sha256 pin (sha=$UPLOAD_BIN_SHA)"
+		syslog_service_event "BLOCKED core upload: no firmware binary pin for target $UPLOAD_TARGET (sha=$UPLOAD_BIN_SHA)"
 		return 1
 	fi
 	if [ "$UPLOAD_BIN_SHA" != "$PIN_BIN_SHA" ]; then
@@ -3732,7 +4034,7 @@ emit_core_upload_install_locked() {
 			return 1
 		fi
 		TAR_OUT="$(mktemp "$TMP_ROOT/oxidns-upload-tar.XXXXXX")" || {
-		json_error "mktemp_unavailable" "cannot create a temporary tar output file"
+		upload_core_error "mktemp_unavailable" "cannot create a temporary tar output file" "unpack_archive"
 		return 1
 	}
 		core_progress_command "tar -xzf $UPLOAD_PATH -C $UNPACK_DIR"
@@ -3886,13 +4188,22 @@ detect_listener_port() {
 	# Only a DNS listener counts. The api block also has a `listen:` (default
 	# ":9199"), and taking the first one made prewarm target the HTTP API.
 	awk '
-		/type:[[:space:]]/ { t = $NF; gsub(/"/, "", t); next }
-		/listen:[[:space:]]/ {
-			v = $NF
-			gsub(/"/, "", v)
+		function scalar(line, key,   v) {
+			v = line
+			sub("^[[:space:]]*" key ":[[:space:]]*", "", v)
+			sub(/[[:space:]]+#.*$/, "", v)
+			sub(/[[:space:]]+$/, "", v)
+			if (v ~ /^".*"$/ || v ~ /^\047.*\047$/) v = substr(v, 2, length(v) - 2)
+			return v
+		}
+		/^[^[:space:]#]/ { t = ""; next }
+		/^[[:space:]]*-[[:space:]]/ { t = "" }
+		/^[[:space:]]*type:[[:space:]]/ { t = scalar($0, "type"); next }
+		/^[[:space:]]*listen:[[:space:]]/ {
+			if (t !~ /_server$/) next
+			v = scalar($0, "listen")
 			n = split(v, parts, ":")
-			if (t ~ /_server$/ && parts[n] ~ /^[0-9]+$/ &&
-			    parts[n] + 0 > 0 && parts[n] + 0 < 65536) {
+			if (parts[n] ~ /^[0-9]+$/ && parts[n] + 0 > 0 && parts[n] + 0 < 65536) {
 				print parts[n] + 0
 				exit
 			}
@@ -3910,11 +4221,20 @@ detect_listener_server() {
 	[ -n "$LP_CFG" ] || LP_CFG=/etc/oxidns/config.yaml
 	[ -r "$LP_CFG" ] || return 1
 	awk '
-		/type:[[:space:]]/ { t = $NF; gsub(/"/, "", t); next }
-		/listen:[[:space:]]/ {
-			v = $NF
-			gsub(/"/, "", v)
+		function scalar(line, key,   v) {
+			v = line
+			sub("^[[:space:]]*" key ":[[:space:]]*", "", v)
+			sub(/[[:space:]]+#.*$/, "", v)
+			sub(/[[:space:]]+$/, "", v)
+			if (v ~ /^".*"$/ || v ~ /^\047.*\047$/) v = substr(v, 2, length(v) - 2)
+			return v
+		}
+		/^[^[:space:]#]/ { t = ""; next }
+		/^[[:space:]]*-[[:space:]]/ { t = "" }
+		/^[[:space:]]*type:[[:space:]]/ { t = scalar($0, "type"); next }
+		/^[[:space:]]*listen:[[:space:]]/ {
 			if (t !~ /_server$/) next
+			v = scalar($0, "listen")
 			host = v
 			sub(/:[0-9]+$/, "", host)
 			gsub(/^\[|\]$/, "", host)
@@ -3934,10 +4254,19 @@ detect_lazy_cache_ttl() {
 	[ -n "$LP_CFG" ] || LP_CFG=/etc/oxidns/config.yaml
 	[ -r "$LP_CFG" ] || return 1
 	awk '
-		/type:[[:space:]]/ { t = $NF; gsub(/"/, "", t); next }
-		t == "cache" && /lazy_cache_ttl:[[:space:]]/ {
-			v = $NF
-			gsub(/"/, "", v)
+		function scalar(line, key,   v) {
+			v = line
+			sub("^[[:space:]]*" key ":[[:space:]]*", "", v)
+			sub(/[[:space:]]+#.*$/, "", v)
+			sub(/[[:space:]]+$/, "", v)
+			if (v ~ /^".*"$/ || v ~ /^\047.*\047$/) v = substr(v, 2, length(v) - 2)
+			return v
+		}
+		/^[^[:space:]#]/ { t = ""; next }
+		/^[[:space:]]*-[[:space:]]/ { t = "" }
+		/^[[:space:]]*type:[[:space:]]/ { t = scalar($0, "type"); next }
+		t == "cache" && /^[[:space:]]*lazy_cache_ttl:[[:space:]]/ {
+			v = scalar($0, "lazy_cache_ttl")
 			if (v ~ /^[0-9]+$/) { print v + 0; exit }
 		}
 	' "$LP_CFG"
@@ -3955,13 +4284,25 @@ load_prewarm_settings() {
 	PREWARM_LISTENER_SERVER=""
 	PREWARM_LAZY_TTL=""
 	PREWARM_PORT_MISMATCH=0
-	PREWARM_INTERVAL=1200
+	PREWARM_INTERVAL=300
+	PREWARM_WARM_KEEPER=1
 	# Listener detection does not need uci, and must run before the uci guard:
 	# these are the fallback values when the uci fields are left empty.
 	PREWARM_LISTENER_PORT="$(detect_listener_port 2>/dev/null || true)"
 	PREWARM_LISTENER_SERVER="$(detect_listener_server 2>/dev/null || true)"
 	PREWARM_LAZY_TTL="$(detect_lazy_cache_ttl 2>/dev/null || true)"
-	[ -n "$PREWARM_LISTENER_PORT" ] || PREWARM_LISTENER_PORT=5333
+	if [ -z "$PREWARM_LISTENER_PORT" ] && command -v logger >/dev/null 2>&1; then
+		# A config with a DNS server listener whose listen: line our minimal
+		# YAML scanner cannot parse would silently fall back to the stock port;
+		# say so in the log instead of mis-targeting prewarm unnoticed.
+		PREWARM_CFG_PATH="${OXIDNS_CONFIG:-}"
+		[ -n "$PREWARM_CFG_PATH" ] || PREWARM_CFG_PATH="$(uci -q get oxidns.main.config_path 2>/dev/null || true)"
+		[ -n "$PREWARM_CFG_PATH" ] || PREWARM_CFG_PATH=/etc/oxidns/config.yaml
+		if [ -r "$PREWARM_CFG_PATH" ] && grep -q 'type:[[:space:]]*[a-z0-9_]*_server' "$PREWARM_CFG_PATH" 2>/dev/null; then
+			logger -t luci-oxidns "prewarm: no DNS listener listen: line could be parsed from $PREWARM_CFG_PATH; using fallback port 5335" 2>/dev/null || true
+		fi
+	fi
+	[ -n "$PREWARM_LISTENER_PORT" ] || PREWARM_LISTENER_PORT=5335
 	[ -n "$PREWARM_LISTENER_SERVER" ] || PREWARM_LISTENER_SERVER=127.0.0.1
 
 	# No config_load here: that is a /lib/functions.sh helper, and an rpcd object
@@ -3971,16 +4312,22 @@ load_prewarm_settings() {
 	# below are the only consumers; the call added nothing.
 	if command -v uci >/dev/null 2>&1; then
 		PREWARM_ENABLED="$(uci -q get oxidns.prewarm.enabled 2>/dev/null || printf '1')"
+		# Phase-2 switch, independent of phase 1. Unset = follow enabled (legacy).
+		PREWARM_WARM_KEEPER="$(uci -q get oxidns.prewarm.warm_keeper 2>/dev/null || printf '')"
 		# Empty/unset protocol|server|port means "follow the core config".
 		PREWARM_PROTOCOL="$(uci -q get oxidns.prewarm.protocol 2>/dev/null || true)"
 		PREWARM_SERVER="$(uci -q get oxidns.prewarm.server 2>/dev/null || true)"
 		PREWARM_PORT="$(uci -q get oxidns.prewarm.port 2>/dev/null || true)"
-		PREWARM_INTERVAL="$(uci -q get oxidns.prewarm.interval 2>/dev/null || printf '1200')"
+		PREWARM_INTERVAL="$(uci -q get oxidns.prewarm.interval 2>/dev/null || printf '300')"
 	fi
 
 	case "$PREWARM_ENABLED" in
 		0|1) ;;
 		*) PREWARM_ENABLED=1 ;;
+	esac
+	case "$PREWARM_WARM_KEEPER" in
+		0|1) ;;
+		*) PREWARM_WARM_KEEPER="$PREWARM_ENABLED" ;;
 	esac
 	# A legacy install may still hold protocol=udp; keep it valid. Explicit
 	# empty falls back to auto (UDP first, TCP retry on a fully failed pass).
@@ -4011,17 +4358,17 @@ load_prewarm_settings() {
 			fi
 			;;
 	esac
-	[ -n "$PREWARM_PORT" ] || PREWARM_PORT=5333
+	[ -n "$PREWARM_PORT" ] || PREWARM_PORT=5335
 	# Only warn when the operator pinned a port that differs from the listener;
 	# an empty (auto) port always tracks the listener by definition.
 	if [ "$PREWARM_PORT_MANUAL" = "1" ] && [ "$PREWARM_PORT" != "$PREWARM_LISTENER_PORT" ]; then
 		PREWARM_PORT_MISMATCH=1
 	fi
 	case "$PREWARM_INTERVAL" in
-		''|*[!0-9]*) PREWARM_INTERVAL=1200 ;;
+		''|*[!0-9]*) PREWARM_INTERVAL=300 ;;
 		*)
 			if [ "$PREWARM_INTERVAL" -ne 0 ] && [ "$PREWARM_INTERVAL" -lt 60 ]; then
-				PREWARM_INTERVAL=1200
+				PREWARM_INTERVAL=300
 			elif [ "$PREWARM_INTERVAL" -gt 86400 ]; then
 				PREWARM_INTERVAL=86400
 			fi
@@ -4059,6 +4406,8 @@ emit_prewarm_read() {
 	printf '"ok":true,'
 	printf '"enabled":'
 	json_bool "$PREWARM_ENABLED"
+	printf ',"warm_keeper":'
+	json_bool "$PREWARM_WARM_KEEPER"
 	printf ',"protocol":'
 	json_string "$PREWARM_PROTOCOL"
 	printf ',"server":'
@@ -4099,6 +4448,140 @@ emit_prewarm_read() {
 	printf '}\n'
 }
 
+# Read-only snapshot of the phase-2 Warm Keeper's on-disk state. All files
+# live under /var/lib/oxidns/warm-keeper and are written atomically by the
+# keeper daemon, so a partial read is harmless. Missing files (keeper never
+# ran yet) are reported as zero values rather than an error, so the UI can
+# show an "idle" state on a fresh install.
+emit_warm_keeper_status() {
+	WKSD_STATE_DIR="${OXIDNS_WK_STATE_DIR:-/var/lib/oxidns/warm-keeper}"
+	WKSD_HEALTH="$(cat "$WKSD_STATE_DIR/health.state" 2>/dev/null || printf 'DOWN')"
+	case "$WKSD_HEALTH" in
+		READY|DEGRADED|DOWN) ;;
+		*) WKSD_HEALTH=DOWN ;;
+	esac
+	# UCI switch and procd instance state are shown separately: a process may be
+	# running while disabled (self-gated), so "running" alone is misleading.
+	WKSD_ENABLED=1
+	if command -v uci >/dev/null 2>&1; then
+		WKSD_ENABLED="$(uci -q get oxidns.prewarm.warm_keeper 2>/dev/null || true)"
+		[ -n "$WKSD_ENABLED" ] || WKSD_ENABLED="$(uci -q get oxidns.prewarm.enabled 2>/dev/null || printf '1')"
+	fi
+	case "$WKSD_ENABLED" in
+		0|1) ;;
+		*) WKSD_ENABLED=1 ;;
+	esac
+	WKSD_RUNNING=0
+	WKSD_BIN="/usr/libexec/oxidns-warm-keeper"
+	for WKSD_PROC in /proc/[0-9]*; do
+		[ -r "$WKSD_PROC/cmdline" ] || continue
+		# Exact argv element match: a substring test also matches `grep` or
+		# `cp` commands that merely mention the path in their arguments.
+		if tr '\0' '\n' < "$WKSD_PROC/cmdline" 2>/dev/null | \
+			awk -v want="$WKSD_BIN" '$0 == want { found = 1 } END { exit !found }'; then
+			WKSD_RUNNING=1; break
+		fi
+	done
+	# Health sub-checks are written by the keeper on every cycle.
+	WKSD_LOCAL=0; WKSD_TCP=0; WKSD_UDP=0; WKSD_PASSES=0
+	if [ -r "$WKSD_STATE_DIR/health.detail" ]; then
+		WKSD_HD="$(cat "$WKSD_STATE_DIR/health.detail" 2>/dev/null)"
+		case "$WKSD_HD" in *local=1*) WKSD_LOCAL=1 ;; esac
+		case "$WKSD_HD" in *tcp=1*) WKSD_TCP=1 ;; esac
+		case "$WKSD_HD" in *udp=1*) WKSD_UDP=1 ;; esac
+		WKSD_PASSES="$(printf '%s' "$WKSD_HD" | sed -n 's/.*passes=\([0-9][0-9]*\).*/\1/p' | head -1)"
+	fi
+	case "$WKSD_PASSES" in ''|*[!0-9]*) WKSD_PASSES=0 ;; esac
+	# Last cold-expiry run: date<TAB>dropped<TAB>ok.
+	WKSD_EXPIRY_DATE=''; WKSD_EXPIRY_DROPPED=0; WKSD_EXPIRY_OK=0; WKSD_EXPIRY_STATE=''
+	if [ -r "$WKSD_STATE_DIR/expiry.state" ]; then
+		WKSD_EXPIRY_LINE="$(cat "$WKSD_STATE_DIR/expiry.state" 2>/dev/null)"
+		WKSD_EXPIRY_DATE="$(printf '%s' "$WKSD_EXPIRY_LINE" | cut -f1)"
+		WKSD_EXPIRY_DROPPED="$(printf '%s' "$WKSD_EXPIRY_LINE" | cut -f2)"
+		WKSD_EXPIRY_OK="$(printf '%s' "$WKSD_EXPIRY_LINE" | cut -f3)"
+		WKSD_EXPIRY_STATE="$(printf '%s' "$WKSD_EXPIRY_LINE" | cut -f4)"
+	fi
+	case "$WKSD_EXPIRY_DROPPED" in ''|*[!0-9]*) WKSD_EXPIRY_DROPPED=0 ;; esac
+	case "$WKSD_EXPIRY_OK" in ''|*[!0-9]*) WKSD_EXPIRY_OK=0 ;; esac
+	case "$WKSD_EXPIRY_STATE" in COMPLETE|PARTIAL) ;; *) WKSD_EXPIRY_STATE='' ;; esac
+	WKSD_ACTIVE=0; WKSD_PROMOTED=0; WKSD_HEAT=0
+	[ -f "$WKSD_STATE_DIR/active.txt" ] && \
+		WKSD_ACTIVE="$(wc -l < "$WKSD_STATE_DIR/active.txt" 2>/dev/null | awk '{print $1+0}')"
+	[ -f "$WKSD_STATE_DIR/promoted.txt" ] && \
+		WKSD_PROMOTED="$(wc -l < "$WKSD_STATE_DIR/promoted.txt" 2>/dev/null | awk '{print $1+0}')"
+	[ -f "$WKSD_STATE_DIR/heat.tsv" ] && \
+		WKSD_HEAT="$(wc -l < "$WKSD_STATE_DIR/heat.tsv" 2>/dev/null | awk '{print $1+0}')"
+
+	# metrics.json is written with tmp+mv by the keeper. Extract scalars defensively.
+	WKSD_LAST_OK=0; WKSD_LAST_TOTAL=0; WKSD_LAST_PREFLUSH=0; WKSD_LAST_PLANNED=0; WKSD_LAST_TS=0
+	WKSD_LAST_STAGE=''; WKSD_LAST_REASON=''
+	if [ -r "$WKSD_STATE_DIR/metrics.json" ]; then
+		WKSD_METRICS="$(cat "$WKSD_STATE_DIR/metrics.json" 2>/dev/null)"
+		WKSD_LAST_OK="$(printf '%s' "$WKSD_METRICS" | sed -n 's/.*"ok"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1)"
+		WKSD_LAST_TOTAL="$(printf '%s' "$WKSD_METRICS" | sed -n 's/.*"total"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1)"
+		WKSD_LAST_PREFLUSH="$(printf '%s' "$WKSD_METRICS" | sed -n 's/.*"preflush"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1)"
+		WKSD_LAST_PLANNED="$(printf '%s' "$WKSD_METRICS" | sed -n 's/.*"preflush_planned"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1)"
+		WKSD_LAST_TS="$(printf '%s' "$WKSD_METRICS" | sed -n 's/.*"ts"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1)"
+		# stage/reason are fixed ASCII tokens written by the keeper. Whitelist
+		# them before emitting into JSON so a corrupted file cannot break it.
+		WKSD_LAST_STAGE="$(printf '%s' "$WKSD_METRICS" | sed -n 's/.*"stage"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
+		WKSD_LAST_REASON="$(printf '%s' "$WKSD_METRICS" | sed -n 's/.*"reason"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
+		case "$WKSD_LAST_STAGE" in warm|health|discover|build) ;; *) WKSD_LAST_STAGE='' ;; esac
+		case "$WKSD_LAST_REASON" in gate_down|api_auth|recorder_partial|discover_failed|build_failed|warm_failed|'') ;; *) WKSD_LAST_REASON='' ;; esac
+	fi
+	for WKSD_V in WKSD_LAST_OK WKSD_LAST_TOTAL WKSD_LAST_PREFLUSH WKSD_LAST_PLANNED WKSD_LAST_TS; do
+		case "$(eval "printf '%s' \"\$$WKSD_V\"")" in
+			''|*[!0-9]*) eval "$WKSD_V=0" ;;
+		esac
+	done
+
+	# Domain samples: promoted pool and the hottest heat candidates. Cap each
+	# at 12 entries so a large pool cannot inflate the ubus reply. Domains are
+	# validated to a safe charset before json_string encodes them.
+	WKSD_PROMOTED_JSON=''
+	if [ -f "$WKSD_STATE_DIR/promoted.txt" ]; then
+		WKSD_PROMOTED_JSON="$(awk '
+			{ sub(/\r$/, ""); gsub(/^[[:space:]]+|[[:space:]]+$/, ""); if ($0=="" || substr($0,1,1)=="#") next
+			  if ($0 ~ /^[A-Za-z0-9._-]+$/) { printf "%s\"%s\"", (n++ ? "," : ""), tolower($0) }
+			  if (n>=12) exit }' "$WKSD_STATE_DIR/promoted.txt")"
+	fi
+	WKSD_HEAT_JSON=''
+	if [ -f "$WKSD_STATE_DIR/heat.tsv" ]; then
+		WKSD_HEAT_JSON="$(awk -F'\t' '
+			{ d=$1; gsub(/^[[:space:]]+|[[:space:]]+$/, "", d)
+			  if (d=="" || d !~ /^[A-Za-z0-9._-]+$/) next
+			  h=0.5*($2+0)+0.3*($3+0)+0.2*($4+0)
+			  printf "%.2f\t%s\n", h, tolower(d) }
+		' "$WKSD_STATE_DIR/heat.tsv" | sort -t "$(printf '\t')" -k1,1nr | head -12 | awk -F'\t' '
+			{ printf "%s{\"name\":\"%s\",\"heat\":%s}", (n++ ? "," : ""), $2, $1 }')"
+	fi
+
+	printf '{'
+	printf '"ok":true,'
+	printf '"enabled":%s,"running":%s' "$WKSD_ENABLED" "$WKSD_RUNNING"
+	printf ',"health":'
+	json_string "$WKSD_HEALTH"
+	printf ',"health_local":%s,"health_tcp":%s,"health_udp":%s,"health_passes":%s' \
+		"$WKSD_LOCAL" "$WKSD_TCP" "$WKSD_UDP" "$WKSD_PASSES"
+	printf ',"active":%s,"promoted":%s,"heat_candidates":%s' \
+		"${WKSD_ACTIVE:-0}" "${WKSD_PROMOTED:-0}" "${WKSD_HEAT:-0}"
+	printf ',"last_warm_ok":%s,"last_warm_total":%s,"last_preflush":%s,"last_preflush_planned":%s,"last_run":%s' \
+		"${WKSD_LAST_OK:-0}" "${WKSD_LAST_TOTAL:-0}" "${WKSD_LAST_PREFLUSH:-0}" \
+		"${WKSD_LAST_PLANNED:-0}" "${WKSD_LAST_TS:-0}"
+	printf ',"last_stage":'
+	json_string "$WKSD_LAST_STAGE"
+	printf ',"last_reason":'
+	json_string "$WKSD_LAST_REASON"
+	printf ',"last_expiry_date":'
+	json_string "$WKSD_EXPIRY_DATE"
+	printf ',"last_expiry_dropped":%s,"last_expiry_ok":%s,"last_expiry_state":' \
+		"$WKSD_EXPIRY_DROPPED" "$WKSD_EXPIRY_OK"
+	json_string "$WKSD_EXPIRY_STATE"
+	printf ',"promoted_domains":[%s],"top_heat":[%s]' \
+		"$WKSD_PROMOTED_JSON" "$WKSD_HEAT_JSON"
+	printf '}\n'
+}
+
 # R6/R12: no `|| true` on uci set; uci_transaction reverts on failure.
 # An empty protocol/server/port means "follow the core config", so those
 # options are deleted rather than written as an empty string.
@@ -4108,6 +4591,7 @@ prewarm_save_apply() {
 		uci -q rename "oxidns.$NEW_SECTION=prewarm" || return 1
 	fi
 	uci -q set "oxidns.prewarm.enabled=$ENABLED_VALUE" || return 1
+	uci -q set "oxidns.prewarm.warm_keeper=$WARM_KEEPER_VALUE" || return 1
 	if [ "$CLEAR_PROTOCOL" = "1" ]; then
 		uci -q delete oxidns.prewarm.protocol || return 1
 	else
@@ -4140,6 +4624,8 @@ emit_prewarm_save() {
 	CLEAR_PORT=0
 	ENABLED_VALUE="$(input_value enabled "$INPUT")"
 	[ -n "$ENABLED_VALUE" ] || ENABLED_VALUE="$PREWARM_ENABLED"
+	WARM_KEEPER_VALUE="$(input_value warm_keeper "$INPUT")"
+	[ -n "$WARM_KEEPER_VALUE" ] || WARM_KEEPER_VALUE="$PREWARM_WARM_KEEPER"
 	# Only an explicit empty string means "follow config". An absent key keeps
 	# the current value, so partial RPC callers cannot silently reset fields.
 	if input_has_key protocol "$INPUT"; then
@@ -4179,6 +4665,19 @@ emit_prewarm_save() {
 		case "$ENABLED_VALUE" in
 			1|true) ENABLED_VALUE=1 ;;
 			*) ENABLED_VALUE=0 ;;
+		esac
+	fi
+	if input_has_key warm_keeper "$INPUT"; then
+		case "$WARM_KEEPER_VALUE" in
+			0|1|true|false) ;;
+			*)
+				json_error "invalid_warm_keeper" "warm_keeper must be true or false"
+				return 1
+				;;
+		esac
+		case "$WARM_KEEPER_VALUE" in
+			1|true) WARM_KEEPER_VALUE=1 ;;
+			*) WARM_KEEPER_VALUE=0 ;;
 		esac
 	fi
 	case "$PROTOCOL_VALUE" in
@@ -4225,7 +4724,11 @@ emit_prewarm_save() {
 		json_error "prewarm_dir_unavailable" "cannot create $PREWARM_DIR"
 		return 1
 	fi
-	TMP_FILE="$PREWARM_DIR/.prewarm.txt.$$"
+	TMP_FILE="$(mktemp "$PREWARM_DIR/.prewarm.txt.XXXXXX" 2>/dev/null)" || {
+		json_error "mktemp_unavailable" "cannot create a temporary prewarm file"
+		return 1
+	}
+	chmod 600 "$TMP_FILE" 2>/dev/null || true
 	if ! printf '%s' "$CONTENT_VALUE" | tr -d '\r' | \
 		awk 'BEGIN { ORS = "\n" } { print }' > "$TMP_FILE"; then
 		rm -f "$TMP_FILE"
@@ -4239,16 +4742,38 @@ emit_prewarm_save() {
 		return 1
 	fi
 
-	if ! uci_transaction oxidns prewarm_save_apply; then
-		rm -f "$TMP_FILE"
-		json_error "prewarm_save_failed" "cannot commit prewarm settings"
-		return 1
+	# Install the list first and roll it back if the UCI commit fails. The
+	# previous order committed UCI first, so a failed mv left settings and
+	# domain list out of sync with no way to undo the committed UCI change.
+	PREWARM_BACKUP=""
+	if [ -e "$PREWARM_FILE" ] && [ ! -L "$PREWARM_FILE" ]; then
+		PREWARM_BACKUP="$(mktemp "$PREWARM_DIR/.prewarm.bak.XXXXXX" 2>/dev/null)" || {
+			PREWARM_BACKUP=""
+			rm -f "$TMP_FILE"
+			json_error "prewarm_save_failed" "cannot back up the current prewarm list"
+			return 1
+		}
+		if ! cp "$PREWARM_FILE" "$PREWARM_BACKUP" 2>/dev/null || 			! chmod 600 "$PREWARM_BACKUP" 2>/dev/null; then
+			rm -f "$TMP_FILE" "$PREWARM_BACKUP"
+			json_error "prewarm_save_failed" "cannot back up the current prewarm list"
+			return 1
+		fi
 	fi
-	if ! mv -f "$TMP_FILE" "$PREWARM_FILE"; then
-		rm -f "$TMP_FILE"
+	if ! chmod 600 "$TMP_FILE" 2>/dev/null || ! mv -f "$TMP_FILE" "$PREWARM_FILE"; then
+		rm -f "$TMP_FILE" "$PREWARM_BACKUP"
 		json_error "prewarm_save_failed" "cannot install the prewarm list"
 		return 1
 	fi
+	if ! uci_transaction oxidns prewarm_save_apply; then
+		if [ -n "$PREWARM_BACKUP" ]; then
+			mv -f "$PREWARM_BACKUP" "$PREWARM_FILE" 2>/dev/null || rm -f "$PREWARM_BACKUP"
+		else
+			rm -f "$PREWARM_FILE" 2>/dev/null || true
+		fi
+		json_error "prewarm_save_failed" "cannot commit prewarm settings"
+		return 1
+	fi
+	[ -n "$PREWARM_BACKUP" ] && rm -f "$PREWARM_BACKUP" 2>/dev/null || true
 
 	# Reply with the effective target: a cleared field resolves to the listener
 	# derived from config.yaml, so the UI can show exactly what will be used.
@@ -4259,6 +4784,8 @@ emit_prewarm_save() {
 	printf '"ok":true,'
 	printf '"enabled":'
 	json_bool "$ENABLED_VALUE"
+	printf ',"warm_keeper":'
+	json_bool "$WARM_KEEPER_VALUE"
 	printf ',"protocol":'
 	json_string "$PROTOCOL_VALUE"
 	printf ',"server":'
@@ -4290,7 +4817,22 @@ emit_prewarm_run() {
 		esac
 		return 1
 	fi
-	printf '{"ok":true}\n'
+	# Parse the helper's summary line so the UI can display answered/total
+	# instead of a bare ok:true. Missing fields fall back to 0/empty.
+	PR_ANSWERED=0; PR_TOTAL=0; PR_FAILED=0; PR_PROTOCOL=""; PR_SERVER=""; PR_PORT=""
+	PR_SUMMARY="$(printf '%s\n' "$PREWARM_OUTPUT" | sed -n 's/.*prewarm_summary: answered=\([0-9][0-9]*\) total=\([0-9][0-9]*\) failed=\([0-9][0-9]*\) protocol=\([a-z][a-z]*\) server=\([^ ]*\) port=\([^ ]*\).*/\1 \2 \3 \4 \5 \6/p' | tail -n 1)"
+	if [ -n "$PR_SUMMARY" ]; then
+		set -- $PR_SUMMARY
+		PR_ANSWERED="${1:-0}"; PR_TOTAL="${2:-0}"; PR_FAILED="${3:-0}"
+		PR_PROTOCOL="${4:-}"; PR_SERVER="${5:-}"; PR_PORT="${6:-}"
+	fi
+	printf '{"ok":true,"answered":%s,"total":%s,"failed":%s,"protocol":' "$PR_ANSWERED" "$PR_TOTAL" "$PR_FAILED"
+	json_string "$PR_PROTOCOL"
+	printf ',"server":'
+	json_string "$PR_SERVER"
+	printf ',"port":'
+	json_string "$PR_PORT"
+	printf '}\n'
 }
 
 
@@ -4299,7 +4841,8 @@ emit_prewarm_run() {
 
 hijack_managed_sections() {
 	for SECT in "$HIJACK_SECT_BOTH" "$HIJACK_SECT_UDP" "$HIJACK_SECT_TCP"; do
-		if uci -q get "firewall.$SECT" >/dev/null 2>&1; then
+		if uci -q get "firewall.$SECT" >/dev/null 2>&1 && \
+			[ "$(uci -q get "firewall.$SECT.name" 2>/dev/null || true)" = "$HIJACK_MARK" ]; then
 			printf '%s\n' "$SECT"
 		fi
 	done
@@ -4502,83 +5045,29 @@ emit_hijack_save() {
 }
 
 # ===== API credentials (root-only file, no plaintext in UCI) =====
+# Credential primitives live in the shared /usr/libexec/oxidns-auth loader
+# (sourced above). Keep thin wrappers so the rpcd method names stay stable
+# while there is exactly ONE implementation of validation, randomness and
+# atomic same-directory writes -- the two copies had already started to drift
+# on validation rules. If the library is missing the wrappers fail closed.
 credentials_write_file() {
-	cw_user="$1"
-	cw_pass="$2"
-	cw_dir="$(dirname "$AUTH_FILE")"
-	mkdir -p "$cw_dir" 2>/dev/null || return 1
-	[ -L "$AUTH_FILE" ] && return 1
-	cw_tmp="$(mktemp "$TMP_ROOT/oxidns-auth.XXXXXX" 2>/dev/null)" || return 1
-	if ! printf "OXIDNS_API_USER='%s'\nOXIDNS_API_PASS='%s'\n" \
-		"$cw_user" "$cw_pass" > "$cw_tmp"; then
-		rm -f "$cw_tmp" 2>/dev/null || true
-		return 1
-	fi
-	chmod 600 "$cw_tmp" 2>/dev/null || {
-		rm -f "$cw_tmp" 2>/dev/null || true
-		return 1
-	}
-	if ! mv -f "$cw_tmp" "$AUTH_FILE" 2>/dev/null; then
-		rm -f "$cw_tmp" 2>/dev/null || true
-		return 1
-	fi
-	return 0
+	command -v auth_write_file >/dev/null 2>&1 && auth_write_file "$1" "$2"
 }
 
 credentials_valid_user() {
-	case "${1:-}" in
-		''|*[!A-Za-z0-9_-]*) return 1 ;;
-	esac
-	[ "${#1}" -le 64 ]
+	command -v auth_valid_user >/dev/null 2>&1 && auth_valid_user "$1"
 }
 
 credentials_valid_pass() {
-	case "${1:-}" in
-		''|*\'*) return 1 ;;
-	esac
-	[ "${#1}" -ge 8 ] && [ "${#1}" -le 256 ]
+	command -v auth_valid_pass >/dev/null 2>&1 && auth_valid_pass "$1"
 }
 
 credentials_random_secret() {
-	# Ordered from an optional host tool down to the one path that is always
-	# available. A stock OpenWrt 25.12 image ships busybox WITHOUT the od and
-	# base64 applets and has no openssl binary, so the first three branches are
-	# all skipped there and the previous version returned an empty secret --
-	# every "Generate credentials" click failed with random_failed. The last
-	# branch needs only dd and tr, which are part of the base image.
-	crs=''
-	if command -v openssl >/dev/null 2>&1; then
-		crs="$(openssl rand -base64 32 2>/dev/null | tr -dc 'A-Za-z0-9')" || true
-		[ -n "$crs" ] || crs=''
-	fi
-	if [ -z "$crs" ] && command -v base64 >/dev/null 2>&1; then
-		crs="$(dd if=/dev/urandom bs=64 count=1 2>/dev/null | base64 2>/dev/null | tr -dc 'A-Za-z0-9')" || true
-		[ -n "$crs" ] || crs=''
-	fi
-	if [ -z "$crs" ] && command -v od >/dev/null 2>&1; then
-		crs="$(od -An -N32 -tx1 /dev/urandom 2>/dev/null | tr -dc '0-9a-f')" || true
-		[ -n "$crs" ] || crs=''
-	fi
-	if [ -z "$crs" ]; then
-		# Busybox-only path. 96 random bytes yield roughly 23 base62 characters
-		# because tr drops everything that is not [A-Za-z0-9]; loop until 32
-		# characters are collected, with a bounded number of rounds so a broken
-		# /dev/urandom cannot spin forever.
-		crs_rounds=0
-		while [ "${#crs}" -lt 32 ] && [ "$crs_rounds" -lt 8 ]; do
-			# LC_ALL=C keeps tr byte-oriented; without it a UTF-8 locale makes
-			# some tr implementations abort on random bytes.
-			crs="$crs$(LC_ALL=C dd if=/dev/urandom bs=96 count=1 2>/dev/null | LC_ALL=C tr -dc 'A-Za-z0-9')"
-			crs_rounds=$((crs_rounds + 1))
-		done
-	fi
-	printf '%s' "$crs" | cut -c1-32
+	command -v auth_random_secret >/dev/null 2>&1 && auth_random_secret
 }
 
 credentials_random_user() {
-	cu_plain="$(credentials_random_secret | tr -dc 'A-Za-z0-9' 2>/dev/null)"
-	[ -n "$cu_plain" ] || cu_plain="admin$(date +%s 2>/dev/null || printf '1')"
-	printf 'op_%s' "$(printf '%s' "$cu_plain" | cut -c1-8)"
+	command -v auth_random_user >/dev/null 2>&1 && auth_random_user
 }
 
 credentials_masked_user() {
@@ -4607,7 +5096,10 @@ emit_credentials_status() {
 	load_api_credentials
 	LEGACY_PASS="$(uci_get api_pass '')"
 	FILE_CONFIGURED=0
-	if [ "$AUTH_FILE_SAFE" = "1" ] && { [ -n "$API_USER" ] || [ -n "$API_PASS" ]; }; then
+	# A usable pair needs BOTH values: the startup self-heal regenerates a
+	# half-written file, so reporting a one-field file as configured made the
+	# page believe credentials exist while the next boot replaced them.
+	if [ "$AUTH_FILE_SAFE" = "1" ] && [ -n "$API_USER" ] && [ -n "$API_PASS" ]; then
 		FILE_CONFIGURED=1
 	fi
 	SOURCE="none"
@@ -4615,10 +5107,6 @@ emit_credentials_status() {
 		SOURCE="file"
 	elif [ -n "$LEGACY_PASS" ]; then
 		SOURCE="legacy"
-	fi
-	FP=""
-	if [ -n "$API_USER" ] || [ -n "$API_PASS" ]; then
-		FP="$(auth_fingerprint "$API_USER:$API_PASS")"
 	fi
 	LISTEN="$(config_api_listen 2>/dev/null || true)"
 	TLS="$(config_api_tls 2>/dev/null || true)"
@@ -4630,18 +5118,49 @@ emit_credentials_status() {
 	[ "$EXPOSED" = "1" ] && [ -z "$TLS" ] || EXPOSED=0
 	printf '{"ok":true,"configured":'
 	if [ "$FILE_CONFIGURED" = "1" ] || [ -n "$LEGACY_PASS" ]; then json_bool 1; else json_bool 0; fi
+	# Additive diagnostic: a present, safe file with only one half present.
+	if [ "$AUTH_FILE_SAFE" = "1" ] && { [ -n "$API_USER" ] || [ -n "$API_PASS" ]; } && [ "$FILE_CONFIGURED" != "1" ]; then
+		printf ',"file_incomplete":true'
+	else
+		printf ',"file_incomplete":false'
+	fi
 	printf ',"source":'; json_string "$SOURCE"
 	printf ',"user_masked":'; json_string "$(credentials_masked_user "$API_USER")"
-	printf ',"fingerprint":'; json_string "$FP"
 	printf ',"auth_file":'; json_string "$AUTH_FILE"
 	printf ',"file_present":'; json_bool "$AUTH_FILE_PRESENT"
 	printf ',"file_safe":'; json_bool "$AUTH_FILE_SAFE"
 	printf ',"file_mode":'; json_string "$AUTH_FILE_MODE"
-	printf ',"legacy_plain":'; if [ -n "$LEGACY_PASS" ]; then json_bool 1; else json_bool 0; fi
 	printf ',"api_listen":'; json_string "$LISTEN"
 	printf ',"api_tls":'; if [ -n "$TLS" ]; then json_bool 1; else json_bool 0; fi
 	printf ',"expose_warning":'; json_bool "$EXPOSED"
+	if [ -n "${CRED_RESTART_STATUS:-}" ]; then
+		printf ',"core_restart":'; json_string "$CRED_RESTART_STATUS"
+		CRED_RESTART_STATUS=""
+	fi
 	printf '}\n'
+}
+
+# The running core receives the credential pair through procd's env table,
+# which is fixed when the instance is created. Writing the file alone leaves
+# rpcd (which reads the file on every call) and the core (still holding the
+# previous env) disagreeing until a manual restart. Restart the service so
+# procd rebuilds the instance env from the new file. When the service is not
+# running the next start picks the file up anyway, so that is not an error.
+# Sets CRED_RESTART_STATUS: not_installed | not_running | restarted | failed.
+credentials_restart_core() {
+	CRED_RESTART_STATUS="not_installed"
+	CR_INIT="$(init_script)"
+	[ -x "$CR_INIT" ] && [ -x "$OXIDNS_BIN" ] || return 0
+	if ! service_running; then
+		CRED_RESTART_STATUS="not_running"
+		return 0
+	fi
+	if "$CR_INIT" restart >/dev/null 2>&1; then
+		CRED_RESTART_STATUS="restarted"
+		return 0
+	fi
+	CRED_RESTART_STATUS="failed"
+	return 1
 }
 
 emit_credentials_generate() {
@@ -4665,20 +5184,28 @@ emit_credentials_set() {
 		return 1
 	fi
 	if ! credentials_valid_pass "$CP"; then
-		json_error "invalid_credentials" "password must be 8-256 characters and contain no single quote"
+		json_error "invalid_credentials" "password must be 8-256 printable characters without spaces, quotes or backslash"
 		return 1
 	fi
 	if ! credentials_write_file "$CU" "$CP"; then
 		json_error "credentials_write_failed" "failed to write the root-only credential file"
 		return 1
 	fi
+	CRED_RESTART_STATUS=""
+	credentials_restart_core || true
 	emit_credentials_status
 }
 
 emit_credentials_reveal() {
 	load_api_credentials
-	if [ -z "$API_USER" ] && [ -z "$API_PASS" ]; then
-		json_error "credentials_missing" "no credential file is configured"
+	# Never hand out half a pair: a complete pair is what the core and the
+	# startup self-heal require, and a truncated file is not usable.
+	if [ "$AUTH_FILE_SAFE" != "1" ] || [ -z "$API_USER" ] || [ -z "$API_PASS" ]; then
+		if [ "$AUTH_FILE_SAFE" = "1" ] && { [ -n "$API_USER" ] || [ -n "$API_PASS" ]; }; then
+			json_error "credentials_incomplete" "the credential file is incomplete; save a new pair"
+		else
+			json_error "credentials_missing" "no credential file is configured"
+		fi
 		return 1
 	fi
 	printf '{"ok":true,"username":'; json_string "$API_USER"
@@ -4686,33 +5213,9 @@ emit_credentials_reveal() {
 	printf '}\n'
 }
 
-emit_credentials_migrate() {
-	INPUT="$(cat)"
-	MU="$(input_value username "$INPUT")"
-	[ -n "$MU" ] || MU="admin"
-	if ! credentials_valid_user "$MU"; then
-		json_error "invalid_credentials" "username must be 1-64 letters, digits, underscores or hyphens"
-		return 1
-	fi
-	MP="$(uci_get api_pass '')"
-	if [ -z "$MP" ]; then
-		json_error "nothing_to_migrate" "no legacy UCI password was found"
-		return 1
-	fi
-	if ! credentials_valid_pass "$MP"; then
-		json_error "invalid_credentials" "the legacy UCI password cannot be stored in the credential file"
-		return 1
-	fi
-	if ! credentials_write_file "$MU" "$MP"; then
-		json_error "credentials_write_failed" "failed to write the root-only credential file"
-		return 1
-	fi
-	if ! uci -q delete "$UCI_PACKAGE.$UCI_SECTION.api_pass" 2>/dev/null || \
-		! uci -q commit "$UCI_PACKAGE" 2>/dev/null; then
-		json_error "credentials_migrate_failed" "credentials were written but UCI still contains the old password"
-		return 1
-	fi
-	emit_credentials_status
+credentials_clear_apply() {
+	uci_delete_if_present "$UCI_PACKAGE.$UCI_SECTION.api_pass" || return 1
+	return 0
 }
 
 emit_credentials_clear() {
@@ -4721,6 +5224,22 @@ emit_credentials_clear() {
 			json_error "credentials_clear_failed" "failed to remove the credential file"
 			return 1
 		}
+	fi
+	# The legacy UCI password is a fallback credential source; clearing only
+	# the file would leave the old password accepting API logins.
+	if command -v uci >/dev/null 2>&1; then
+		if ! uci_transaction "$UCI_PACKAGE" credentials_clear_apply; then
+			json_error "credentials_clear_failed" "failed to remove the legacy UCI password"
+			return 1
+		fi
+	fi
+	# Revocation must reach the running core too: its procd env still holds
+	# the old pair until the instance is rebuilt. Restart so the cleared state
+	# takes effect immediately (fail closed) instead of accepting old logins.
+	CRED_RESTART_STATUS=""
+	if ! credentials_restart_core; then
+		json_error "credentials_clear_failed" "the credential file was removed but the OxiDNS service could not be restarted; the running core may still accept the old credentials until it is restarted"
+		return 1
 	fi
 	emit_credentials_status
 }
@@ -4824,8 +5343,9 @@ parse_upstream_addr() {
 		*)
 			pa_host="$pa_hostport"
 			case "$pa_scheme" in
-				tls) pa_port="853" ;;
-				http|https) pa_port="443" ;;
+				tls|quic) pa_port="853" ;;
+				http) pa_port="80" ;;
+				https|h3) pa_port="443" ;;
 				*) pa_port="53" ;;
 			esac
 			;;
@@ -4833,7 +5353,7 @@ parse_upstream_addr() {
 	pa_host="${pa_host#[}"
 	pa_host="${pa_host%]}"
 	case "$pa_host" in
-		''|*[!A-Za-z0-9._-]*) return 1 ;;
+		''|-*|.*|*..*|*[!A-Za-z0-9._-]*) return 1 ;;
 	esac
 	case "$pa_port" in
 		''|*[!0-9]*) return 1 ;;
@@ -5231,7 +5751,7 @@ emit_upstream_probe() {
 	QUERY_TYPE="$(input_value qtype "$INPUT")"
 	[ -n "$QUERY_TYPE" ] || QUERY_TYPE="A"
 	case "$QUERY_NAME" in
-		''|*[!A-Za-z0-9.-]*) json_error "invalid_query" "qname must contain only letters, digits, dots and hyphens"; return 1 ;;
+		''|-*|.*|*..*|*[!A-Za-z0-9.-]*) json_error "invalid_query" "qname must contain only letters, digits, dots and hyphens"; return 1 ;;
 	esac
 	[ "${#QUERY_NAME}" -le 253 ] || { json_error "invalid_query" "qname is too long"; return 1; }
 	case "$QUERY_TYPE" in
@@ -5275,9 +5795,9 @@ valid_upstream_addr() {
 	[ -n "$vua_addr" ] || return 1
 	[ "${#vua_addr}" -le 512 ] || return 1
 	case "$vua_addr" in
-		*[!]A-Za-z0-9._:/?=\&%+[-]*) return 1 ;;
+		-*|*..*) return 1 ;;
 	esac
-	return 0
+	printf '%s' "$vua_addr" | grep -Eq '^[A-Za-z0-9._:/?=&%+@~-]+$'
 }
 
 valid_bootstrap_addr() {
@@ -5285,9 +5805,9 @@ valid_bootstrap_addr() {
 	[ -n "$vba_addr" ] || return 1
 	[ "${#vba_addr}" -le 128 ] || return 1
 	case "$vba_addr" in
-		*[!]A-Za-z0-9._:-]*) return 1 ;;
+		-*|*..*) return 1 ;;
 	esac
-	return 0
+	printf '%s' "$vba_addr" | grep -Eq '^[A-Za-z0-9._:-]+$'
 }
 
 valid_outbound_name() {
@@ -5511,7 +6031,7 @@ emit_core_probe() {
 	CPF_QTYPE="$(input_value qtype "$INPUT")"
 	[ -n "$CPF_QTYPE" ] || CPF_QTYPE="A"
 	case "$CPF_QNAME" in
-		''|*[!A-Za-z0-9.-]*) json_error "invalid_query" "qname must contain only letters, digits, dots and hyphens"; return 1 ;;
+		''|-*|.*|*..*|*[!A-Za-z0-9.-]*) json_error "invalid_query" "qname must contain only letters, digits, dots and hyphens"; return 1 ;;
 	esac
 	[ "${#CPF_QNAME}" -le 253 ] || { json_error "invalid_query" "qname is too long"; return 1; }
 	case "$CPF_QTYPE" in
@@ -5605,43 +6125,82 @@ emit_core_probe() {
 # reads them from a 0600 file (same pattern as core_api_reload), and the raw
 # response body is streamed back as a JSON string. No Prometheus parsing on
 # the router: the browser handles text/JSON from these methods.
+# Shared authenticated core HTTP transport. Both metrics_core_get and
+# metrics_core_req delegate here so address normalisation, credential-file
+# handling, curl argv construction and cleanup live in exactly one place.
+# $1 method, $2 path (with optional query), $3 body, $4 allowed codes, $5 timeout.
+# On success METRICS_BODY_FILE holds the response body file.
+metrics_core_http() {
+	MCH_METHOD="$1"
+	MCH_URL_PATH="$2"
+	MCH_BODY="${3:-}"
+	MCH_ALLOW="${4:-200}"
+	MCH_TIMEOUT="${5:-12}"
+	case "$MCH_METHOD" in
+		GET|POST|DELETE) ;;
+		*) json_error "invalid_method" "unsupported core HTTP method"; return 1 ;;
+	esac
+	command -v curl >/dev/null 2>&1 || { json_error "curl_missing" "curl is not installed"; return 1; }
+
+	MCH_BASE="$(core_api_base_url)"
+
+	MCH_AUTH="$(mktemp "$TMP_ROOT/oxidns-metrics-auth.XXXXXX")" || {
+		json_error "temp_unavailable" "cannot create auth file"; return 1;
+	}
+	MCH_BODY_FILE=""
+	# A killed rpcd worker must not leave the 0600 Basic Auth file (or the
+	# request body) in TMP_ROOT.
+	trap 'rm -f "$MCH_AUTH" "${MCH_BODY_FILE:-}"' EXIT
+	trap 'rm -f "$MCH_AUTH" "${MCH_BODY_FILE:-}"; exit 129' HUP
+	trap 'rm -f "$MCH_AUTH" "${MCH_BODY_FILE:-}"; exit 130' INT
+	trap 'rm -f "$MCH_AUTH" "${MCH_BODY_FILE:-}"; exit 143' TERM
+	chmod 600 "$MCH_AUTH" 2>/dev/null || true
+	MCH_U="$(printf '%s' "${OXIDNS_API_USER:-}" | tr -d '\r\n' | sed 's/\\/\\\\/g; s/"/\\"/g')"
+	MCH_P="$(printf '%s' "${OXIDNS_API_PASS:-}" | tr -d '\r\n' | sed 's/\\/\\\\/g; s/"/\\"/g')"
+	printf 'user = "%s:%s"\n' "$MCH_U" "$MCH_P" > "$MCH_AUTH"
+
+	# Build curl argv as a real argument list. The old unquoted $MCR_ARGS
+	# string word-split on spaces and glob-expanded any auth/body path.
+	set -- -sS -K "$MCH_AUTH" -X "$MCH_METHOD" --connect-timeout 2 --max-time "$MCH_TIMEOUT"
+	MCH_BODY_FILE=""
+	if [ -n "$MCH_BODY" ]; then
+		MCH_BODY_FILE="$(mktemp "$TMP_ROOT/oxidns-metrics-req.XXXXXX")" || {
+			rm -f "$MCH_AUTH"; json_error "temp_unavailable" "cannot create body file"; return 1;
+		}
+		printf '%s' "$MCH_BODY" > "$MCH_BODY_FILE"
+		set -- "$@" -H 'Content-Type: application/json' --data-binary "@$MCH_BODY_FILE"
+	fi
+	MCH_OUT="$(mktemp "$TMP_ROOT/oxidns-metrics-body.XXXXXX")" || {
+		rm -f "$MCH_AUTH" "$MCH_BODY_FILE"; json_error "temp_unavailable" "cannot create output file"; return 1;
+	}
+	set -- "$@" -o "$MCH_OUT" -w '%{http_code}'
+	MCH_CODE="$(curl "$@" "$MCH_BASE$MCH_URL_PATH" 2>/dev/null || true)"
+	rm -f "$MCH_AUTH" "$MCH_BODY_FILE"
+	trap - EXIT HUP INT TERM
+
+	MCH_OK=0
+	for MCH_C in $MCH_ALLOW; do
+		[ "$MCH_CODE" = "$MCH_C" ] && MCH_OK=1 && break
+	done
+	case "$MCH_CODE" in 401) MCH_OK=0 ;; esac
+	if [ "$MCH_OK" -ne 1 ]; then
+		rm -f "$MCH_OUT"
+		case "$MCH_CODE" in
+			401) json_error "api_auth" "core API rejected credentials" ;;
+			*)   json_error "api_unavailable" "core API returned HTTP ${MCH_CODE:-none}" ;;
+		esac
+		return 1
+	fi
+	METRICS_BODY_FILE="$MCH_OUT"
+}
+
 metrics_core_get() {
+	resolve_api_credentials
 	MCG_PATH="$1"
 	MCG_QUERY="${2:-}"
 	MCG_URL_PATH="$MCG_PATH"
 	[ -z "$MCG_QUERY" ] || MCG_URL_PATH="$MCG_PATH?$MCG_QUERY"
-	command -v curl >/dev/null 2>&1 || { json_error "curl_missing" "curl is not installed"; return 1; }
-
-	MCG_LISTEN="$(api_listen_addr)"
-	[ -n "$MCG_LISTEN" ] || MCG_LISTEN="127.0.0.1:9199"
-	MCG_LISTEN="${MCG_LISTEN#http://}"
-	MCG_LISTEN="${MCG_LISTEN#https://}"
-	MCG_HOST="${MCG_LISTEN%/}"
-	case "$MCG_HOST" in
-		:*|0.0.0.0:*|'::'*) MCG_HOST="127.0.0.1:${MCG_HOST##*:}" ;;
-	esac
-
-	resolve_api_credentials
-	MCG_AUTH="$(mktemp "$TMP_ROOT/oxidns-metrics-auth.XXXXXX")" || {
-		json_error "temp_unavailable" "cannot create auth file"; return 1;
-	}
-	chmod 600 "$MCG_AUTH" 2>/dev/null || true
-	MCG_U="$(printf '%s' "${OXIDNS_API_USER:-}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
-	MCG_P="$(printf '%s' "${OXIDNS_API_PASS:-}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
-	printf 'user = "%s:%s"\n' "$MCG_U" "$MCG_P" > "$MCG_AUTH"
-
-	MCG_BODY="$(mktemp "$TMP_ROOT/oxidns-metrics-body.XXXXXX")" || {
-		rm -f "$MCG_AUTH"; json_error "temp_unavailable" "cannot create body file"; return 1;
-	}
-	MCG_CODE="$(curl -sS -K "$MCG_AUTH" --connect-timeout 2 --max-time 12 \
-		-o "$MCG_BODY" -w '%{http_code}' "http://$MCG_HOST$MCG_URL_PATH" 2>/dev/null || true)"
-	rm -f "$MCG_AUTH"
-	case "$MCG_CODE" in
-		200) ;;
-		401) rm -f "$MCG_BODY"; json_error "api_auth" "core API rejected credentials"; return 1 ;;
-		*)   rm -f "$MCG_BODY"; json_error "api_unavailable" "core API returned HTTP ${MCG_CODE:-none}"; return 1 ;;
-	esac
-	METRICS_BODY_FILE="$MCG_BODY"
+	metrics_core_http GET "$MCG_URL_PATH" "" "200" 12
 }
 
 metrics_body_cleanup() {
@@ -5649,21 +6208,57 @@ metrics_body_cleanup() {
 	METRICS_BODY_FILE=""
 }
 
+# metrics_core_req: generic authenticated request to the OxiDNS core API.
+# Arguments: method (GET|POST|DELETE), path (/api/...), query string, JSON body.
+# Only used by plugin_api_get / plugin_api_mutate with server-side constructed
+# paths and bodies; callers cannot supply arbitrary URLs or methods.
+metrics_core_req() {
+	resolve_api_credentials
+	MCR_METHOD="$1"
+	MCR_PATH="$2"
+	MCR_QUERY="${3:-}"
+	MCR_BODY="${4:-}"
+	case "$MCR_PATH" in
+		/api/*) ;;
+		*) json_error "invalid_path" "core path must start with /api/"; return 1 ;;
+	esac
+	MCR_URL_PATH="$MCR_PATH"
+	[ -z "$MCR_QUERY" ] || MCR_URL_PATH="$MCR_PATH?$MCR_QUERY"
+	metrics_core_http "$MCR_METHOD" "$MCR_URL_PATH" "$MCR_BODY" "200 201 202 204" 20
+}
+
 # Safe query-string builder: whitelist keys, percent-encode values with a
 # strict charset. Prevents header/query injection through RPC parameters.
+#
+# Stock OpenWrt 25.12 busybox ships WITHOUT the od applet. The previous
+# implementation piped values through `od -An -v -tu1`; when od was missing
+# the pipeline still exited 0 (the last command, awk, succeeded on empty
+# input) and silently produced an empty value for every parameter. Encode in
+# awk only: map all 256 byte values with sprintf("%c") under LC_ALL=C, keep
+# the unreserved set [A-Za-z0-9._~:-] literal, and percent-encode the rest.
+# The value reaches awk through ENVIRON so newlines and arbitrary bytes are
+# preserved without temp files or shell printf semantics.
 metrics_query_build() {
 	MQ_OUT=""
 	MQ_FIRST=1
 	while [ "$#" -ge 2 ]; do
 		MQ_KEY="$1"; MQ_VAL="$2"; shift 2
 		[ -z "$MQ_VAL" ] && continue
-		MQ_ENC="$(printf '%s' "$MQ_VAL" | awk 'BEGIN{ORS=""} {
-			for (i=1; i<=length($0); i++) {
-				c=substr($0,i,1)
-				if (c ~ /[A-Za-z0-9._~:&-]/) printf "%s", c
-				else printf "%%%02X", c
-			}
-		}')"
+		MQ_ENC="$(MQ_VAL="$MQ_VAL" LC_ALL=C awk '
+			BEGIN {
+				for (b = 1; b < 256; b++)
+					enc[sprintf("%c", b)] = sprintf("%%%02X", b)
+				for (b = 48; b <= 57; b++) delete enc[sprintf("%c", b)]
+				for (b = 65; b <= 90; b++) delete enc[sprintf("%c", b)]
+				for (b = 97; b <= 122; b++) delete enc[sprintf("%c", b)]
+				delete enc["-"]; delete enc["."]; delete enc["_"]
+				delete enc["~"]; delete enc[":"]
+				s = ENVIRON["MQ_VAL"]
+				for (i = 1; i <= length(s); i++) {
+					c = substr(s, i, 1)
+					printf "%s", (c in enc) ? enc[c] : c
+				}
+			}')"
 		if [ "$MQ_FIRST" = 1 ]; then MQ_OUT="$MQ_KEY=$MQ_ENC"; MQ_FIRST=0
 		else MQ_OUT="$MQ_OUT&$MQ_KEY=$MQ_ENC"; fi
 	done
@@ -5725,6 +6320,223 @@ emit_recorder_record_detail() {
 	metrics_body_cleanup
 }
 
+# plugin_api: whitelisted runtime control over OxiDNS plugins.
+# $1 = get|mutate. Action -> (method, subpath, query, body) mapping is fully
+# decided here so the browser can never choose an arbitrary core URL or method.
+emit_plugin_api() {
+	PA_ACCESS="$1"
+	INPUT="$(cat)"
+	PA_ACTION="$(input_value action "$INPUT")"
+	PA_TAG="$(input_value tag "$INPUT")"
+	PA_SUB="$(input_value sub "$INPUT")"
+	PA_METHOD="GET"
+	PA_PATH=""
+	PA_QUERY=""
+	PA_BODY=""
+
+	case "$PA_TAG" in
+		''|*[!A-Za-z0-9_-]*)
+			json_error "invalid_tag" "plugin tag allows only letters, digits, _ and -"; return 1 ;;
+	esac
+	# Path segments for cron jobs and cache entry IDs must never contain '.'
+	# or '..' (they are interpolated into /jobs/$PA_SUB/run and /entries/$PA_SUB).
+	case "$PA_SUB" in
+		'') ;;
+		'.'|'..'|*..*|*[!A-Za-z0-9_-]*) json_error "invalid_sub" "sub identifier must match [A-Za-z0-9_-]+ and cannot contain dot segments"; return 1 ;;
+	esac
+
+	case "$PA_ACCESS" in
+		get)
+			case "$PA_ACTION" in
+				status)
+					PA_PATH="/api/plugins/$PA_TAG/status" ;;
+				downloads)
+					PA_PATH="/api/plugins/$PA_TAG/downloads" ;;
+				cron_status)
+					PA_PATH="/api/plugins/$PA_TAG/jobs/status" ;;
+				rules_get)
+					PA_CURSOR="$(input_value cursor "$INPUT")"
+					PA_LIMIT="$(input_value limit "$INPUT")"
+					# The core uses an opaque cursor (may contain ':' etc.).
+					# Never silently drop it to "" — that silently re-served
+					# page one. Reject out-of-contract cursors explicitly.
+					case "$PA_CURSOR" in
+						'') ;;
+						*[!A-Za-z0-9._~:-]*)
+							json_error "invalid_cursor" "cursor contains unsupported characters"; return 1 ;;
+					esac
+					[ "${#PA_CURSOR}" -le 128 ] || {
+						json_error "invalid_cursor" "cursor is too long"; return 1;
+					}
+					case "$PA_LIMIT" in ''|*[!0-9]*) PA_LIMIT="" ;; esac
+					PA_QUERY="$(metrics_query_build cursor "$PA_CURSOR" limit "$PA_LIMIT")"
+					PA_PATH="/api/plugins/$PA_TAG/rules" ;;
+				cache_entries)
+					PA_LIMIT="$(input_value limit "$INPUT")"
+					PA_CURSOR="$(input_value cursor "$INPUT")"
+					PA_QNAME="$(input_value qname "$INPUT")"
+					PA_ANSWER_IP="$(input_value answer_ip "$INPUT")"
+					PA_RTYPE="$(input_value record_type "$INPUT")"
+					PA_RSTATUS="$(input_value status "$INPUT")"
+					PA_EXPIRED="$(input_value include_expired "$INPUT")"
+					case "$PA_LIMIT" in ''|*[!0-9]*) PA_LIMIT="" ;; esac
+					[ "${#PA_QNAME}" -le 253 ] || PA_QNAME=""
+					case "$PA_ANSWER_IP" in
+						''|*[!0-9A-Fa-f.:]*) PA_ANSWER_IP="" ;;
+					esac
+					[ "${#PA_ANSWER_IP}" -le 64 ] || PA_ANSWER_IP=""
+					case "$PA_RTYPE" in ''|*[!A-Za-z0-9_]*) PA_RTYPE="" ;; esac
+					case "$PA_RSTATUS" in ''|positive|negative) ;; *) PA_RSTATUS="" ;; esac
+					case "$PA_EXPIRED" in true|false) ;; *) PA_EXPIRED="" ;; esac
+					# type/status/expired are forwarded for forward compatibility. Cores
+					# that do not support them ignore the extra keys; the UI still applies
+					# them locally and labels their scope honestly.
+					PA_QUERY="$(metrics_query_build limit "$PA_LIMIT" cursor "$PA_CURSOR" qname "$PA_QNAME" answer_ip "$PA_ANSWER_IP" record_type "$PA_RTYPE" status "$PA_RSTATUS" include_expired "$PA_EXPIRED")"
+					PA_PATH="/api/plugins/$PA_TAG/entries" ;;
+				*)
+					json_error "invalid_action" "unknown plugin read action"; return 1 ;;
+			esac
+			;;
+		mutate)
+			case "$PA_ACTION" in
+				mode)
+					PA_MODE="$(input_value mode "$INPUT")"
+					case "$PA_MODE" in
+						normal|always_true|always_false) ;;
+						*) json_error "invalid_mode" "mode must be normal, always_true or always_false"; return 1 ;;
+					esac
+					PA_METHOD="POST"
+					PA_BODY="$(printf '{"mode":%s}' "$(json_string "$PA_MODE")")"
+					PA_PATH="/api/plugins/$PA_TAG/mode" ;;
+				reload)
+					PA_METHOD="POST"
+					PA_PATH="/api/plugins/$PA_TAG/reload" ;;
+				download)
+					PA_INDEX="$(input_value index "$INPUT")"
+					case "$PA_INDEX" in
+						''|*[!0-9]*) PA_BODY='{}' ;;
+						*) PA_BODY="$(printf '{"index":%s}' "$PA_INDEX")" ;;
+					esac
+					PA_METHOD="POST"
+					PA_PATH="/api/plugins/$PA_TAG/download" ;;
+				cron_run)
+					[ -n "$PA_SUB" ] || { json_error "missing_job" "job name is required"; return 1; }
+					PA_METHOD="POST"
+					PA_PATH="/api/plugins/$PA_TAG/jobs/$PA_SUB/run" ;;
+				rules_set|rules_del)
+					PA_TEXT="$(input_value rules_text "$INPUT")"
+					[ -n "$PA_TEXT" ] || { json_error "missing_rules" "rules_text is required"; return 1; }
+					[ "${#PA_TEXT}" -le 65536 ] || { json_error "rules_too_long" "rules_text exceeds 65536 bytes"; return 1; }
+					PA_RULES_FILE="$(mktemp "$TMP_ROOT/oxidns-plugin-rules.XXXXXX")" || {
+						json_error "temp_unavailable" "cannot create rules file"; return 1;
+					}
+					trap 'rm -f "$PA_RULES_FILE" 2>/dev/null || true; exit 1' HUP INT TERM
+					printf '%s\n' "$PA_TEXT" > "$PA_RULES_FILE"
+					PA_RULES_JSON="["
+					PA_FIRST=1
+					while IFS= read -r PA_LINE || [ -n "$PA_LINE" ]; do
+						[ -n "$PA_LINE" ] || continue
+					if [ "$PA_FIRST" = 1 ]; then
+						PA_RULES_JSON="$PA_RULES_JSON$(json_string "$PA_LINE")"
+						PA_FIRST=0
+					else
+						PA_RULES_JSON="$PA_RULES_JSON,$(json_string "$PA_LINE")"
+					fi
+				done < "$PA_RULES_FILE"
+				rm -f "$PA_RULES_FILE"
+				trap - HUP INT TERM
+				PA_RULES_JSON="$PA_RULES_JSON]"
+				if [ "$PA_FIRST" = 1 ]; then PA_BODY='{"rules":[]}'
+				else PA_BODY="$(printf '{"rules":%s}' "$PA_RULES_JSON")"; fi
+					if [ "$PA_ACTION" = "rules_set" ]; then PA_METHOD="POST"
+					else PA_METHOD="DELETE"; fi
+					PA_PATH="/api/plugins/$PA_TAG/rules" ;;
+				rules_clear)
+					PA_METHOD="POST"
+					PA_PATH="/api/plugins/$PA_TAG/rules/clear" ;;
+				cache_delete)
+					[ -n "$PA_SUB" ] || { json_error "missing_id" "cache entry id is required"; return 1; }
+					PA_METHOD="DELETE"
+					PA_PATH="/api/plugins/$PA_TAG/entries/$PA_SUB" ;;
+				cache_delete_filter)
+					# Two modes, both safe and exact:
+					#   ids=<comma-separated entry ids>  -> {"ids":[...]}  (delete exactly the
+					#     rows the user can see after type/status/expired filtering)
+					#   qname/answer_ip                 -> {"filter":{...}} (server-side match)
+					# The core entries API has no type/status server filter, so the UI passes
+					# the visible ids for those filters; accepting them here keeps the delete
+					# scope identical to what was shown in the confirmation dialog.
+					PA_IDS_RAW="$(input_value ids "$INPUT")"
+					PA_QNAME="$(input_value qname "$INPUT")"
+					PA_ANSWER_IP="$(input_value answer_ip "$INPUT")"
+					[ "${#PA_QNAME}" -le 253 ] || PA_QNAME=""
+					case "$PA_ANSWER_IP" in
+						''|*[!0-9A-Fa-f.:]*) PA_ANSWER_IP="" ;;
+					esac
+					[ "${#PA_ANSWER_IP}" -le 64 ] || PA_ANSWER_IP=""
+					PA_IDS_JSON=""
+					if [ -n "$PA_IDS_RAW" ]; then
+						PA_ID_LIST=""
+						PA_ID_COUNT=0
+						OLDIFS="$IFS"; IFS=','
+						for PA_ID_PART in $PA_IDS_RAW; do
+							IFS="$OLDIFS"
+							case "$PA_ID_PART" in
+								''|*[!0-9]*) continue ;;
+							esac
+						[ "$PA_ID_PART" -le 0 ] 2>/dev/null && continue
+						# Never silently drop ids past the cap: the UI promised
+						# to delete every visible row. Fail closed so the caller
+						# can narrow the filter or delete in explicit batches.
+						[ "$PA_ID_COUNT" -ge 500 ] && {
+							IFS="$OLDIFS"
+							json_error "too_many_ids" "at most 500 cache entry ids per request; narrow the filter or delete in batches"
+							return 1
+						}
+						[ -n "$PA_ID_LIST" ] && PA_ID_LIST="$PA_ID_LIST,"
+							PA_ID_LIST="$PA_ID_LIST$PA_ID_PART"
+							PA_ID_COUNT=$((PA_ID_COUNT + 1))
+							IFS=','
+						done
+						IFS="$OLDIFS"
+						[ "$PA_ID_COUNT" -gt 0 ] && PA_IDS_JSON="[$PA_ID_LIST]"
+					fi
+					if [ -z "$PA_IDS_JSON" ] && [ -z "$PA_QNAME" ] && [ -z "$PA_ANSWER_IP" ]; then
+						json_error "missing_filter" "ids, qname or answer_ip is required"; return 1
+					fi
+					PA_METHOD="POST"
+					if [ -n "$PA_IDS_JSON" ]; then
+						PA_BODY="$(printf '{"ids":%s}' "$PA_IDS_JSON")"
+					else
+						PA_FILTER=""
+						[ -z "$PA_QNAME" ] || PA_FILTER="$(printf '"qname":%s' "$(json_string "$PA_QNAME")")"
+						if [ -n "$PA_ANSWER_IP" ]; then
+							[ -z "$PA_FILTER" ] || PA_FILTER="$PA_FILTER,"
+							PA_FILTER="$PA_FILTER$(printf '"answer_ip":%s' "$(json_string "$PA_ANSWER_IP")")"
+						fi
+						PA_BODY="$(printf '{"filter":{%s}}' "$PA_FILTER")"
+					fi
+					PA_PATH="/api/plugins/$PA_TAG/entries/delete" ;;
+				cache_flush)
+					# OxiDNS core exposes only GET /flush (no POST variant),
+					# so keep GET here to stay compatible. This is a local
+					# management action behind a write ACL, not a cacheable
+					# public resource.
+					PA_METHOD="GET"
+					PA_PATH="/api/plugins/$PA_TAG/flush" ;;
+				*)
+					json_error "invalid_action" "unknown plugin mutate action"; return 1 ;;
+			esac
+			;;
+	esac
+
+	metrics_core_req "$PA_METHOD" "$PA_PATH" "$PA_QUERY" "$PA_BODY" || return 1
+	printf '{"ok":true,"body":'
+	json_body_file_string "$METRICS_BODY_FILE"
+	printf '}\n'
+	metrics_body_cleanup
+}
+
 
 case "${1:-}" in
 	list)
@@ -5738,8 +6550,9 @@ case "${1:-}" in
 		printf '"core_progress":{},'
 		printf '"core_remove":{"remove_config":"boolean","remove_workdir":"boolean"},'
 		printf '"prewarm_read":{},'
-			printf '"prewarm_save":{"enabled":"boolean","protocol":"string","server":"string","port":"number","interval":"number","content":"string"},'
+			printf '"prewarm_save":{"enabled":"boolean","warm_keeper":"boolean","protocol":"string","server":"string","port":"number","interval":"number","content":"string"},'
 			printf '"prewarm_run":{},'
+			printf '"warm_keeper_status":{},'
 			printf '"service_start":{},'
 		printf '"service_stop":{},'
 		printf '"service_restart":{},'
@@ -5759,14 +6572,15 @@ case "${1:-}" in
 		printf '"credentials_generate":{},'
 		printf '"credentials_set":{"username":"string","password":"string"},'
 		printf '"credentials_reveal":{},'
-		printf '"credentials_migrate":{"username":"string"},'
 		printf '"credentials_clear":{},'
 		printf '"upstream_probe":{"qname":"string","qtype":"string"},'
 		printf '"core_probe":{"qname":"string","qtype":"string","addr":"string","dial_addr":"string","bootstrap":"string","outbound":"string","timeout":"string","limit":"number"},'
 		printf '"metrics_snapshot":{},'
 		printf '"recorder_stats":{"kind":"string","since_ms":"number","until_ms":"number","bucket":"string","buckets":"number","limit":"number"},'
-		printf '"recorder_records":{"limit":"number","cursor":"string","since_ms":"number","until_ms":"number","qname":"string","qtype":"string","rcode":"string","status":"string"},'
-		printf '"recorder_record_detail":{"id":"number"}'
+		printf '"recorder_records":{"limit":"number","cursor":"string","since_ms":"number","until_ms":"number","qname":"string","qtype":"string","rcode":"string","status":"string","qname_exact":"string","client_ip":"string"},'
+		printf '"recorder_record_detail":{"id":"number"},'
+		printf '"plugin_api_get":{"action":"string","tag":"string","sub":"string","cursor":"string","limit":"number","qname":"string","answer_ip":"string","record_type":"string","status":"string","include_expired":"string"},'
+		printf '"plugin_api_mutate":{"action":"string","tag":"string","sub":"string","mode":"string","index":"number","rules_text":"string","qname":"string","answer_ip":"string","ids":"string"}'
 		printf '}\n'
 		;;
 	call)
@@ -5803,6 +6617,9 @@ case "${1:-}" in
 				;;
 			prewarm_run)
 				emit_prewarm_run
+				;;
+			warm_keeper_status)
+				emit_warm_keeper_status
 				;;
 			service_start)
 				run_service start
@@ -5861,9 +6678,6 @@ case "${1:-}" in
 			credentials_reveal)
 				emit_credentials_reveal
 				;;
-			credentials_migrate)
-				emit_credentials_migrate
-				;;
 			credentials_clear)
 				emit_credentials_clear
 				;;
@@ -5884,6 +6698,12 @@ case "${1:-}" in
 				;;
 			recorder_record_detail)
 				emit_recorder_record_detail
+				;;
+			plugin_api_get)
+				emit_plugin_api get
+				;;
+			plugin_api_mutate)
+				emit_plugin_api mutate
 				;;
 			*)
 				json_error "unknown_method" "unknown RPC method"

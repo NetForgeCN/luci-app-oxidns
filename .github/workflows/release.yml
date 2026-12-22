@@ -145,10 +145,25 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          cp quick/* dist/ 2>/dev/null || true
+          shopt -s nullglob
+          quick_files=(quick/*.ipk quick/*.apk)
+          if [ "${#quick_files[@]}" -eq 0 ]; then
+            echo "no quick .ipk/.apk packages were produced" >&2
+            exit 1
+          fi
+          cp "${quick_files[@]}" dist/
           cp apks/*.apk apks/SHA256SUMS.buddy dist/
-          (cd dist && sha256sum ./*.ipk ./*.apk 2>/dev/null > sha256sums.txt || \
-            sha256sum ./*.apk > sha256sums.txt)
+          (
+            cd dist
+            shopt -s nullglob
+            files=(./*.ipk ./*.apk)
+            if [ "${#files[@]}" -eq 0 ]; then
+              echo "no release packages to checksum" >&2
+              exit 1
+            fi
+            printf '%s\n' "${files[@]}" | LC_ALL=C sort | xargs sha256sum > sha256sums.txt
+            test -s sha256sums.txt
+          )
           cat dist/sha256sums.txt
 
       - name: Reject an existing tag
