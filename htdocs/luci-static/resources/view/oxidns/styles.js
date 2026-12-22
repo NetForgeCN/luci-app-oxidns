@@ -155,7 +155,11 @@ var STYLES_CSS = [
 
 	/* ===== panels / charts ===== */
 	'.oxidns-ui .metric-panels{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px;margin-top:12px}',
-	'.oxidns-ui .ox-ratio-panels{margin-top:12px}',
+	/* Three L1/L2/L3 donuts and the paired deep-dive tables use fixed column
+	 * counts: auto-fit otherwise produces orphan cards / empty grid tracks at
+	 * common router-UI widths (e.g. 2+1 donuts or 3 columns for 2 blocks). */
+	'.oxidns-ui .ox-ratio-panels{margin-top:12px;grid-template-columns:repeat(3,minmax(0,1fr))}',
+	'.oxidns-ui .ox-deep-grid{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}',
 	'.oxidns-ui .ox-cache-card{display:flex;align-items:center;gap:12px;flex-wrap:wrap}',
 	'.oxidns-ui .ox-cache-card .metric-table{flex:1 1 190px}',
 	/* Prewarm pool: same card layout, a subtle amber edge marks it as the
@@ -164,7 +168,6 @@ var STYLES_CSS = [
 	'.oxidns-ui .ox-trend-pick>select{max-width:220px;margin-bottom:6px}',
 	'.oxidns-ui .oxidns-custom-range{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;margin-left:10px}',
 	'.oxidns-ui .oxidns-custom-range .metric-note{color:#b94a48}',
-	'.oxidns-ui .metric-stack{display:flex;flex-direction:column;gap:12px;min-width:0}',
 	'.oxidns-ui .metric-panel{border:1px solid var(--ox-line);border-radius:9px;background:var(--ox-surface);padding:16px 18px}',
 	'.oxidns-ui .metric-panel-title{font-size:13px;font-weight:600;margin:0 0 4px;color:var(--ox-ink)}',
 	'.oxidns-ui .metric-note{font-size:11px;color:var(--ox-faint);margin-top:10px;line-height:1.6}',
@@ -436,7 +439,8 @@ var STYLES_CSS = [
 
 	/* -- responsive ===== */
 	'@media (max-width:900px){' +
-		'.oxidns-ui .metric-panels,.oxidns-ui .oxidns-cp__grid,.oxidns-ui .oxidns-link-grid{grid-template-columns:1fr}' +
+		'.oxidns-ui .metric-panels,.oxidns-ui .ox-ratio-panels,.oxidns-ui .ox-deep-grid,' +
+		'.oxidns-ui .oxidns-cp__grid,.oxidns-ui .oxidns-link-grid{grid-template-columns:1fr}' +
 		'.oxidns-ui .oxidns-plugins{grid-template-columns:1fr}' +
 		'.oxidns-ui .region-splits{grid-template-columns:1fr}' +
 		'.oxidns-ui .oxidns-cp__fields{grid-template-columns:1fr}}',

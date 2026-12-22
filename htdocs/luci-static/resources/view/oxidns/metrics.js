@@ -1107,14 +1107,16 @@ function buildOverview(stats, metrics, system, latency, timeseries, extra) {
 				_('Extra observations excluded from share: missing wanted answer') + " " + fmt(noWanted) + " " + _('/ outbound-to-CN') + " " + fmt(outbound)),
 			buildRatioCharts(region, tiers),
 			buildRatioMatrix(region, tiers),
-			E('div', { 'class': 'metric-panels' }, [
+			/* Wide card grids get the full width so four cache instances and
+			 * five health KPIs fill one row instead of being squeezed into a
+			 * half-width column that leaves the opposite side empty. Only the
+			 * two comparably tall table blocks share a fixed two-column row. */
+			buildTieredCacheCards(metrics, cacheTags, sizeById, tiers) || buildCache(metrics, summary),
+			E('div', { 'class': 'metric-panels ox-deep-grid' }, [
 				buildUpstream(metrics, summary),
-				E('div', { 'class': 'metric-stack' }, [
-					buildTieredCacheCards(metrics, cacheTags, sizeById, tiers) || buildCache(metrics, summary),
-					buildHealth(metrics, summary)
-				])
+				buildFetchDiagnostics(stats, region, rawTiers)
 			]),
-			buildFetchDiagnostics(stats, region, rawTiers),
+			buildHealth(metrics, summary),
 			buildDataSourceNote()
 		])
 	]);
@@ -1177,7 +1179,7 @@ function buildUpstream(metrics, summary) {
 			card(_('Forwarded requests'), fmt(totalQ), _('Four instances combined'), 'consensus', 'badge-info'),
 			card(_('Incomplete CNAME selected'), fmt(incomplete), _('Still incomplete after consensus decision'), _('Observation'), 'badge-warn')
 		]),
-		E('div', { 'class': 'metric-panels' }, [
+		E('div', {}, [
 			chartPanel(_('Upstream stats (Prometheus-driven)'), table,
 				_('Acceptance rate has no strict counterpart: consensus does not record which one was selected'))
 		])
@@ -1510,7 +1512,7 @@ function buildHealth(metrics, summary) {
 			neutral ? 'badge-neutral' : (parseFloat(value) === 0 ? 'badge-good' : 'badge-warn'));
 	}
 	return E('div', {}, [
-		cardGrid([
+		E('div', { 'class': 'ox-observed' }, [
 			cell(_('Query error / no response'), fmt(counterValue(summary, 'queryError', metricSum(metrics, 'query_error_total'))) + ' / ' +
 				fmt(counterValue(summary, 'serverFailed', metricSum(metrics, 'server_failed_total')))),
 			cell(_('Upstream error / timeout'), fmt(counterValue(summary, 'forwardError', metricSum(metrics, 'forward_error_total'))) + ' / ' +

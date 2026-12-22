@@ -2739,6 +2739,24 @@ for DONUT_CSS in '.oxidns-ui .metric-donut{' '.oxidns-ui .donut-track{' \
 		exit 1
 	}
 done
+# Deep observations: fixed 3-column L1/L2/L3 donuts and a balanced 2-column
+# pair of table blocks, while cache/health card grids use the full width.
+# auto-fit + nested metric-stack used to leave half-empty columns on screen.
+for DEEP_CSS in '.oxidns-ui .ox-ratio-panels{margin-top:12px;grid-template-columns:repeat(3,minmax(0,1fr))}' \
+	'.oxidns-ui .ox-deep-grid{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}'; do
+	grep -qF "$DEEP_CSS" "$STYLES" || {
+		echo "styles.js lost deep-observations layout: $DEEP_CSS" >&2
+		exit 1
+	}
+done
+grep -qF "'class': 'metric-panels ox-deep-grid'" "$METRICS" || {
+	echo "metrics.js lost the balanced deep-observations grid" >&2
+	exit 1
+}
+if grep -qF 'metric-stack' "$METRICS"; then
+	echo "metrics.js regressed to nested metric-stack in deep observations" >&2
+	exit 1
+fi
 # Design tokens and the scope function must be present. Tokens now bind to
 # the active LuCI theme (var(--background-color-*)/var(--text-color-*)) instead
 # of a fixed dark palette, so OxiDNS pages follow the router theme.
