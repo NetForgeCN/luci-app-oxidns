@@ -28,6 +28,7 @@ STATE_DIR="${WK_STATE_DIR:-/var/lib/oxidns/warm-keeper}"
 # entries always live in a stale window; see detect_lazy_ttls for per-tag lazy.
 CACHE_TAGS="${WK_CACHE_TAGS:-cache_cn cache_abroad cache_other cache_warm}"
 REBUILD_TAG="${WK_REBUILD_TAG:-cache_warm}"  # instance flushed by --rebuild
+POOL_TAG="${WK_POOL_TAG:-prewarm_pool}"  # dynamic set routing digs to cache_warm
 HEAT_FILE="$STATE_DIR/heat.tsv"          # name<TAB>near<TAB>mid<TAB>far<TAB>days<TAB>last_seen
 HEAT_DAYS_FILE="$STATE_DIR/heat-days.tsv" # name<TAB>days<TAB>last_seen<TAB>YYYY-MM-DD[,...]
 HEAT_HISTORY_DAYS="${WK_HEAT_HISTORY_DAYS:-30}" # retain distinct-day history this long
@@ -304,6 +305,45 @@ api_flush() {  # $1 = cache tag
 }
 
 api_cleanup() { [ -n "$CURL_AUTH_FILE" ] && rm -f "$CURL_AUTH_FILE" 2>/dev/null; CURL_AUTH_FILE=""; }
+
+# Publish the warm pool membership to the prewarm_pool dynamic_domain_set
+# provider (POST /api/plugins/<tag>/rules, the same endpoint the LuCI plugins
+# page uses). The union of the fixed phase-1 list and this cycle's active set
+# is exactly the set of domains the warmers keep re-resolving; seq_resolve
+# routes those to the isolated cache_warm instance. In fixture mode this is a
+# no-op (recorded to WK_POOL_LOG) so offline tests can assert the payload.
+publish_pool() {
+	[ -n "${WK_POOL_LOG:-}" ] && {
+		cat "$ACTIVE_FILE" "$FIXED_POOL_FILE" 2>/dev/null | sort -u >> "$WK_POOL_LOG"
+		return 0
+	}
+	[ -n "$CURL_AUTH_FILE" ] || return 1
+	pool_file="$(mktemp "$TMP_ROOT/wk-pool.XXXXXX" 2>/dev/null)" || return 1
+	{
+		cat "$FIXED_POOL_FILE" "$ACTIVE_FILE" 2>/dev/null || true
+		[ -s "$FIXED_POOL_FILE" ] || cat "$FIXED_POOL_DEFAULT" 2>/dev/null || true
+	} | sort -u | grep -E '^[A-Za-z0-9._-]+$' | head -n "${POOL_PUBLISH_LIMIT:-4096}" > "$pool_file"
+	# No members (fresh install before the first cycle) still clears the set:
+	# a stale pool from a previous run must not keep routing to cache_warm.
+	body='{"rules":['
+	first=1
+	while IFS= read -r name || [ -n "$name" ]; do
+		[ -n "$name" ] || continue
+		# Names are already filtered to [A-Za-z0-9._-]: no JSON escaping needed.
+		if [ "$first" = 1 ]; then first=0; else body="$body,"; fi
+		body="$body\"$name\""
+	done < "$pool_file"
+	body="$body]}"
+	rm -f "$pool_file"
+	out="$(curl -sS -X POST -K "$CURL_AUTH_FILE" --connect-timeout 2 --max-time 8 \
+		-H 'Content-Type: application/json' --data-binary "$body" \
+		"$API_ADDR/api/plugins/$POOL_TAG/rules" 2>/dev/null || true)"
+	case "$out" in
+		*'"rules'*|*'"ok'*|'') : ;;
+		*) log "publish_pool: core rejected pool update (custom config without prewarm_pool?)"; return 1 ;;
+	esac
+	return 0
+}
 
 # Never leave the 0600 Basic Auth file behind when the keeper exits, is
 # signalled, or an unexpected command triggers shell exit. api_cleanup is
@@ -1230,6 +1270,12 @@ run_cycle() {
 		log "build active failed"
 		write_cycle_heartbeat "build" "${FAIL_REASON:-build_failed}"; return 0;
 	}
+	# Membership first, then warm: the digs of this cycle must already route
+	# through cache_warm, otherwise this cycle refreshes entries that land in
+	# cache_abroad and the pool stays empty. Failure is non-fatal — without
+	# routing (custom config without the provider) warming still works, it
+	# just shares the abroad instance with user traffic like before.
+	publish_pool || log "publish_pool failed; warming without pool routing this cycle"
 	warm_active || { log "warm failed"; write_cycle_heartbeat "warm" "warm_failed"; return 1; }
 	return 0
 }
@@ -1238,8 +1284,10 @@ run_cycle() {
 # After flush the warm instance is empty, so load_cache_state sees no entries for
 # it and plan_refresh schedules a plain dig for every active domain -> full
 # re-resolve with fresh TTLs. keeper_dig travels the normal seq_resolve path, so
-# domains listed in prewarm_pool naturally land back in cache_warm. Intended to
-# be called from cron at a low-traffic hour (e.g. 04:00), NOT from the main loop.
+# domains listed in prewarm_pool land back in cache_warm (membership is
+# republished by publish_pool each cycle). Registered by init.d as a daily
+# 04:00 cron job when oxidns.prewarm.rebuild_cron is enabled (default on).
+# NOT called from the main loop.
 rebuild_warm_pool() {
 	ensure_state_dir || return 1
 	api_setup || { log "rebuild: api_setup failed"; return 1; }
