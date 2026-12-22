@@ -30,6 +30,31 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 | `rules-v*` | Geo/rules data snapshots, not app versions | Data channel, not versioned here |
 | `backup/*`, `pre-*`, `ui-consolidation-baseline` | Internal checkpoints | Archive only |
 
+## [0.3.4] - 2026-12-22
+
+### Fixed
+
+- Metrics: `stats_summary` now requests `/api/plugins/recorder_main/stats/plugins`
+  with a 24h `since_ms`/`until_ms` window. The kernel rejects queries without
+  both parameters with HTTP 400, which the rpcd wrapper surfaced as
+  `stats_summary: api_unavailable` on the Metrics page. Added a real HTTP-path
+  regression test in `scripts/check.sh`.
+- Diagnostics: fixed the probe-detail dialog backdrop selector. The backdrop
+  is mounted on `document.body` with both `oxidns-ui` and
+  `oxidns-cp-modal-backdrop` classes, but the stylesheet used the descendant
+  selector `.oxidns-ui .oxidns-cp-modal-backdrop` so `position:fixed`, centering
+  and overlay styling never applied; changed to the compound selector
+  `.oxidns-ui.oxidns-cp-modal-backdrop`. Affects both Core probe and Upstream
+  probe detail dialogs.
+- Metrics layout: balanced the expanded Deep observations grid. Replaced the
+  uneven nested half-width stack with full-width cache instance cards and health
+  KPIs, fixed 3-column ratio panels and a 2-column upstream/diagnostics pair;
+  removed the single-column orphan gap at common viewport widths.
+- Overview: disable the `Open WebUI` button when the API listener is
+  loopback-only (`local_only`), instead of offering an unreachable
+  `http://127.0.0.1:<port>` link from the browser's host. LAN and wildcard
+  binds still rewrite the host to the current LuCI hostname.
+
 ## [0.3.3] - 2026-12-22
 
 ### Fixed
