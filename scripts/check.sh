@@ -1814,7 +1814,7 @@ sh -n scripts/release-check.sh
 # verifies them against runtime-pins.json, with no SDK/toolchain or other repo.
 sh -n scripts/fetch-core-assets.sh
 grep -q 'fetch-core-assets.sh' .github/workflows/standalone-release.yml
-grep -q 'standalone-v\*' .github/workflows/standalone-release.yml
+grep -qF "'v*.*.*'" .github/workflows/standalone-release.yml
 grep -q 'runtime-pins.json' scripts/fetch-core-assets.sh
 grep -q 'sha256sum -c SHA256SUMS.core' .github/workflows/standalone-release.yml
 # The offline manifest decoder must emit all five pinned targets with valid
@@ -2050,6 +2050,23 @@ ROOT_RELEASE="$(sed -n 's/^PKG_RELEASE:=//p' Makefile | head -n 1)"
 	echo "cannot read PKG_VERSION/PKG_RELEASE from Makefile" >&2
 	exit 1
 }
+printf '%s' "$ROOT_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || {
+	echo "PKG_VERSION must be a single semver (X.Y.Z)" >&2; exit 1;
+}
+# C9: one semver source of truth -- Makefile, CHANGELOG's newest entry and
+# the release tag namespace must agree.
+CHANGELOG_VERSION="$(sed -n 's/^## \[\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)\].*/\1/p' CHANGELOG.md | head -n 1)"
+[ "$CHANGELOG_VERSION" = "$ROOT_VERSION" ] || {
+	echo "CHANGELOG.md newest version ($CHANGELOG_VERSION) != PKG_VERSION ($ROOT_VERSION)" >&2
+	exit 1
+}
+grep -qF 'tag="v$VERSION"' .github/workflows/standalone-release.yml || {
+	echo "release workflow must tag vX.Y.Z (single namespace)" >&2; exit 1;
+}
+if grep -qE "^[[:space:]]+tags:" .github/workflows/release.yml; then
+	echo "release.yml must not trigger on tag pushes (collides with standalone-release.yml)" >&2
+	exit 1
+fi
 root_version_re="$(printf '%s' "$ROOT_VERSION" | sed 's/\./\\./g')"
 for readme in README.md README.en.md; do
 	grep -Eq "build-luci-package\.sh[[:space:]]+${root_version_re}([[:space:]]|$)" "$readme" || {

@@ -10,14 +10,9 @@ name: Release
 # packaging step from this repo's source (no cross toolchain, no SDK download)
 # and keep the direct-from-source install path working.
 #
-# A version tag that does not match this repo's PKG_VERSION comes from the
-# buddycompile cross-repo publisher (which already uploaded the firmware's
-# exact apks under that tag). Those tags are recognised in Resolve version and
-# skipped instead of failing this workflow.
+# Since 0.3.0 this workflow is manual-dispatch only: standalone-release.yml
+# owns tag-triggered vX.Y.Z releases, so a pushed tag cannot fire both.
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       version:

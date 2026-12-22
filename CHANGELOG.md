@@ -1,0 +1,109 @@
+# Changelog
+
+All notable changes to `luci-app-oxidns` are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## Version and tag policy (C9)
+
+- **One version source**: `PKG_VERSION` in the root `Makefile` is the single
+  user-visible semver. `CHANGELOG.md`'s newest `## [X.Y.Z]` entry, the release
+  tag `vX.Y.Z` and `PKG_VERSION` must agree. `scripts/release-check.sh` enforces
+  this before any package is built.
+- **`PKG_RELEASE`** is the OpenWrt package revision inside a semver (`-rN`). It
+  increments for packaging-only fixes and is never used to name a release tag.
+- **One tag namespace from 0.3.0 onward**: `vX.Y.Z` (e.g. `v0.3.0`). The
+  `standalone-release` workflow owns tag-triggered releases; the legacy
+  `release.yml` mirror is manual-dispatch only so the two workflows cannot
+  publish the same tag twice.
+- **Historical tags are immutable archives**: old `standalone-v*`,
+  `v0.2.0-r16`, `v0.2.0-r19-pre`, `v1.x` / `v2.0.0`, `rules-v*`, `backup/*`
+  and `buddy-latest` tags are kept as read-only history and must not be
+  rewritten or reused. Use the table below to orient yourself; do not treat
+  those numbers as a linear version sequence.
+
+| Tag family | Historical meaning | Current equivalent |
+|---|---|---|
+| `v0.1.x` | Early svenshi LuCI app | Superseded by `0.3.0` |
+| `v0.2.0-r16`, `standalone-v0.2.x` | NetForgeCN evolution line before the audit rebuild | Superseded by `0.3.0` |
+| `v1.0.0`, `v1.4.0`, `v2.0.0` | Parallel UI / firmware-kit numbering | Superseded by `0.3.0` |
+| `rules-v*` | Geo/rules data snapshots, not app versions | Data channel, not versioned here |
+| `backup/*`, `pre-*`, `ui-consolidation-baseline` | Internal checkpoints | Archive only |
+
+## [0.3.0] - 2026-12-22
+
+Rebuild of `luci-app-oxidns` as a single evolution line starting from
+`svenshi/luci-app-oxidns` (`42f83ad`), replaying the NetForgeCN stages in
+historical order while applying the audit findings at the point where each
+subsystem was introduced. Every commit is small, verifiable and paired with
+the offline check suites (`scripts/check.sh`, `scripts/service-check.sh`).
+
+### Replayed evolution stages
+
+- **R1 — core persistence & offline migration**: kernel binary and WebUI live
+  in `/etc/oxidns/core` (survives sysupgrade), runtime symlinks are restored
+  at boot by `init.d` and in `postinst`, `/etc/oxidns` + `/etc/config/oxidns`
+  registered in `sysupgrade.conf`, `persist_core` UCI switch for low-flash
+  devices, credential fail-closed loader (`oxidns-auth`), enhanced log/core UI.
+- **R2 — hardening, config & Geo single channel**: input whitelists, real-argv
+  curl, percent-encoded query strings, JSON escaping, upload triple-gate, UCI
+  transaction locks, `/api/reload` with three-level fallback, full
+  `config.full.yaml`, listen derivation, bootstrap loop detection, Geo data as
+  the single rule channel (the deprecated rules-baseline package and
+  Cache Lookup diagnostic page are deliberately skipped).
+- **R3 — recorder-API observability**: metrics dashboard on the core recorder
+  API, structured `/api/logs`, CN/abroad region summaries, readiness gate and
+  boot catch-up passes, HTTPS/TYPE65 support.
+- **R4 — dynamic prewarm & tiered cache**: warm-keeper heat scoring, promotion
+  and expiry, TTL-tiered scheduling, three-state health gate, tiered cache UI,
+  console shell, two-layer navigation, packaging updates.
+- svenshi-side translations (`README.ru.md`, `po/ru/oxidns.po`) preserved.
+
+### Fixed (audit must-fix)
+
+- **C1 (P1-2)** — `cache_warm` (1536, lazy 86700) and the `prewarm_pool`
+  dynamic domain set + `seq_resolve` routing now ship in the neutral
+  `config.full.yaml` template; `cache_abroad` reduced 6144 → 4608 (total still
+  16384). warm-keeper publishes the active pool via
+  `/api/plugins/prewarm_pool/rules` each cycle, so official-template installs
+  no longer warm blindly.
+- **C2 (P1-1)** — `init.d` registers exactly one tagged 04:00 cron line calling
+  `oxidns-warm-keeper --rebuild`, controlled by the new UCI switch
+  `oxidns.prewarm.rebuild_cron` (default on, inherited from `warm_keeper`);
+  stopped with the service and never touches other crontab entries.
+- **C3 (P1-3)** — shared `/usr/libexec/oxidns-prewarm-lock` directory lock
+  serializes all warm paths (phase-1 daemon, `--once`/rpcd manual run,
+  warm-keeper cycles, `--rebuild`) with PID liveness and stale-lock stealing;
+  rpcd maps contention to `prewarm_busy`.
+- **C4 (M4)** — preflush deletes followed by a failed dig now retry up to 3
+  times with backoff; unrecoverable entries are recorded as `cold_hole` in
+  `metrics.json` and excluded from the warmed count.
+
+### Performance and architecture
+
+- **C5 (P2-1)** — `plan_refresh` rewritten as a single-pass awk hash join
+  (was O(N²) fork-per-domain), `build_active` promoted/candidate split in one
+  awk pass, `DISCOVER_LIMIT` default bounded to 500.
+- **C6 (P2-3)** — classification verdicts cached in the state dir for 24h
+  (`WK_VERDICT_TTL`), cutting repeated `is_domestic` / `classify_recent`
+  recorder API calls by an order of magnitude; unknown verdicts never cached.
+- **C7 (P3-1/O1)** — new `/usr/libexec/oxidns-config-lib` owns the shared YAML
+  listener/lazy detection; the five+ private awk copies across rpcd,
+  `oxidns-prewarm` and `oxidns-warm-keeper` are now thin wrappers, with a
+  dedup guard in `check.sh`.
+- **C8 (P3-2/O5)** — rpcd split from a 6,668-line monolith into a 315-line
+  loader + five domain libraries under `root/usr/libexec/rpcd/oxidns-lib/`
+  (`00-common`, `10-config`, `20-core`, `30-prewarm`, `40-observability`),
+  byte-identical function bodies and dispatch, fail-closed on missing lib.
+- **C9 (P2-5/O7)** — single semver, this changelog, unified `vX.Y.Z` release
+  tag namespace and version-consistency enforcement in `release-check.sh`.
+
+### Known follow-ups (not in 0.3.0)
+
+- `prewarm_run` still executes synchronously in rpcd (O4).
+- `metrics.js` still parses Prometheus in the browser; `stats_summary`
+  backend aggregation is deferred (O6) to avoid a large unverified UI rewrite.
+- Unified single-daemon warmer task model (F1) deferred until the current
+  two-generation prewarm stack has soaked with the new lock and rebuild cron.
+
+[0.3.0]: https://github.com/NetForgeCN/luci-app-oxidns/releases/tag/v0.3.0

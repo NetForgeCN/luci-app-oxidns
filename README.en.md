@@ -196,7 +196,7 @@ cd luci-app-oxidns
 
 # App only; install the core later from LuCI. The version defaults to the
 # PKG_VERSION in the root Makefile.
-./scripts/build-luci-package.sh 0.2.1 dist
+./scripts/build-luci-package.sh 0.3.0 dist
 
 # App with embedded core (pick the asset for your CPU)
 curl -fL -O https://github.com/svenshi/oxidns/releases/download/v1.7.1/oxidns-x86_64-unknown-linux-musl.tar.gz
@@ -204,7 +204,7 @@ cat > sha256sums.txt <<'EOF'
 6c82984e477d70d0c9259a6c7997496e248c78a384b2b7585908bba7f4af854c  oxidns-x86_64-unknown-linux-musl.tar.gz
 EOF
 sha256sum -c sha256sums.txt
-./scripts/build-luci-package.sh 0.2.1 dist-embedded \
+./scripts/build-luci-package.sh 0.3.0 dist-embedded \
 	oxidns-x86_64-unknown-linux-musl.tar.gz \
 	6c82984e477d70d0c9259a6c7997496e248c78a384b2b7585908bba7f4af854c
 ```
@@ -255,8 +255,8 @@ adds a fully independent path that produces and publishes the whole family
 Trigger it either way:
 
 ```sh
-# 1) push a standalone-v* tag (version must match PKG_VERSION in the root Makefile)
-git tag standalone-v0.2.1 && git push origin standalone-v0.2.1
+# 1) push a vX.Y.Z tag (version must match PKG_VERSION in the root Makefile)
+git tag v0.3.0 && git push origin v0.3.0
 
 # 2) or run the "Standalone release" workflow manually with the Makefile version
 ```
@@ -274,8 +274,11 @@ sh scripts/fetch-core-assets.sh dist-core      # fetch and verify core
 (cd dist-core && sha256sum -c SHA256SUMS.core)
 ```
 
-`standalone-v*` and `v*` are separate tag channels: the former is built here,
-the latter mirrors firmware apks. Published standalone tags are immutable.
+From 0.3.0 onward there is a single `vX.Y.Z` tag namespace, built and
+published directly from this repository. Historical tag families
+(`standalone-v*`, `v0.2.0-r16`, `v1.x`/`v2.0.0`, ...) remain read-only
+archives; see [CHANGELOG.md](CHANGELOG.md) for the mapping. Published tags
+are immutable.
 
 ## Persistence and upgrades
 

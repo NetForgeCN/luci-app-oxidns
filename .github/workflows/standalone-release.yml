@@ -25,12 +25,13 @@ name: Standalone release (build packages + fetch core)
 # Core page and oxidns-core/Makefile consume, so the release is complete and
 # independently reproducible.
 #
-# Trigger is deliberately a distinct tag prefix (standalone-v*) plus manual
-# dispatch, so it never collides with release.yml's v* firmware mirror.
+# Single tag namespace from 0.3.0 onward: vX.Y.Z (plus manual dispatch).
+# release.yml no longer triggers on tag pushes, so the two workflows cannot
+# publish the same tag twice; it remains available as a manual firmware mirror.
 on:
   push:
     tags:
-      - 'standalone-v*'
+      - 'v*.*.*'
   workflow_dispatch:
     inputs:
       version:
@@ -73,7 +74,7 @@ jobs:
           if [ "$EVENT_NAME" = workflow_dispatch ]; then
             version="$INPUT_VERSION"
           else
-            version="${REF_NAME#standalone-v}"
+            version="${REF_NAME#v}"
           fi
           version="${version#v}"
           expected="$(sed -n 's/^PKG_VERSION:=//p' Makefile | head -n 1)"
@@ -194,8 +195,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          tag="standalone-v$VERSION"
-          title="OxiDNS standalone v$VERSION (LuCI packages + verified core)"
+          tag="v$VERSION"
+          title="OxiDNS v$VERSION (LuCI packages + verified core)"
           notes="$(cat <<'EOF'
           Independently built from this repository: LuCI app and i18n packages
           packaged here, plus upstream OxiDNS core tarballs verified against the
@@ -209,7 +210,7 @@ jobs:
           EOF
           )"
           if gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1; then
-            echo "release $tag exists; standalone tags are immutable, refusing to overwrite" >&2
+            echo "release $tag exists; release tags are immutable, refusing to overwrite" >&2
             exit 1
           fi
           gh release create "$tag" release/* \

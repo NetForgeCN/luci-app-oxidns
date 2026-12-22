@@ -1,12 +1,16 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-oxidns
-PKG_VERSION:=0.2.1
+# PKG_VERSION is the single user-visible semver for this project (C9).
+# It must match the newest entry in CHANGELOG.md and the vX.Y.Z release tag.
+PKG_VERSION:=0.3.0
+# PKG_RELEASE is the OpenWrt package revision within that semver; it increments
+# only for packaging fixes, never for a new user-facing version.
 # r35: the rule subscriptions moved into the geo data, so the baseline package
 # and its Rules page are gone. Geo data is now fetched by the core's download
 # executor on a daily cron job; the LuCI Geo page, rpcd methods and shell timer
 # have been removed as well.
-PKG_RELEASE:=56
+PKG_RELEASE:=1
 
 # CodeMirror (htdocs/luci-static/resources/oxidns-codemirror) is MIT licensed;
 # both license texts are shipped in the package metadata.
