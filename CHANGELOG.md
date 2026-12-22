@@ -30,6 +30,21 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 | `rules-v*` | Geo/rules data snapshots, not app versions | Data channel, not versioned here |
 | `backup/*`, `pre-*`, `ui-consolidation-baseline` | Internal checkpoints | Archive only |
 
+## [0.3.1] - 2026-12-22
+
+### Added
+
+- P2-2 Geo data integrity gate: the core `download` executor now stages
+  `geoip.dat` / `geosite.dat` together with the `.sha256sum` files published
+  by the same `NetForgeCN/v2ray-rules-dat` release into
+  `/var/lib/oxidns/geo-staging`. The new `/usr/libexec/oxidns-geo-verify`
+  script validates each pair with SHA-256 and atomically installs only
+  verified files into `/usr/share/v2ray`; a missing, malformed or mismatching
+  checksum leaves the installed copy untouched. `geo_data_update` now runs
+  `geo_download -> geo_verify -> reload_geosite -> reload_geoip`. Core 1.7.1
+  is unchanged: its `download` plugin has no digest field, so verification
+  lives in this package instead of the resolver binary.
+
 ## [0.3.0] - 2026-12-22
 
 Rebuild of `luci-app-oxidns` as a single evolution line starting from

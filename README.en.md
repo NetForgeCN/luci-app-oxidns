@@ -38,7 +38,7 @@ There are four top-level entries grouped by task, not by historic files: **Runti
 
 Tabs are rendered lazily on first activation, so the YAML editor never measures a hidden pane. Pollers stop when you leave a tab and resume when you return.
 
-> Security note: core uploads are disabled by default. Enable "Allow manually uploaded cores" in `Configuration -> Settings` and make sure the logged-in user belongs to the `luci-app-oxidns-core-upload` ACL group (the default root account does). Uploaded binaries are never executed during validation; they are only run as the service core; per-architecture firmware pins live in `/usr/share/oxidns/runtime-pins.json` (`format: 2`, `core.targets.<arch>.sha256` / `binary_sha256`) and an upload without a matching pin is rejected. Geo data is a data channel: it uses GitHub releases/latest pointers and no SHA-256 pin. A failed download leaves the installed files untouched.
+> Security note: core uploads are disabled by default. Enable "Allow manually uploaded cores" in `Configuration -> Settings` and make sure the logged-in user belongs to the `luci-app-oxidns-core-upload` ACL group (the default root account does). Uploaded binaries are never executed during validation; they are only run as the service core; per-architecture firmware pins live in `/usr/share/oxidns/runtime-pins.json` (`format: 2`, `core.targets.<arch>.sha256` / `binary_sha256`) and an upload without a matching pin is rejected. Geo data follows GitHub releases/latest pointers, but every download is verified: the core stages the `.dat` file together with the same release's `.sha256sum`, and `oxidns-geo-verify` atomically installs it into `/usr/share/v2ray` only when the digest matches. A failed download or digest check leaves the installed files untouched.
 
 **ACL groups** (`/usr/share/rpcd/acl.d/luci-app-oxidns.json`): `luci-app-oxidns` holds local reads plus read-only `config_validate` and all write methods; `luci-app-oxidns-diagnostics` holds the outbound/cache-inspecting reads (`core_update_check`, `upstream_probe`, `core_probe`, `plugin_api_get`), so a read-only account in the base group cannot trigger outbound probes; `luci-app-oxidns-core-upload` covers core upload. The root account has all groups; grant the diagnostics group as well for restricted accounts that need full probes, update checks or plugin cache details.
 
@@ -196,7 +196,7 @@ cd luci-app-oxidns
 
 # App only; install the core later from LuCI. The version defaults to the
 # PKG_VERSION in the root Makefile.
-./scripts/build-luci-package.sh 0.3.0 dist
+./scripts/build-luci-package.sh 0.3.1 dist
 
 # App with embedded core (pick the asset for your CPU)
 curl -fL -O https://github.com/svenshi/oxidns/releases/download/v1.7.1/oxidns-x86_64-unknown-linux-musl.tar.gz
@@ -204,7 +204,7 @@ cat > sha256sums.txt <<'EOF'
 6c82984e477d70d0c9259a6c7997496e248c78a384b2b7585908bba7f4af854c  oxidns-x86_64-unknown-linux-musl.tar.gz
 EOF
 sha256sum -c sha256sums.txt
-./scripts/build-luci-package.sh 0.3.0 dist-embedded \
+./scripts/build-luci-package.sh 0.3.1 dist-embedded \
 	oxidns-x86_64-unknown-linux-musl.tar.gz \
 	6c82984e477d70d0c9259a6c7997496e248c78a384b2b7585908bba7f4af854c
 ```
@@ -256,7 +256,7 @@ Trigger it either way:
 
 ```sh
 # 1) push a vX.Y.Z tag (version must match PKG_VERSION in the root Makefile)
-git tag v0.3.0 && git push origin v0.3.0
+git tag v0.3.1 && git push origin v0.3.1
 
 # 2) or run the "Standalone release" workflow manually with the Makefile version
 ```

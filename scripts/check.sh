@@ -1978,22 +1978,39 @@ for method in geo_get geo_save geo_reset geo_download geo_progress; do
 	fi
 done
 
-# The shipped config owns the geo update: latest pointers, no digest, no
-# startup fetch (a cold boot may have no uplink), and a cron job that reloads
-# the providers after the download.
+# The shipped config owns the geo update: latest pointers, no startup fetch
+# (a cold boot may have no uplink), staged SHA-256 verification before install,
+# and a cron job that reloads the providers afterwards.
 CONFIG=root/usr/share/oxidns/config.full.yaml
 grep -q 'type: download' "$CONFIG" || {
 	echo "the shipped config must use the core download executor" >&2
 	exit 1
 }
-for url in releases/latest/download/geoip.dat releases/latest/download/geosite.dat; do
+for url in releases/latest/download/geoip.dat releases/latest/download/geoip.dat.sha256sum \
+           releases/latest/download/geosite.dat releases/latest/download/geosite.dat.sha256sum; do
 	grep -q "$url" "$CONFIG" || {
 		echo "the download executor must follow $url" >&2
 		exit 1
 	}
 done
+geo_stage_count="$(grep -c 'dir: "/var/lib/oxidns/geo-staging"' "$CONFIG" || true)"
+[ "$geo_stage_count" -ge 4 ] || {
+	echo "Geo data and both SHA-256 files must be staged before verification" >&2
+	exit 1
+}
 grep -q 'startup_if_missing: false' "$CONFIG" || {
 	echo "startup download must stay off so a cold boot cannot abort the core" >&2
+	exit 1
+}
+# P2-2: the integrity gate must exist, be executable and run between the
+# staging download and the provider reloads.
+GEO_VERIFY_BIN=root/usr/libexec/oxidns-geo-verify
+[ -f "$GEO_VERIFY_BIN" ] && [ -x "$GEO_VERIFY_BIN" ] || {
+	echo "the Geo integrity gate $GEO_VERIFY_BIN must be executable" >&2
+	exit 1
+}
+grep -q 'command: "/usr/libexec/oxidns-geo-verify"' "$CONFIG" || {
+	echo "the shipped config must wire the Geo integrity gate" >&2
 	exit 1
 }
 grep -q 'schedule: "0 3 \* \* \*"' "$CONFIG" || {
@@ -2002,12 +2019,55 @@ grep -q 'schedule: "0 3 \* \* \*"' "$CONFIG" || {
 }
 geo_job="$(awk '/name: geo_data_update/{f=1} f{print} f&&/reload_geoip/{exit}' "$CONFIG")"
 case "$geo_job" in
-	*'$geo_download'*'$reload_geosite'*'$reload_geoip'*) ;;
+	*'$geo_download'*'$geo_verify'*'$reload_geosite'*'$reload_geoip'*) ;;
 	*)
-		echo "the geo cron job must download first, then reload geo providers" >&2
+		echo "the geo cron job must stage, verify, then reload geo providers" >&2
 		exit 1
 		;;
 esac
+
+# Offline behavioural test: a good pair installs atomically, a mismatching
+# pair is rejected and leaves the previously installed file untouched.
+GEO_TEST_T="$(mktemp -d)"
+mkdir -p "$GEO_TEST_T/stage" "$GEO_TEST_T/live"
+printf 'verified-geoip' > "$GEO_TEST_T/stage/geoip.dat"
+printf 'corrupt-geosite' > "$GEO_TEST_T/stage/geosite.dat"
+printf '%s  geoip.dat\n' "$(sha256sum "$GEO_TEST_T/stage/geoip.dat" | awk '{ print $1 }')" > \
+	"$GEO_TEST_T/stage/geoip.dat.sha256sum"
+printf '%s  geosite.dat\n' "$(sha256sum "$GEO_TEST_T/stage/geosite.dat" | awk '{ print $1 }')" > \
+	"$GEO_TEST_T/stage/geosite.dat.sha256sum"
+printf 'previous-good' > "$GEO_TEST_T/live/geoip.dat"
+printf 'previous-geosite' > "$GEO_TEST_T/live/geosite.dat"
+printf 'deadbeef' > "$GEO_TEST_T/stage/geosite.dat"   # invalidate the staged payload
+if OXIDNS_GEO_STAGING_DIR="$GEO_TEST_T/stage" OXIDNS_GEO_LIVE_DIR="$GEO_TEST_T/live" \
+	sh "$GEO_VERIFY_BIN" >/dev/null 2>&1; then
+	echo "the Geo integrity gate must reject a checksum mismatch" >&2
+	exit 1
+fi
+[ "$(cat "$GEO_TEST_T/live/geoip.dat")" = "verified-geoip" ] || {
+	echo "the Geo integrity gate must install verified data" >&2
+	exit 1
+}
+[ "$(cat "$GEO_TEST_T/live/geosite.dat")" = "previous-geosite" ] || {
+	echo "the Geo integrity gate must keep the old file on mismatch" >&2
+	exit 1
+}
+if find "$GEO_TEST_T/live" -name '*.tmp.*' | grep -q .; then
+	echo "the Geo integrity gate left temporary files behind" >&2
+	exit 1
+fi
+printf '%s  geosite.dat\n' "$(sha256sum "$GEO_TEST_T/stage/geosite.dat" | awk '{ print $1 }')" > \
+	"$GEO_TEST_T/stage/geosite.dat.sha256sum"
+OXIDNS_GEO_STAGING_DIR="$GEO_TEST_T/stage" OXIDNS_GEO_LIVE_DIR="$GEO_TEST_T/live" \
+	sh "$GEO_VERIFY_BIN" >/dev/null 2>&1 || {
+	echo "the Geo integrity gate must install a corrected pair" >&2
+	exit 1
+}
+[ "$(cat "$GEO_TEST_T/live/geosite.dat")" = "deadbeef" ] || {
+	echo "the Geo integrity gate did not install the corrected geosite data" >&2
+	exit 1
+}
+echo "ok   Geo data SHA-256 integrity gate"
 
 # [r22] apk protects /etc/init.d/*: without taking over the .apk-new copy, every
 # fix in the init script stays invisible on upgrade.

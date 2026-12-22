@@ -44,7 +44,7 @@
 
 统一外壳由 `view/oxidns/shell.js` 提供，四个顶层视图都用 `shell.wrap()` 接入各自的工作区；全局状态条在打开页面时拉取一次，之后通过状态条上的“刷新”按钮手动更新，切换工作区不丢失上下文。子标签采用懒渲染：只有首次切到该标签时才构建界面，避免编辑器在隐藏面板里量到零宽度；切走的标签会停止轮询，再次进入时恢复。
 
-> 安全提示：上传内核默认关闭。需要在 `Configuration -> Settings` 勾选“允许手动上传内核”，并且登录用户具备 `luci-app-oxidns-core-upload` ACL 组权限（默认 root 账号具备）；上传的二进制不会在校验阶段执行，仅作为服务内核运行。上传安装的二进制必须与固件内置的 `/usr/share/oxidns/runtime-pins.json` 中 `core.binary_sha256` 逐字节一致，否则拒绝安装并写 syslog；没有 pin 文件时同样拒绝。Geo 数据不做校验和：它按数据通道处理，下载失败保留旧文件。
+> 安全提示：上传内核默认关闭。需要在 `Configuration -> Settings` 勾选“允许手动上传内核”，并且登录用户具备 `luci-app-oxidns-core-upload` ACL 组权限（默认 root 账号具备）；上传的二进制不会在校验阶段执行，仅作为服务内核运行。上传安装的二进制必须与固件内置的 `/usr/share/oxidns/runtime-pins.json` 中 `core.binary_sha256` 逐字节一致，否则拒绝安装并写 syslog；没有 pin 文件时同样拒绝。Geo 数据按上游发布的 SHA-256 校验：core 先把 `.dat` 与同 release 的 `.sha256sum` 下载到 `/var/lib/oxidns/geo-staging`，`oxidns-geo-verify` 校验通过后才原子替换 `/usr/share/v2ray` 中的文件；下载失败或校验失败都保留旧文件。
 
 ### ACL 分组
 
@@ -259,7 +259,7 @@ git clone https://github.com/NetForgeCN/luci-app-oxidns.git
 cd luci-app-oxidns
 
 # 只打插件，内核到页面安装；版本号默认读取根目录 Makefile
-./scripts/build-luci-package.sh 0.3.0 dist
+./scripts/build-luci-package.sh 0.3.1 dist
 
 # 内置内核（按路由器架构选 release 资产），先下载再校验
 curl -fL -O https://github.com/svenshi/oxidns/releases/download/v1.7.1/oxidns-x86_64-unknown-linux-musl.tar.gz
@@ -267,7 +267,7 @@ cat > sha256sums.txt <<'EOF'
 6c82984e477d70d0c9259a6c7997496e248c78a384b2b7585908bba7f4af854c  oxidns-x86_64-unknown-linux-musl.tar.gz
 EOF
 sha256sum -c sha256sums.txt
-./scripts/build-luci-package.sh 0.3.0 dist-embedded \
+./scripts/build-luci-package.sh 0.3.1 dist-embedded \
 	oxidns-x86_64-unknown-linux-musl.tar.gz \
 	6c82984e477d70d0c9259a6c7997496e248c78a384b2b7585908bba7f4af854c
 ```
@@ -300,7 +300,7 @@ apk add --allow-untrusted ./luci-app-oxidns_*.apk ./luci-i18n-oxidns-zh-cn_*.apk
 
 ```sh
 # 1) 打 vX.Y.Z tag（版本号必须与根目录 Makefile 的 PKG_VERSION 一致）
-git tag v0.3.0 && git push origin v0.3.0
+git tag v0.3.1 && git push origin v0.3.1
 
 # 2) 或在 Actions 页面手动触发 “Standalone release”，填写与 Makefile 一致的版本号
 ```
