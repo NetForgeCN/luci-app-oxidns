@@ -7,6 +7,11 @@ set -eu
 # root, and the vendored snapshot also gets checked from elsewhere).
 cd "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 
+# Shared config-lib lives at /usr/libexec on a device; offline suites point
+# the scripts at the repo copy (audit fix O1 test wiring).
+OXIDNS_CONFIG_LIB="$PWD/root/usr/libexec/oxidns-config-lib"
+export OXIDNS_CONFIG_LIB
+
 # node carries the JS syntax, JSON, PO and pin assertions. A missing tool must
 # never look like a pass, but it must not stop the shell/grep guards either --
 # the snapshot builds are validated on hosts that only have a minimal sh.
@@ -1266,6 +1271,21 @@ else
 	echo "prewarm lock: acquire/busy/release cycle broken" >&2; exit 1
 fi
 rm -rf "$LOCKT"
+# ---- Shared YAML derivation library (audit fix O1) -------------------------
+CFGLIB=root/usr/libexec/oxidns-config-lib
+for pat in 'config_detect_listener_port()' 'config_detect_listener_server()' \
+	'config_detect_lazy_cache_ttl()' 'config_detect_lazy_ttls()'; do
+	grep -q -- "$pat" "$CFGLIB" || { echo "config lib missing: $pat" >&2; exit 1; }
+done
+for f in root/usr/libexec/oxidns-prewarm root/usr/libexec/oxidns-warm-keeper \
+	root/usr/libexec/rpcd/luci.oxidns; do
+	grep -q 'OXIDNS_CONFIG_LIB' "$f" || { echo "config lib not sourced: $f" >&2; exit 1; }
+done
+# Dedup guard: the private awk YAML state machines must not come back. The
+# scalar() helper may exist ONLY in the shared library from now on.
+priv="$(grep -l 'function scalar(line, key' root/usr/libexec/oxidns-prewarm \
+	root/usr/libexec/oxidns-warm-keeper root/usr/libexec/rpcd/luci.oxidns 2>/dev/null || true)"
+[ -z "$priv" ] || { echo "private YAML parser copies remain: $priv" >&2; exit 1; }
 if grep -qE 'missav|jable|my-home|corp\.example|2026-12-04' root/usr/share/oxidns/config.full.yaml; then
 	echo "config.full.yaml must not contain personal or revision-only content" >&2
 	exit 1

@@ -50,6 +50,15 @@ LOCK_LIB="${PREWARM_LOCK_LIB:-/usr/libexec/oxidns-prewarm-lock}"
 prewarm_lock_acquire() { return 0; }
 prewarm_lock_release() { return 0; }
 [ -r "$LOCK_LIB" ] && . "$LOCK_LIB"
+
+# Shared YAML derivation (audit fix O1): the lazy-map and listener detection
+# below used to be private copies of the awk state machine that rpcd and
+# oxidns-prewarm also carry; one library now owns them. Fallbacks fail closed.
+CONFIG_LIB="${OXIDNS_CONFIG_LIB:-/usr/libexec/oxidns-config-lib}"
+config_detect_listener_port() { return 1; }
+config_detect_listener_server() { return 1; }
+config_detect_lazy_ttls() { return 1; }
+[ -r "$CONFIG_LIB" ] && . "$CONFIG_LIB"
 API_ADDR="${WK_API_ADDR:-}"  # empty = detect api.http.listen from config.yaml; fallback below
 FIXED_POOL_FILE="${WK_FIXED_POOL:-/etc/oxidns/prewarm.txt}"
 # Phase-1 prewarm falls back to the bundled default list when the user has
@@ -184,34 +193,7 @@ detect_lazy_ttls() {
 		for t in $CACHE_TAGS; do printf '%s\t%s\n' "$t" "$LAZY_TTL"; done
 		return 0
 	fi
-	[ -r "$CONFIG_PATH" ] || return 1
-	awk '
-		function scalar(line, key,   v) {
-			v = line
-			sub("^[[:space:]]*" key ":[[:space:]]*", "", v)
-			sub(/[[:space:]]+#.*$/, "", v)
-			sub(/[[:space:]]+$/, "", v)
-			if (v ~ /^".*"$/ || v ~ /^\047.*\047$/) v = substr(v, 2, length(v) - 2)
-			return v
-		}
-		function listtag(line,   v) {
-			v = line
-			sub(/^[[:space:]]*-[[:space:]]+tag:[[:space:]]*/, "", v)
-			sub(/[[:space:]]+#.*$/, "", v)
-			sub(/[[:space:]]+$/, "", v)
-			gsub(/^["\047]|["\047]$/, "", v)
-			return v
-		}
-		# Only a top-level plugin list item (2-space indent) starts a new
-		# plugin; nested "- tag:" lines (forward upstreams) must not clobber it.
-		/^  - / { t = ""; tag = "" }
-		/^  -[[:space:]]+tag:/ { tag = listtag($0) }
-		/^[[:space:]]*type:[[:space:]]/ { t = scalar($0, "type") }
-		t == "cache" && /^[[:space:]]*lazy_cache_ttl:[[:space:]]/ {
-			v = scalar($0, "lazy_cache_ttl")
-			if (v ~ /^[0-9]+$/) { print tag "\t" (v + 0) }
-		}
-	' "$CONFIG_PATH"
+	config_detect_lazy_ttls "$CONFIG_PATH"
 }
 
 # ---------------------------------------------------------------------------
@@ -425,24 +407,7 @@ detect_api_addr() {
 }
 
 detect_listener_port() {
-	[ -r "$CONFIG_PATH" ] || return 1
-	awk '
-		function scalar(line, key,   v) {
-			v = line
-			sub("^[[:space:]]*" key ":[[:space:]]*", "", v)
-			sub(/[[:space:]]+#.*$/, "", v)
-			sub(/[[:space:]]+$/, "", v)
-			if (v ~ /^".*"$/ || v ~ /^\047.*\047$/) v = substr(v, 2, length(v) - 2)
-			return v
-		}
-		/^[^[:space:]#]/ { t = ""; next }
-		/^[[:space:]]*-[[:space:]]/ { t = "" }
-		/^[[:space:]]*type:[[:space:]]/ { t = scalar($0, "type"); next }
-		/^[[:space:]]*listen:[[:space:]]/ {
-			v = scalar($0, "listen"); n = split(v, p, ":")
-			if (t ~ /_server$/ && p[n] ~ /^[0-9]+$/ && p[n]+0>0 && p[n]+0<65536) { print p[n]+0; exit }
-		}
-	' "$CONFIG_PATH"
+	config_detect_listener_port "$CONFIG_PATH"
 }
 
 # ---------------------------------------------------------------------------

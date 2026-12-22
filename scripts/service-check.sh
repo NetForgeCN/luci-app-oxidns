@@ -253,6 +253,7 @@ PREWARM_DIR="$SERVICE_TEST_DIR/prewarm"
 PREWARM_FILE="$PREWARM_DIR/prewarm.txt"
 PREWARM_DEFAULT_FILE="$REPO_DIR/root/usr/share/oxidns/prewarm.default.txt"
 OXIDNS_CONFIG="$SERVICE_TEST_DIR/listen.yaml"
+OXIDNS_CONFIG_LIB="$REPO_DIR/root/usr/libexec/oxidns-config-lib"
 . "$REPO_DIR/root/usr/libexec/rpcd/luci.oxidns" >/dev/null
 OXIDNS_BIN="$SERVICE_TEST_DIR/oxidns"
 TMP_ROOT="$SERVICE_TEST_DIR"

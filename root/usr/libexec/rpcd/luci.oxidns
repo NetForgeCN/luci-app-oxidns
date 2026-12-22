@@ -43,6 +43,17 @@ load_api_credentials() {
 }
 [ -r "$AUTH_LIB" ] && . "$AUTH_LIB"
 
+# Shared YAML derivation (audit fix O1): the listener/lazy detection used to
+# be a private copy of the awk state machine that oxidns-prewarm and
+# oxidns-warm-keeper also carry; one library now owns them. Fail-closed
+# fallbacks mean a missing library degrades to "listener not found", never
+# to a wrong port.
+CONFIG_LIB="${OXIDNS_CONFIG_LIB:-/usr/libexec/oxidns-config-lib}"
+config_detect_listener_port() { return 1; }
+config_detect_listener_server() { return 1; }
+config_detect_lazy_cache_ttl() { return 1; }
+[ -r "$CONFIG_LIB" ] && . "$CONFIG_LIB"
+
 # load_api_credentials() (from oxidns-auth) only fills API_USER / API_PASS.
 # Every rpcd method that calls the core API must resolve these into
 # OXIDNS_API_USER / OXIDNS_API_PASS through this helper; reading the exported
@@ -4184,66 +4195,17 @@ detect_listener_port() {
 	LP_CFG="${OXIDNS_CONFIG:-}"
 	[ -n "$LP_CFG" ] || LP_CFG="$(uci -q get oxidns.main.config_path 2>/dev/null || true)"
 	[ -n "$LP_CFG" ] || LP_CFG=/etc/oxidns/config.yaml
-	[ -r "$LP_CFG" ] || return 1
-	# Only a DNS listener counts. The api block also has a `listen:` (default
-	# ":9199"), and taking the first one made prewarm target the HTTP API.
-	awk '
-		function scalar(line, key,   v) {
-			v = line
-			sub("^[[:space:]]*" key ":[[:space:]]*", "", v)
-			sub(/[[:space:]]+#.*$/, "", v)
-			sub(/[[:space:]]+$/, "", v)
-			if (v ~ /^".*"$/ || v ~ /^\047.*\047$/) v = substr(v, 2, length(v) - 2)
-			return v
-		}
-		/^[^[:space:]#]/ { t = ""; next }
-		/^[[:space:]]*-[[:space:]]/ { t = "" }
-		/^[[:space:]]*type:[[:space:]]/ { t = scalar($0, "type"); next }
-		/^[[:space:]]*listen:[[:space:]]/ {
-			if (t !~ /_server$/) next
-			v = scalar($0, "listen")
-			n = split(v, parts, ":")
-			if (parts[n] ~ /^[0-9]+$/ && parts[n] + 0 > 0 && parts[n] + 0 < 65536) {
-				print parts[n] + 0
-				exit
-			}
-		}
-	' "$LP_CFG"
+	config_detect_listener_port "$LP_CFG"
 }
 
-# Server derived from the same DNS listener's `listen:` line. Wildcard binds
-# (":5333", "0.0.0.0:5333", "[::]:5333") map to 127.0.0.1; a bind to a
-# concrete IP is used as-is. Together with detect_listener_port() this lets
-# one config.yaml line drive every prewarm target field.
+# Server derived from the same DNS listener's `listen:` line (shared library,
+# audit fix O1). Together with detect_listener_port() this lets one
+# config.yaml line drive every prewarm target field.
 detect_listener_server() {
 	LP_CFG="${OXIDNS_CONFIG:-}"
 	[ -n "$LP_CFG" ] || LP_CFG="$(uci -q get oxidns.main.config_path 2>/dev/null || true)"
 	[ -n "$LP_CFG" ] || LP_CFG=/etc/oxidns/config.yaml
-	[ -r "$LP_CFG" ] || return 1
-	awk '
-		function scalar(line, key,   v) {
-			v = line
-			sub("^[[:space:]]*" key ":[[:space:]]*", "", v)
-			sub(/[[:space:]]+#.*$/, "", v)
-			sub(/[[:space:]]+$/, "", v)
-			if (v ~ /^".*"$/ || v ~ /^\047.*\047$/) v = substr(v, 2, length(v) - 2)
-			return v
-		}
-		/^[^[:space:]#]/ { t = ""; next }
-		/^[[:space:]]*-[[:space:]]/ { t = "" }
-		/^[[:space:]]*type:[[:space:]]/ { t = scalar($0, "type"); next }
-		/^[[:space:]]*listen:[[:space:]]/ {
-			if (t !~ /_server$/) next
-			v = scalar($0, "listen")
-			host = v
-			sub(/:[0-9]+$/, "", host)
-			gsub(/^\[|\]$/, "", host)
-			if (host == "" || host == "0.0.0.0" || host == "::" || host == "*")
-				host = "127.0.0.1"
-			print host
-			exit
-		}
-	' "$LP_CFG"
+	config_detect_listener_server "$LP_CFG"
 }
 
 # The cache's stale window. The prewarm period must stay below this value or
@@ -4252,24 +4214,7 @@ detect_lazy_cache_ttl() {
 	LP_CFG="${OXIDNS_CONFIG:-}"
 	[ -n "$LP_CFG" ] || LP_CFG="$(uci -q get oxidns.main.config_path 2>/dev/null || true)"
 	[ -n "$LP_CFG" ] || LP_CFG=/etc/oxidns/config.yaml
-	[ -r "$LP_CFG" ] || return 1
-	awk '
-		function scalar(line, key,   v) {
-			v = line
-			sub("^[[:space:]]*" key ":[[:space:]]*", "", v)
-			sub(/[[:space:]]+#.*$/, "", v)
-			sub(/[[:space:]]+$/, "", v)
-			if (v ~ /^".*"$/ || v ~ /^\047.*\047$/) v = substr(v, 2, length(v) - 2)
-			return v
-		}
-		/^[^[:space:]#]/ { t = ""; next }
-		/^[[:space:]]*-[[:space:]]/ { t = "" }
-		/^[[:space:]]*type:[[:space:]]/ { t = scalar($0, "type"); next }
-		t == "cache" && /^[[:space:]]*lazy_cache_ttl:[[:space:]]/ {
-			v = scalar($0, "lazy_cache_ttl")
-			if (v ~ /^[0-9]+$/) { print v + 0; exit }
-		}
-	' "$LP_CFG"
+	config_detect_lazy_cache_ttl "$LP_CFG"
 }
 
 load_prewarm_settings() {
