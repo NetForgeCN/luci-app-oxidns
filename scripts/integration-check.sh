@@ -119,6 +119,14 @@ assert_unsafe_upload_rejected() {
 # credential loader. Point them at the repository copy so fixtures exercise
 # the same code path as a device instead of losing load_api_credentials.
 export OXIDNS_AUTH_LIB="$PWD/root/usr/libexec/oxidns-auth"
+# C8 split rpcd into a loader plus domain libraries under oxidns-lib/. The
+# loader defaults to the installed path (/usr/libexec/rpcd/oxidns-lib), which
+# does not exist in a source checkout, so every rpcd call here returned
+# rpcd_lib_missing and set -e aborted the suite at the first `rpcd list`
+# assertion -- after printing a misleading "checks passed" line from
+# service-check.sh. Point the loader at the repository copy as
+# service-check.sh and check.sh already do.
+export OXIDNS_RPCD_LIB_DIR="$PWD/root/usr/libexec/rpcd/oxidns-lib"
 
 # Absolute-path validation resolves candidates with readlink -f and then matches
 # allowlists written in Linux terms (/etc, /var, /tmp). On macOS all three are
