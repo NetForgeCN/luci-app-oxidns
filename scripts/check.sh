@@ -134,11 +134,31 @@ for (const id of [...pot].sort()) {
 	if (!required.has(id))
 		failures.push(`POT stale msgid: ${id}`);
 }
+
+// sync-translations.js compares decoded source strings against PO msgids. It
+// must decode C-style escaped PO literals (same JSON.parse rule as poIds),
+// otherwise entries containing \" or \\ are misclassified as stale and dropped.
+const syncTranslations = require('./scripts/sync-translations.js');
+const samplePo = String.raw`msgid ""
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "Add \"foo\" to \\bar"
+msgstr "添加 \"foo\" 到 \\bar"
+`;
+const sampleParsed = syncTranslations.parsePo(samplePo);
+const sampleId = sampleParsed.entries.length === 1 && sampleParsed.entries[0].msgid;
+if (sampleId !== 'Add "foo" to \\bar')
+	failures.push(`sync-translations.js did not decode escaped PO msgid: ${JSON.stringify(sampleId)}`);
 if (failures.length) {
 	console.error(failures.join('\n'));
 	process.exit(1);
 }
 NODE
+# sync-translations.js --dry-run must not report live escaped msgids as stale.
+node scripts/sync-translations.js --dry-run | grep -q 'oxidns.pot: 0 stale entries removed' || {
+	echo 'sync-translations.js reports stale entries in oxidns.pot' >&2
+	exit 1
+}
 for script in scripts/po2lmo.mjs scripts/strip-tar-eof.mjs scripts/write-apk-data-tar.mjs scripts/write-ar-archive.mjs; do
 	node --check "$script"
 done
