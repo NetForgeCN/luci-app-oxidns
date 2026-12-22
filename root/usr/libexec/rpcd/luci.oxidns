@@ -173,6 +173,7 @@ case "${1:-}" in
 		printf '"upstream_probe":{"qname":"string","qtype":"string"},'
 		printf '"core_probe":{"qname":"string","qtype":"string","addr":"string","dial_addr":"string","bootstrap":"string","outbound":"string","timeout":"string","limit":"number"},'
 		printf '"metrics_snapshot":{},'
+		printf '"stats_summary":{},'
 		printf '"recorder_stats":{"kind":"string","since_ms":"number","until_ms":"number","bucket":"string","buckets":"number","limit":"number"},'
 		printf '"recorder_records":{"limit":"number","cursor":"string","since_ms":"number","until_ms":"number","qname":"string","qtype":"string","rcode":"string","status":"string","qname_exact":"string","client_ip":"string"},'
 		printf '"recorder_record_detail":{"id":"number"},'
@@ -286,6 +287,9 @@ case "${1:-}" in
 				;;
 			metrics_snapshot)
 				emit_metrics_snapshot
+				;;
+			stats_summary)
+				emit_stats_summary
 				;;
 			recorder_stats)
 				emit_recorder_stats

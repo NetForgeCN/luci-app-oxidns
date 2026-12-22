@@ -16,6 +16,7 @@
 					"hijack_get",
 					"credentials_status",
 					"metrics_snapshot",
+					"stats_summary",
 					"recorder_stats",
 					"recorder_records",
 					"recorder_record_detail"

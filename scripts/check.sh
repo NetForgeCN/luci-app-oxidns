@@ -2888,6 +2888,81 @@ _dup="$(grep -hE '^[A-Za-z_][A-Za-z_0-9]*\(\) \{' "$RPCD_MAIN" "$RPCD_LIB_DIR"/*
 [ -z "$_dup" ] || { echo "duplicate rpcd function definitions: $_dup" >&2; exit 1; }
 unset _dlib _dup
 
+# ---- stats_summary server-side口径 aggregation (P3-3 + P3-4) ---------------
+# The two error-prone口径 (cache_warm->Abroad fold, region class split) now
+# live in rpcd. Lock them with the same four-tier fixture the browser test
+# uses so server and client cannot silently diverge. Also guard that a summary
+# call never truncates the live config (a `: > $SS_CFG` regression was found
+# during development and would wipe /etc/oxidns/config.yaml on a real box).
+SS_T="$(mktemp -d)"
+python3 - "$SS_T" "$RPCD_LIB_DIR" <<'PY' || { echo "stats_summary: aggregation口径 regression" >&2; rm -rf "$SS_T"; exit 1; }
+import sys, os, json, subprocess
+t, lib = sys.argv[1:]
+prom = os.path.join(t, 'prom.txt'); cfg = os.path.join(t, 'cfg.yaml'); stats = os.path.join(t, 'stats.json')
+open(prom, 'w').write('\n'.join([
+ '# HELP cache_lookup_total x',
+ 'cache_lookup_total{plugin_tag="cache_cn"} 1000',
+ 'cache_hit_total{plugin_tag="cache_cn",kind="fresh"} 800',
+ 'cache_hit_total{plugin_tag="cache_cn",kind="stale"} 100',
+ 'cache_lookup_total{plugin_tag="cache_abroad"} 600',
+ 'cache_hit_total{plugin_tag="cache_abroad",kind="fresh"} 300',
+ 'cache_lookup_total{plugin_tag="cache_warm"} 400',
+ 'cache_hit_total{plugin_tag="cache_warm",kind="fresh"} 380',
+ 'cache_hit_total{plugin_tag="cache_warm",kind="stale"} 10',
+ 'cache_entry_count{plugin_tag="cache_warm"} 1024',
+ 'cache_lookup_total{plugin_tag="cache_other"} 200',
+]) + '\n')
+cfg_text = ('plugins:\n'
+ '  - tag: cache_cn\n    type: cache\n    args:\n      size: 8192\n'
+ '  - tag: cache_abroad\n    type: cache\n    args:\n      size: 4096\n'
+ '  - tag: cache_warm\n    type: cache\n    args:\n      size: 2048\n'
+ '  - tag: cache_other\n    type: cache\n    args:\n      size: 2048\n')
+open(cfg, 'w').write(cfg_text)
+open(stats, 'w').write(json.dumps({'ok': True, 'query_total': 4321, 'stats': [
+ {'tag': 'log_cn_geo_req', 'query_total': 1500, 'executed': 1500},
+ {'tag': 'log_cache_cn', 'query_total': 1000, 'executed': 1000},
+ {'tag': 'log_cache_abroad', 'query_total': 300, 'executed': 300},
+ {'tag': 'log_abroad_req', 'query_total': 300, 'executed': 300},
+ {'tag': 'log_blocked', 'query_total': 50, 'executed': 50}]}))
+fns = os.path.join(t, 'fns.sh')
+src = open(os.path.join(lib, '40-observability.sh'), encoding='utf-8').read()
+def extract(name):
+    lines = src.splitlines(True); out = []; on = False
+    for ln in lines:
+        if ln.startswith(name + '() {'): on = True
+        if on: out.append(ln)
+        if on and ln.rstrip('\n') == '}': break
+    return ''.join(out)
+open(fns, 'w').write(extract('stats_summary_tiers_json') + extract('stats_summary_region_json'))
+def call(fn, *args):
+    return subprocess.check_output(['sh', '-c', '. "$1"; "$2" "$3" "$4"', 'sh', fns, fn, *args], text=True, timeout=20)
+tiers = json.loads(call('stats_summary_tiers_json', prom, cfg))
+ab = next(x for x in tiers if x['role'] == 'abroad')
+warm = next(x for x in tiers if x['role'] == 'warm')
+assert ab['lookup'] == 1000 and ab['fresh'] == 680, tiers          # 600+400, 300+380
+assert abs(ab['hitRate'] - 69.0) < 1e-6, tiers
+assert ab.get('members') == ['cache_abroad', 'cache_warm'], tiers
+assert abs(warm['hitRate'] - 97.5) < 1e-6, tiers                  # 390/400
+region = json.loads(call('stats_summary_region_json', stats))
+assert region['total'] == 4321 and region['cn']['total'] == 2500, region
+assert region['abroad']['cache'] == 300 and region['abroad']['req'] == 300, region
+# emit_stats_summary must be read-only on the config path.
+os.makedirs(os.path.join(t, 'cache'), exist_ok=True)
+env = dict(os.environ, TMP_ROOT=os.path.join(t, 'cache'), CONFIG_PATH=cfg,
+           OXIDNS_FIXTURE_METRICS=prom, OXIDNS_FIXTURE_STATS=stats,
+           OXIDNS_FIXTURE_CONFIG=cfg, OXIDNS_NO_SUMMARY_CACHE='1')
+out = subprocess.check_output(['sh', '-c', '. "$1"; emit_stats_summary', 'sh',
+                               os.path.join(lib, '40-observability.sh')], text=True, env=env, timeout=20)
+assert open(cfg).read() == cfg_text, 'emit_stats_summary truncated the config file'
+full = json.loads(out)
+assert full['ok'] and len(full['tiers']) == 4 and full['region']['total'] == 4321, full
+print('stats_summary aggregation: ok')
+PY
+SS_RC=$?
+rm -rf "$SS_T"
+[ "$SS_RC" -eq 0 ] || exit 1
+unset SS_RC
+
 # The shell guards above run unconditionally. If node was absent, report that
 # with a distinct exit code (2 = tooling missing, 1 = assertion failed) so a
 # skipped assertion can never be read as a pass.

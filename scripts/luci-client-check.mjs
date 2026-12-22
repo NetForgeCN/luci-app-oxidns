@@ -133,6 +133,10 @@ let RECORDER_FAIL = false;
 // LuCI's expect handling would turn that into '' if the view asked for a
 // `body` key, hiding the cause behind "empty or unparseable response".
 let RECORDER_TOP_FAIL = false;
+// P3-4: when set, stats_summary returns this server-side口径 document so the
+// test can assert the browser renders the backend's numbers. When null, the
+// mock returns {ok:true} and the frontend must fall back to local parsing.
+let SUMMARY_FIXTURE = null;
 
 function ubusReply(obj, method, params) {
 	switch (`${obj}.${method}`) {
@@ -224,6 +228,7 @@ function ubusReply(obj, method, params) {
 		return { ok: true, body: JSON.stringify({ ok: true, record }) };
 	}
 	case 'luci.oxidns.metrics_snapshot': return { ok: true, text: PROM_TEXT };
+	case 'luci.oxidns.stats_summary': return SUMMARY_FIXTURE || { ok: true };
 	case 'luci.oxidns.logs_core': return { ok: true, body: JSON.stringify({ ok: true, entries: [
 		{ timestamp: '2026-01-01T00:00:00Z', message: 'query_summary plugin=log_security title=安全拦截 qname=api.miwifi.com qtype=A' }
 	] }) };
@@ -1121,6 +1126,33 @@ check('prewarm: combined Abroad domain view queries abroad + warm only',
 	abroadCallTags.includes('cache_abroad') && abroadCallTags.includes('cache_warm') &&
 	!abroadCallTags.includes('cache_cn') && !abroadCallTags.includes('cache_other'),
 	JSON.stringify(abroadCallTags));
+
+// P3-4 migration: when stats_summary returns a valid口径 document the browser
+// must render the SERVER numbers, not re-parse PROM_TEXT. Deliberately distinct
+// values (CN lookup 4242, Abroad 9999) cannot come from the local fixture, so
+// seeing them proves the backend口径 is authoritative.
+SUMMARY_FIXTURE = { ok: true, ts: 1,
+	tiers: [
+		{ tag: 'cache_cn', role: 'cn', lookup: 4242, fresh: 4000, stale: 0, miss: 242, entries: 4096, size: 8192, usedPct: 50, hitRate: 94.3 },
+		{ tag: 'cache_abroad', role: 'abroad', lookup: 9999, fresh: 8000, stale: 100, miss: 99, entries: 3072, size: 6144, usedPct: 50, hitRate: 81, members: [] }
+	],
+	region: { total: 4242,
+		abroad: { cache: 2000, req: 1000, total: 3000, share: 70.7, cachePct: 66.7, reqPct: 33.3 },
+		cn: { cache: 1000, req: 242, total: 1242, share: 29.3, cachePct: 80.5, reqPct: 19.5, geoReq: 242, learnedReq: 0 },
+		other: { total: 0, share: 0 },
+		found: { cnCache: 1000, cnRequest: 242, abroadCache: 2000, abroadRequest: 1000, other: 0 } } };
+FOUR_TIER = false; THREE_TIER = false;   // single legacy cache locally; summary overrides it
+const sData = await metricsView.load();
+const sNode = metricsView.render(sData);
+const sHost = document.createElement('div'); sHost.appendChild(sNode); document.body.appendChild(sHost);
+const sOverview = Array.from(sHost.querySelectorAll('li[data-tab] a')).find(a => a.textContent.trim() === 'Overview');
+if (sOverview) sOverview.click();
+await sleep(250);
+const sText = sHost.textContent;
+check('stats_summary: browser renders backend cache口径 (CN lookup 4242, Abroad 9999)',
+	sText.includes('4,242') && sText.includes('9,999'),
+	sText.slice(sText.indexOf('Cache statistics'), sText.indexOf('Cache statistics') + 400));
+SUMMARY_FIXTURE = null;
 
 const failed = results.filter(r => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} checks passed`);

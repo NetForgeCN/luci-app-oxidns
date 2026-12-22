@@ -24,6 +24,13 @@
 var callSnapshot = rpc.declare({
 	object: 'luci.oxidns', method: 'metrics_snapshot', params: [], expect: { '': {} }
 });
+/* P3-4: server-side口径 summary (cache folding + region shares). When the
+ * backend provides a valid document the browser renders those two口径 from
+ * it instead of re-parsing Prometheus on every client; otherwise load()
+ * leaves data.summary unset and the local functions below are the fallback. */
+var callSummary = rpc.declare({
+	object: 'luci.oxidns', method: 'stats_summary', params: [], expect: { '': {} }
+});
 var callStats = rpc.declare({
 	object: 'luci.oxidns', method: 'recorder_stats',
 	params: ['kind', 'since_ms', 'until_ms', 'bucket', 'buckets', 'limit'],
@@ -960,12 +967,20 @@ function buildOverview(stats, metrics, system, latency, timeseries, extra) {
 		card(_('Clients'), fmt((stats.top_clients || []).length), _('Deduplicated over 24h'), _('Observe'), 'badge-info')
 	]);
 
-	var region = regionShares(stats.stats, total);
-	/* raw tiers carry every instance (incl. cache_warm) for diagnostics; the
-	 * logical view folds cache_warm into Abroad so every Abroad figure matches
-	 * the pre-split deployment. Three-tier configs are returned unchanged. */
+	/* P3-4: prefer the backend's folded口径 when available. The server owns
+	 * the two error-prone computations (cache_warm -> Abroad folding and the
+	 * region class-tag split) so every client shows identical numbers. The
+	 * local functions remain as a fallback for older rpcd builds or a failed
+	 * summary call, which keeps upgrades safe and is a per-口径 migration,
+	 * not a one-shot rewrite. rawTiers stay local: the diagnostics panel
+	 * needs the un-folded per-instance rows and that is not a shared口径. */
+	var summary = (extra && extra.summary) || null;
+	var summaryOk = summary && summary.ok === true &&
+		Array.isArray(summary.tiers) && summary.tiers.length > 0 &&
+		summary.region && typeof summary.region === 'object';
 	var rawTiers = tierMetrics(metrics, cacheTags, sizeById);
-	var tiers = logicalTiers(rawTiers);
+	var region = summaryOk ? summary.region : regionShares(stats.stats, total);
+	var tiers = summaryOk ? summary.tiers : logicalTiers(rawTiers);
 
 	/* ── folded deep-dive: everything that used to crowd the first screen ── */
 	var observation = E('div', { 'class': 'ox-observed' }, [
@@ -2434,9 +2449,19 @@ return view.extend({
 			fetchRange(data, data.rangeState.get(), errors),
 			settled(callSnapshot({}), 'metrics', errors),
 			settled(callStatus(), 'status', errors),
-			settled(callConfigRead(), 'config', errors)
+			settled(callConfigRead(), 'config', errors),
+			settled(callSummary({}), 'stats_summary', errors)
 		]).then(function(r) {
 			data.metrics = parsePrometheusReply(r[1]);
+			/* P3-4: stats_summary is one JSON document, not an encoded body.
+			 * Accept both shapes; a failure simply leaves summary unset so
+			 * buildOverview falls back to the local口径 functions. */
+			if (r[4] && r[4].ok !== false) {
+				var sd = (typeof r[4] === 'object' && r[4].body) ? parseBody(r[4]) : r[4];
+				data.summary = (sd && sd.ok === true) ? sd : null;
+			} else {
+				data.summary = null;
+			}
 			data.system = (r[2] && typeof r[2] == 'object' ? r[2] : {});
 			var cfg = r[3] && r[3].ok !== false ? r[3] : null;
 			var configTags = [];
@@ -2462,7 +2487,8 @@ return view.extend({
 					rangeBar: buildRangeBar(data.rangeState, onRange),
 					insights: buildInsightPanel(data),
 					cacheTags: data.cacheTags,
-					cacheSizes: data.cacheSizes
+					cacheSizes: data.cacheSizes,
+					summary: data.summary
 				}));
 		}
 		var bannerHost = E('div', {});

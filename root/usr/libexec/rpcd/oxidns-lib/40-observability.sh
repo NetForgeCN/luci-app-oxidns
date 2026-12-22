@@ -1486,4 +1486,238 @@ emit_plugin_api() {
 	metrics_body_cleanup
 }
 
+# ---------------------------------------------------------------------------
+# stats_summary (P3-3 + P3-4): server-side口径 aggregation.
+#
+# The browser used to parse the raw Prometheus text AND fold two costly口径
+# on every client: (1) cache instances, folding cache_warm into the abroad
+# tier; (2) region shares over the recorder class tags. Both are now computed
+# once here, behind the same 5s cache, and returned as one JSON model. The
+# browser still calls metrics_snapshot/recorder_stats for panels that are not
+# migrated yet, so this is an additive, per-口径 migration rather than a
+# one-shot rewrite.
+#
+# Aggregation helpers are pure awk over files so they can be unit-tested with
+# fixtures without a running core (see scripts/check.sh). No jq dependency:
+# stock OpenWrt ships jsonfilter, but the awk path must also work without it.
+
+# stats_summary_tiers_json <prom-file> <config-file>
+# Mirrors the frontend tierMetrics()+logicalTiers(): one row per configured
+# cache instance, then folds role=warm into role=abroad (Abroad must match the
+# pre-split deployment) while keeping warm as its own diagnostic row.
+stats_summary_tiers_json() {
+	awk -v cfg="$2" '
+	function load_sizes(file,    line, cur, sz, matched) {
+		delete size
+		while ((getline line < file) > 0) {
+			sub(/(^|[ \t])#.*$/, "", line)
+			matched = 0
+			if (match(line, /^([A-Za-z_][A-Za-z0-9_]*):/)) { matched = 1 }
+			if (!matched && match(line, /^[[:space:]]*-?[[:space:]]*tag:[[:space:]]*["\x27]?([A-Za-z0-9_-]+)/)) {
+				cur = substr(line, RSTART, RLENGTH)
+				sub(/.*tag:[[:space:]]*["\x27]?/, "", cur); matched = 1
+			}
+			if (!matched && match(line, /^[[:space:]]*size:[[:space:]]*[0-9]+/)) {
+				sz = substr(line, RSTART, RLENGTH); sub(/.*size:[[:space:]]*/, "", sz)
+				if (cur ~ /^cache/) size[cur] = sz + 0
+			}
+		}
+		close(file)
+	}
+	function role(tag) {
+		if (tag ~ /warm/) return "warm"
+		if (tag ~ /cn$/) return "cn"
+		if (tag ~ /abroad/) return "abroad"
+		if (tag ~ /other|local/) return "other"
+		return "main"
+	}
+	function labels(s, L,    n, parts, i, p, eq, k, v) {
+		delete L
+		n = split(s, parts, ",")
+		for (i = 1; i <= n; i++) {
+			p = parts[i]; eq = index(p, "="); if (!eq) continue
+			k = substr(p, 1, eq-1); v = substr(p, eq+1)
+			gsub(/^[[:space:]]+|[[:space:]]+$/, "", k)
+			gsub(/^"/, "", v); gsub(/"$/, "", v)
+			L[k] = v
+		}
+	}
+	function num(s) { s = s + 0; return s }
+	function emit(tag, r,    lk, fr, st, ms, en, sz) {
+		lk = sum[tag,"lookup"]+0; fr = sum[tag,"fresh"]+0; st = sum[tag,"stale"]+0
+		ms = sum[tag,"miss"]+0; en = sum[tag,"entries"]+0; sz = (tag in size) ? size[tag] : 0
+		printf "%s{\"tag\":\"%s\",\"role\":\"%s\",\"lookup\":%d,\"fresh\":%d,\"stale\":%d,\"miss\":%d,\"entries\":%d,\"size\":%d,\"usedPct\":%.6f,\"hitRate\":%.6f}", \
+			(n++ ? "," : ""), tag, r, lk, fr, st, ms, en, sz, \
+			(sz ? en/sz*100 : 0), (lk ? (fr+st)/lk*100 : 0)
+	}
+	BEGIN { n = 0 }
+	{
+		line = $0
+		if (line ~ /^#/ || line ~ /^[[:space:]]*$/) next
+		match(line, /^[a-zA-Z_:][a-zA-Z0-9_:]*/)
+		name = substr(line, RSTART, RLENGTH); rest = substr(line, RLENGTH+1)
+		tag = ""; kind = ""
+		if (substr(rest, 1, 1) == "{") {
+			cl = index(rest, "}")
+			if (cl > 0) { labels(substr(rest, 2, cl-2), L); tag = L["plugin_tag"]; kind = L["kind"]; rest = substr(rest, cl+1) }
+		}
+		val = num(rest)
+		if (name == "cache_lookup_total") sum[tag,"lookup"] += val
+		else if (name == "cache_hit_total") {
+			if (kind == "fresh") sum[tag,"fresh"] += val
+			else if (kind == "stale") sum[tag,"stale"] += val
+		}
+		else if (name == "cache_miss_total") sum[tag,"miss"] += val
+		else if (name == "cache_entry_count") sum[tag,"entries"] += val
+		if (tag ~ /^cache/) seen[tag] = 1
+	}
+	END {
+		load_sizes(cfg)
+		order["cache_cn"]=0; order["cache_abroad"]=1; order["cache_other"]=2; order["cache_warm"]=3; order["cache_main"]=9
+		# Legacy single cache with no plugin_tag label: fold every unlabelled
+		# counter into cache_main (matches frontend metricSum without a tag).
+		legacy = 0
+		for (t in seen) { if (t == "cache") { legacy = 1; break } }
+		if (legacy) { sum["cache_main","lookup"] += sum["cache","lookup"]; sum["cache_main","fresh"] += sum["cache","fresh"]
+			sum["cache_main","stale"] += sum["cache","stale"]; sum["cache_main","miss"] += sum["cache","miss"]
+			sum["cache_main","entries"] += sum["cache","entries"]; seen["cache_main"] = 1; delete seen["cache"] }
+		# tags come from config first, then live Prometheus labels.
+		for (t in size) if (t ~ /^cache/) seen[t] = 1
+		cnt = 0
+		for (t in seen) tags[cnt++] = t
+		# sort by canonical order then name
+		for (i = 0; i < cnt; i++) for (j = i+1; j < cnt; j++) {
+			oi = (tags[i] in order) ? order[tags[i]] : 9
+			oj = (tags[j] in order) ? order[tags[j]] : 9
+			if (oj < oi || (oj == oi && tags[j] < tags[i])) { tmp = tags[i]; tags[i] = tags[j]; tags[j] = tmp }
+		}
+		has_abroad = 0; has_warm = 0
+		for (i = 0; i < cnt; i++) { if (role(tags[i]) == "abroad") has_abroad = 1; if (role(tags[i]) == "warm") has_warm = 1 }
+		printf "["
+		for (i = 0; i < cnt; i++) {
+			t = tags[i]; r = role(t)
+			if (r == "abroad" && has_abroad && has_warm) {
+				# merged logical abroad = abroad + warm (pre-split parity)
+				at = ""; wt = ""
+				for (k = 0; k < cnt; k++) { if (role(tags[k]) == "abroad") at = tags[k]; if (role(tags[k]) == "warm") wt = tags[k] }
+				lk = sum[at,"lookup"]+sum[wt,"lookup"]; fr = sum[at,"fresh"]+sum[wt,"fresh"]
+				st = sum[at,"stale"]+sum[wt,"stale"]; ms = sum[at,"miss"]+sum[wt,"miss"]
+				en = sum[at,"entries"]+sum[wt,"entries"]; sz = (at in size ? size[at]:0) + (wt in size ? size[wt]:0)
+				printf "%s{\"tag\":\"%s + %s\",\"role\":\"abroad\",\"lookup\":%d,\"fresh\":%d,\"stale\":%d,\"miss\":%d,\"entries\":%d,\"size\":%d,\"usedPct\":%.6f,\"hitRate\":%.6f,\"members\":[\"%s\",\"%s\"]}", \
+					(n++ ? "," : ""), at, wt, lk, fr, st, ms, en, sz, (sz?en/sz*100:0), (lk?(fr+st)/lk*100:0), at, wt
+			} else if (r == "warm" && has_abroad && has_warm) {
+				continue  # warm is shown as own row below, after all others
+			} else emit(t, r)
+		}
+		if (has_abroad && has_warm) { for (i = 0; i < cnt; i++) if (role(tags[i]) == "warm") emit(tags[i], "warm") }
+		printf "]"
+	}' "$1" "$2"
+}
+
+# stats_summary_region_json <stats-body-file>
+# Mirrors the frontend regionShares(): mutually exclusive class tags folded
+# into CN / Abroad / Other with cache-vs-request split and shares over total.
+stats_summary_region_json() {
+	awk '
+	function field(o, key,    pat, s) {
+		pat = "\"" key "\"[ \t]*:[ \t]*\"([^\"]*)\""
+		if (match(o, pat)) { s = substr(o, RSTART, RLENGTH); sub(/^[^:]*:[ \t]*"/, "", s); sub(/"$/, "", s); return s }
+		return ""
+	}
+	function numfield(o, key,    pat, s) {
+		pat = "\"" key "\"[ \t]*:[ \t]*-?[0-9]+(\\.[0-9]+)?"
+		if (match(o, pat)) { s = substr(o, RSTART, RLENGTH); sub(/^[^:]*:[ \t]*/, "", s); return s + 0 }
+		return 0
+	}
+	{ json = json $0 "\n" }
+	function add(tag, v) { cnt[tag] += v }
+	END {
+		# Top-level total: the query_total that appears before the stats array.
+		pre = json; sp = index(pre, "\"stats\""); if (sp > 0) pre = substr(pre, 1, sp)
+		total = numfield(pre, "query_total")
+		nobj = split(json, objs, "}")
+		for (i = 1; i <= nobj; i++) {
+			o = objs[i]; tag = field(o, "tag"); if (tag == "") continue
+			# The first chunk also carries the top-level query_total (before
+			# "stats"), so only read counters that appear AFTER the tag of this
+			# record. Otherwise the sample total leaks into the first class tag.
+			tp = index(o, "\"tag\"")
+			rec = substr(o, tp)
+			qt = numfield(rec, "query_total"); ex = numfield(rec, "executed")
+			add(tag, (qt > 0 ? qt : ex))
+		}
+		split("log_cache_cn log_cache_cn_all log_cache_cn_learned", a); for (i in a) cnCache += cnt[a[i]]
+		split("log_cn_geo_req log_cn_learned_req log_cn_apple_req", a); for (i in a) cnReq += cnt[a[i]]
+		split("log_cache_abroad log_cache_abroad_req", a); for (i in a) abCache += cnt[a[i]]
+		abReq = cnt["log_abroad_req"] + 0
+		split("log_local log_internal log_cache_internal log_blocked log_security", a); for (i in a) other += cnt[a[i]]
+		abTotal = abCache + abReq; cnTotal = cnCache + cnReq
+		otherTotal = (other > 0) ? other : ((total > abTotal + cnTotal) ? total - abTotal - cnTotal : 0)
+		geo = cnt["log_cn_geo_req"] + 0; learned = cnt["log_cn_learned_req"] + 0
+		printf "{\"total\":%d," \
+			"\"abroad\":{\"cache\":%d,\"req\":%d,\"total\":%d,\"share\":%.6f,\"cachePct\":%.6f,\"reqPct\":%.6f}," \
+			"\"cn\":{\"cache\":%d,\"req\":%d,\"total\":%d,\"share\":%.6f,\"cachePct\":%.6f,\"reqPct\":%.6f,\"geoReq\":%d,\"learnedReq\":%d}," \
+			"\"other\":{\"total\":%d,\"share\":%.6f}," \
+			"\"found\":{\"cnCache\":%d,\"cnRequest\":%d,\"abroadCache\":%d,\"abroadRequest\":%d,\"other\":%d}}", \
+			total, abCache, abReq, abTotal, (total?abTotal/total*100:0), (abTotal?abCache/abTotal*100:0), (abTotal?abReq/abTotal*100:0), \
+			cnCache, cnReq, cnTotal, (total?cnTotal/total*100:0), (cnTotal?cnCache/cnTotal*100:0), (cnTotal?cnReq/cnTotal*100:0), geo, learned, \
+			otherTotal, (total?otherTotal/total*100:0), cnCache, cnReq, abCache, abReq, other
+	}' "$1"
+}
+
+# emit_stats_summary: fetch both channels (fixtures override for offline
+# tests), aggregate, cache for 5s, emit one JSON document.
+emit_stats_summary() {
+	SS_CACHE="${OXIDNS_SUMMARY_CACHE:-$TMP_ROOT/oxidns-stats-summary.json}"
+	SS_TTL="${OXIDNS_SUMMARY_TTL:-5}"
+	SS_NOCACHE="${OXIDNS_NO_SUMMARY_CACHE:-0}"
+	if [ "$SS_NOCACHE" != "1" ] && [ -f "$SS_CACHE" ] && [ ! -L "$SS_CACHE" ]; then
+		SS_MTIME="$(stat -c %Y "$SS_CACHE" 2>/dev/null || stat -f %m "$SS_CACHE" 2>/dev/null || printf '0')"
+		case "$SS_MTIME" in ''|*[!0-9]*) SS_MTIME=0 ;; esac
+		SS_NOW="$(date +%s)"
+		if [ $((SS_NOW - SS_MTIME)) -lt "$SS_TTL" ] && [ $((SS_NOW - SS_MTIME)) -ge 0 ]; then
+			cat "$SS_CACHE"
+			return 0
+		fi
+	fi
+
+	SS_CLEANUP=""
+	if [ -n "${OXIDNS_FIXTURE_METRICS:-}" ] && [ -r "$OXIDNS_FIXTURE_METRICS" ]; then
+		SS_PROM="$OXIDNS_FIXTURE_METRICS"
+	else
+		metrics_core_get "/api/metrics" || return 1
+		SS_PROM="$METRICS_BODY_FILE"; SS_CLEANUP="$METRICS_BODY_FILE"
+	fi
+	if [ -n "${OXIDNS_FIXTURE_STATS:-}" ] && [ -r "$OXIDNS_FIXTURE_STATS" ]; then
+		SS_STATS="$OXIDNS_FIXTURE_STATS"
+	else
+		metrics_core_get "/api/plugins/recorder_main/stats/plugins" "" || return 1
+		SS_STATS="$METRICS_BODY_FILE"; [ -z "$SS_CLEANUP" ] || [ "$SS_CLEANUP" = "$SS_STATS" ] || SS_CLEANUP="$SS_CLEANUP $METRICS_BODY_FILE"
+	fi
+	SS_CFG="${OXIDNS_FIXTURE_CONFIG:-${CONFIG_PATH:-/etc/oxidns/config.yaml}}"
+	# Only create a throwaway empty config when the real one is unreadable.
+	# NEVER redirect into SS_CFG here: it may be the live /etc/oxidns/config.yaml
+	# and `: > file` would truncate it (config is read-only on this path).
+	if [ ! -r "$SS_CFG" ]; then
+		SS_CFG="$TMP_ROOT/oxidns-summary-empty.cfg"
+		: > "$SS_CFG" 2>/dev/null || true
+	fi
+
+	SS_TIERS="$(stats_summary_tiers_json "$SS_PROM" "$SS_CFG")" || { printf '%s' "$SS_CLEANUP" | xargs -r rm -f 2>/dev/null || true; return 1; }
+	SS_REGION="$(stats_summary_region_json "$SS_STATS")" || { printf '%s' "$SS_CLEANUP" | xargs -r rm -f 2>/dev/null || true; return 1; }
+	[ -n "$SS_CLEANUP" ] && rm -f $SS_CLEANUP 2>/dev/null || true
+
+	SS_OUT="$(mktemp "$TMP_ROOT/oxidns-stats-summary.XXXXXX")" || return 1
+	{
+		printf '{"ok":true,"ts":%s,"tiers":%s,"region":%s}\n' "$(date +%s)" "$SS_TIERS" "$SS_REGION"
+	} > "$SS_OUT"
+	if [ "$SS_NOCACHE" != "1" ]; then
+		mv -f "$SS_OUT" "$SS_CACHE" 2>/dev/null || { cat "$SS_OUT"; rm -f "$SS_OUT"; return 0; }
+	else
+		cat "$SS_OUT"; rm -f "$SS_OUT"
+		return 0
+	fi
+	cat "$SS_CACHE"
+}
+
 

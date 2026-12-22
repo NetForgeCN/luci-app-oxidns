@@ -98,11 +98,31 @@ the offline check suites (`scripts/check.sh`, `scripts/service-check.sh`).
 - **C9 (P2-5/O7)** — single semver, this changelog, unified `vX.Y.Z` release
   tag namespace and version-consistency enforcement in `release-check.sh`.
 
+### Post-release fixes (on `rebuild/v3` after `v0.3.0`)
+
+- **CI (audit re-check)** — `integration-check.sh` now exports
+  `OXIDNS_RPCD_LIB_DIR` like the other suites; the C8 rpcd library split had
+  left it unset, so the first `rpcd list` assertion returned
+  `rpcd_lib_missing` and `set -e` aborted the suite after a misleading
+  "passed" line, blocking the standalone ADB release path.
+- **P3-6** — the prewarm UI now separates "DNS replies (answered)" from
+  "cache entries refilled before expiry" and states that `answered` counts
+  DNS replies only, not cache refill. Catalogues updated in lockstep.
+- **P3-3 + P3-4 (partial O6)** — new rpcd method `stats_summary` aggregates
+  the two error-prone口径 on the server with a 5s TTL cache: cache instances
+  with `cache_warm` folded into Abroad, and region class-tag shares. The
+  browser renders these two口径 from the backend JSON when present and falls
+  back to its local functions otherwise (per-口径 migration, no big rewrite).
+  Prom parsing for the remaining panels is unchanged. `check.sh` locks the
+  aggregation口径 with a four-tier fixture and a guard that a summary read
+  never truncates the config file.
+
 ### Known follow-ups (not in 0.3.0)
 
 - `prewarm_run` still executes synchronously in rpcd (O4).
-- `metrics.js` still parses Prometheus in the browser; `stats_summary`
-  backend aggregation is deferred (O6) to avoid a large unverified UI rewrite.
+- **Partially addressed**: `stats_summary` now owns cache-folding and region
+  shares; the remaining browser-side Prometheus parsing (per-metric panels,
+  fetch diagnostics) is still deferred to keep this migration incremental.
 - Unified single-daemon warmer task model (F1) deferred until the current
   two-generation prewarm stack has soaked with the new lock and rebuild cron.
 
