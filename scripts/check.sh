@@ -346,6 +346,15 @@ if grep -qF '.oxidns-ui .oxidns-cp-modal-backdrop{' \
 	echo "probe detail backdrop rule must be compound (.oxidns-ui.oxidns-cp-modal-backdrop), not descendant" >&2
 	exit 1
 fi
+# [Open WebUI] A loopback-only listener is unreachable from the browser hosting
+# LuCI; the button must stay disabled with the SSH-tunnel hint instead of
+# offering a clickable http://127.0.0.1:<port> link that always fails.
+grep -qF '!status.webui.local_only && browserWebuiUrl(status)' \
+	htdocs/luci-static/resources/view/oxidns/parts/overview.js || \
+	{ echo "Open WebUI button must refuse loopback-only URLs" >&2; exit 1; }
+grep -qF 'WebUI listens on loopback only' \
+	htdocs/luci-static/resources/view/oxidns/parts/overview.js || \
+	{ echo "Open WebUI hint for loopback-only listener is missing" >&2; exit 1; }
 grep -q '"credentials_status"' root/usr/share/rpcd/acl.d/luci-app-oxidns.json
 grep -q '"credentials_set"' root/usr/share/rpcd/acl.d/luci-app-oxidns.json
 # Legacy UCI credential migration and the incoherent "remove credentials"
