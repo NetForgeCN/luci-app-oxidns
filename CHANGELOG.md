@@ -30,6 +30,15 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 | `rules-v*` | Geo/rules data snapshots, not app versions | Data channel, not versioned here |
 | `backup/*`, `pre-*`, `ui-consolidation-baseline` | Internal checkpoints | Archive only |
 
+## [0.3.3] - 2026-12-22
+
+### Fixed
+
+- Documentation: align README (中/英) with the v0.3.1 Geo integrity gate.
+  Five stale statements still claimed Geo data was "not SHA-256 verified";
+  the shipped config has verified `.dat` against the same-release
+  `.sha256sum` since v0.3.1 via `oxidns-geo-verify`. No runtime code change.
+
 ## [0.3.2] - 2026-12-22
 
 ### Changed

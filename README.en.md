@@ -19,7 +19,7 @@ Built on the [svenshi/luci-app-oxidns](https://github.com/svenshi/luci-app-oxidn
 | DNS hijack | `Configuration -> DNS Hijack` redirects LAN port 53 to the local OxiDNS listener, IPv4 and IPv6 | LAN clients use OxiDNS without changing their DNS setting, with real client IPs visible |
 | CodeMirror editor | Configuration page uses a YAML syntax-highlighting editor with line numbers and an internal scroll viewport | Editing long configs no longer jumps the page |
 | Geo data owned by the core | `download` + `cron` in the config handle fetch and reload; there is no Geo LuCI page | One less manual entry point and one less writer of the same files |
-| Built-in WebUI credentials | Username and password live in a 0600 file and are injected as `${OXIDNS_API_USER}` / `${OXIDNS_API_PASS}` | No plaintext in UCI or YAML; since v0.3.2 the legacy UCI password fallback is removed and the file is the only source |
+| Built-in WebUI credentials | Username and password live in a 0600 file and are injected as `${OXIDNS_API_USER}` / `${OXIDNS_API_PASS}` | No plaintext in UCI or YAML; since v0.3.3 the legacy UCI password fallback is removed and the file is the only source |
 | Upgrade self-healing | Core, WebUI, config and rules recover after sysupgrade | Keep settings, reinstall the app once, and the service is back |
 
 ## Pages
@@ -45,7 +45,7 @@ Tabs are rendered lazily on first activation, so the YAML editor never measures 
 ## Quick start
 
 1. Install the package as described in “Build and install”.
-2. Open the `Settings` tab under `Services -> OxiDNS -> Configuration`, click `Generate credentials` in `WebUI credentials`, copy them with the dialog's `Copy credentials` button (closing the dialog without saving warns that the generated pair is discarded) and save. These are the Basic Auth credentials for the **built-in OxiDNS WebUI and its management API**, unrelated to the LuCI login password (managed by OpenWrt). Credentials are written to `/etc/oxidns/api-auth.env` with mode `0600`, never to UCI. Saving or rotating credentials restarts a running OxiDNS core so the new pair takes effect immediately; the status line reports the result (`core_restart`). Since v0.3.2 the legacy UCI password fallback is gone: `Rotate credentials` writes a fresh pair, revokes the old one immediately and reveals the new values.
+2. Open the `Settings` tab under `Services -> OxiDNS -> Configuration`, click `Generate credentials` in `WebUI credentials`, copy them with the dialog's `Copy credentials` button (closing the dialog without saving warns that the generated pair is discarded) and save. These are the Basic Auth credentials for the **built-in OxiDNS WebUI and its management API**, unrelated to the LuCI login password (managed by OpenWrt). Credentials are written to `/etc/oxidns/api-auth.env` with mode `0600`, never to UCI. Saving or rotating credentials restarts a running OxiDNS core so the new pair takes effect immediately; the status line reports the result (`core_restart`). Since v0.3.3 the legacy UCI password fallback is gone: `Rotate credentials` writes a fresh pair, revokes the old one immediately and reveals the new values.
 3. In the `Config File` tab of `Configuration`, adjust `config.yaml`. `Validate` only checks the editor content, `Save` only writes the file (the running core keeps its current configuration), `Save & Restart` writes and applies it (it first tries the core's `/api/reload` for a no-drop, in-process reload and only falls back to a full restart when the API is unreachable), and `Reload from device` replaces the editor with the file on the device after confirming when you have local edits. If the file changed elsewhere while the page was open, the conflict dialog can either discard local edits with `Reload from device` or refresh the baseline and overwrite the device with `Reload and retry`. Writes use a same-directory temp file + atomic `mv` under a configuration lock (shared with init self-healing); the conflict token is an `mtime-size-sha256` fingerprint, not second-resolution mtime; `Validate` and `Save` share the 256 KiB limit; every save keeps the 10 most recent backups. Reference the credentials with `${OXIDNS_API_USER}` / `${OXIDNS_API_PASS}`; use the same placeholder form for the username as for the password:
    ```yaml
    api:
@@ -154,7 +154,7 @@ Geo data is owned by the core, not by a LuCI page or an rpcd endpoint. The shipp
 | GeoIP URL | `https://github.com/NetForgeCN/v2ray-rules-dat/releases/latest/download/geoip.dat` |
 | GeoSite URL | `https://github.com/NetForgeCN/v2ray-rules-dat/releases/latest/download/geosite.dat` |
 | Directory | `/usr/share/v2ray` |
-| SHA-256 | not verified; data channel, no firmware pin |
+| SHA-256 | verified against the upstream `.sha256sum`; no firmware pin |
 
 `startup_if_missing` is explicitly `false`: a router may boot before its uplink is ready, and a failed startup download would abort the core. The first copy comes from the firmware's `v2ray-geoip` / `v2ray-geosite` packages. To change URLs or the schedule, edit `geo_download` and `maintenance_cron` in `/etc/oxidns/config.yaml` and save via `Configuration -> Config File`.
 
@@ -196,7 +196,7 @@ cd luci-app-oxidns
 
 # App only; install the core later from LuCI. The version defaults to the
 # PKG_VERSION in the root Makefile.
-./scripts/build-luci-package.sh 0.3.2 dist
+./scripts/build-luci-package.sh 0.3.3 dist
 
 # App with embedded core (pick the asset for your CPU)
 curl -fL -O https://github.com/svenshi/oxidns/releases/download/v1.7.1/oxidns-x86_64-unknown-linux-musl.tar.gz
@@ -204,7 +204,7 @@ cat > sha256sums.txt <<'EOF'
 6c82984e477d70d0c9259a6c7997496e248c78a384b2b7585908bba7f4af854c  oxidns-x86_64-unknown-linux-musl.tar.gz
 EOF
 sha256sum -c sha256sums.txt
-./scripts/build-luci-package.sh 0.3.2 dist-embedded \
+./scripts/build-luci-package.sh 0.3.3 dist-embedded \
 	oxidns-x86_64-unknown-linux-musl.tar.gz \
 	6c82984e477d70d0c9259a6c7997496e248c78a384b2b7585908bba7f4af854c
 ```
@@ -256,7 +256,7 @@ Trigger it either way:
 
 ```sh
 # 1) push a vX.Y.Z tag (version must match PKG_VERSION in the root Makefile)
-git tag v0.3.2 && git push origin v0.3.2
+git tag v0.3.3 && git push origin v0.3.3
 
 # 2) or run the "Standalone release" workflow manually with the Makefile version
 ```

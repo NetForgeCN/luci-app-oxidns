@@ -19,7 +19,7 @@
 | DNS 劫持 | `Configuration -> DNS Hijack` 一键把 LAN 53 端口重定向到本机 OxiDNS，IPv4/IPv6 全覆盖 | 局域网设备无需改 DNS 即可走 OxiDNS，能看到真实客户端 IP |
 | CodeMirror 编辑器 | 配置页用 YAML 语法高亮编辑器，带行号、内部滚动 | 编辑长配置不跳屏，改配置更直观 |
 | Geo 数据由核心托管 | 配置里的 `download` + `cron` 负责下载与重载，LuCI 不再提供 Geo 页 | 少一个手工入口，也少一个会写同一批文件的后端 |
-| 内置 WebUI 凭据托管 | 用户名与密码存 `0600` 凭据文件，脚本注入 `${OXIDNS_API_USER}` / `${OXIDNS_API_PASS}` | UCI 与 YAML 都不放明文；v0.3.2 起彻底移除旧版 UCI 密码回退，凭据文件是唯一来源 |
+| 内置 WebUI 凭据托管 | 用户名与密码存 `0600` 凭据文件，脚本注入 `${OXIDNS_API_USER}` / `${OXIDNS_API_PASS}` | UCI 与 YAML 都不放明文；v0.3.3 起彻底移除旧版 UCI 密码回退，凭据文件是唯一来源 |
 | 升级自愈 | 内核、WebUI、配置和规则在 sysupgrade 后自动恢复 | 保留配置升级固件后，重装一次插件即可恢复服务 |
 
 ## 页面一览
@@ -70,9 +70,9 @@ root 账号默认拥有全部组；受限账号需要诊断页完整探测/更�
 | `geoip.tag` / `geoip.sha256` | 只记录随固件分发的 GeoIP 出处；更新目标由配置里的 latest 指针决定，不读取此 pin |
 | `geosite.tag` / `geosite.sha256` | 只记录随固件分发的 Geo 数据出处（溯源用）；运行时不读取，更新目标由 `releases/latest` 决定 |
 
-**规则数据刻意不做 pin。** 规则是数据，不是可执行文件：广告与国内域名都在 `geosite.dat`（`category-ads-all` / `cn` 标签）里。Geo 数据的默认地址是 GitHub 的 `releases/latest/download/` 指针，由 GitHub 在下载时重定向到**最新发布的** release，全程不查询 release API、也不做 SHA-256 校验。完整性靠 HTTP 成功、暂存后原子替换与失败保留旧文件保障。旧版曾把 tag 写进固件，结果是页面把“最新”解析成打包时的那份、与已安装版本相同，于是永远显示“无更新”，换一份广告域名列表都得重刷整机——这条 pin 已移除。
+**规则数据刻意不做 pin。** 规则是数据，不是可执行文件：广告与国内域名都在 `geosite.dat`（`category-ads-all` / `cn` 标签）里。Geo 数据的默认地址是 GitHub 的 `releases/latest/download/` 指针，由 GitHub 在下载时重定向到**最新发布的** release，全程不查询 release API、也不把 hash 写进固件 pin。完整性由同一次发布附带的 `.sha256sum` 保障：core 把 `.dat` 与校验和一起下载到暂存区，`oxidns-geo-verify` 校验通过后才原子替换正式文件，失败则保留旧文件。旧版曾把 tag 写进固件，结果是页面把“最新”解析成打包时的那份、与已安装版本相同，于是永远显示“无更新”，换一份广告域名列表都得重刷整机——这条 pin 已移除。
 
-**默认 fail-closed（仅内核）**：没有有效 core pin 时，`Core -> Check Update` 和内核上传会被拒绝，除非显式设置 `UCI oxidns.main.allow_unpinned_release=1` 选择信任可变的 `releases/latest`。**Geo 数据不适用该 opt-in**：默认 URL 就是 `releases/latest` 指针，不使用 SHA-256 pin；自定义地址同样不需要校验和（在 `config.yaml` 的 `geo_download` 里改）。显式 opt-in 时若 core pin 存在仍然强制校验。所有 pin 命中、失配与 opt-in 都写入 syslog（`luci-app-oxidns` tag）。
+**默认 fail-closed（仅内核）**：没有有效 core pin 时，`Core -> Check Update` 和内核上传会被拒绝，除非显式设置 `UCI oxidns.main.allow_unpinned_release=1` 选择信任可变的 `releases/latest`。**Geo 数据不适用该 opt-in**：默认 URL 就是 `releases/latest` 指针，不使用固件 pin；但自定义地址时也要在同目录提供同名 `.sha256sum`，否则校验失败并保留旧文件（在 `config.yaml` 的 `geo_download` 里改）。显式 opt-in 时若 core pin 存在仍然强制校验。所有 pin 命中、失配与 opt-in 都写入 syslog（`luci-app-oxidns` tag）。
 
 **更新 pin 的流程**（升级内核时必须同步更新；Geo 数据跟随最新发布，不需要手工同步）：
 1. 对每个发布架构从 `svenshi/oxidns` 对应 tag 下载 `oxidns-<target>.tar.gz`，`sha256sum` 得到 archive hash → `core.targets.<key>.sha256`（key 为 x86_64/aarch64/i386/armv7/armv6）；
@@ -86,7 +86,7 @@ Geo 数据不需要在固件里 pin：核心的 `download` 插件每天 03:00 �
 ## 快速开始
 
 1. 按下面的“构建与安装”把插件装进固件或路由器。
-2. 打开 `Services -> OxiDNS -> Configuration -> Settings` 子标签的 `WebUI credentials`，点 `Generate credentials`，立即复制（弹窗带“Copy credentials”按钮，直接关闭会提示凭据已作废）并保存。这组凭据是**内置 OxiDNS WebUI 与管理 API 的 Basic Auth 口令**，与 LuCI 登录密码（由 OpenWrt 管理）无关。凭据写入 `/etc/oxidns/api-auth.env`（权限 `0600`），不会写入 UCI；保存/轮换成功后会自动重启正在运行的 OxiDNS 核心，使新凭据立即生效，重启结果在状态栏显示（`core_restart`）。v0.3.2 起不再兼容旧版 UCI 明文密码；`Rotate credentials` 会生成全新凭据并立即作废旧凭据，随后弹窗显示新值。
+2. 打开 `Services -> OxiDNS -> Configuration -> Settings` 子标签的 `WebUI credentials`，点 `Generate credentials`，立即复制（弹窗带“Copy credentials”按钮，直接关闭会提示凭据已作废）并保存。这组凭据是**内置 OxiDNS WebUI 与管理 API 的 Basic Auth 口令**，与 LuCI 登录密码（由 OpenWrt 管理）无关。凭据写入 `/etc/oxidns/api-auth.env`（权限 `0600`），不会写入 UCI；保存/轮换成功后会自动重启正在运行的 OxiDNS 核心，使新凭据立即生效，重启结果在状态栏显示（`core_restart`）。v0.3.3 起不再兼容旧版 UCI 明文密码；`Rotate credentials` 会生成全新凭据并立即作废旧凭据，随后弹窗显示新值。
 3. 在 `Configuration -> 配置文件` 子标签按需编辑 `config.yaml`：`Validate` 只校验编辑器内容，`Save` 只写盘（运行中的内核仍用旧配置），`Save & Restart` 写盘并应用（优先走内核 `/api/reload` 原地重载，不断流；仅当 API 不可用时回退到完整重启），`Reload from device` 用设备当前文件覆盖编辑器（有本地修改时会先确认）。若文件在页面打开后被别处改动，冲突弹窗可用“从设备重新加载”放弃本地修改，或用“重新加载并重试”刷新基准后把编辑器内容覆盖写回。写盘使用同目录临时文件 + `mv` 原子替换并持有配置写锁（`/tmp/luci-oxidns/config-operation.lock` 与 init 自愈共用）；冲突令牌是 `mtime-size-sha256` 指纹而不是秒级 mtime；`Validate`/`Save` 统一限制 256 KiB；每次保存前自动备份，仅保留最近 10 份。配置里使用 `${OXIDNS_API_USER}` / `${OXIDNS_API_PASS}` 引用凭据；用户名写法与密码完全一致：
    ```yaml
    api:
@@ -193,7 +193,7 @@ dig @127.0.0.1 -p 5335 youtube.com A   # 验证监听口在应答（端口以 co
 
 自建的 `NetForgeCN/v2ray-rules-dat` 负责生产这两个标签：AdGuard 过滤器由专用解析器提取（支持 `||domain^`、`||domain^$modifier`、`||domain^.`、`.domain^`、`|domain^` 全部形态，并跳过 `@@` 例外、`$badfilter`、URL 规则与裸 IP），国内域名来自 dnsmasq-china-list。
 
-更新由核心的 `download` 插件完成：配置模板内置 `releases/latest/download/` 指针，每天 03:00 由 `cron` 触发下载，随后 `reload_provider` 重新读取 `geoip.dat` / `geosite.dat`。下载先写临时文件再原子替换，失败时保留旧文件，不会驱动核心重启。
+更新由核心的 `download` 插件完成：配置模板内置 `releases/latest/download/` 指针，每天 03:00 由 `cron` 触发下载，随后 `reload_provider` 重新读取 `geoip.dat` / `geosite.dat`。下载先写暂存区并按上游发布附带的 `.sha256sum` 校验，通过后才原子替换，失败或校验不匹配时保留旧文件，不会驱动核心重启。
 
 放行误杀请写 `/etc/oxidns/rules/allowlist.txt`（它在广告层之前）。
 
@@ -218,7 +218,7 @@ Geo 数据由核心的 `download` 插件托管，LuCI 不再提供 Geo 页面，
 | GeoSite 地址 | `https://github.com/NetForgeCN/v2ray-rules-dat/releases/latest/download/geosite.dat` |
 | 存储目录 | `/usr/share/v2ray` |
 | 更新周期 | 每天 03:00（Asia/Shanghai），下载后重载 geo provider |
-| SHA-256 | 不校验；数据通道不做固件 pin |
+| SHA-256 | 校验上游同发布的 `.sha256sum`；不写入固件 pin |
 
 `startup_if_missing` 显式设为 `false`：开机时上行链路可能尚未就绪，启动阶段下载失败会直接中止核心。首份文件由固件的 `v2ray-geoip` / `v2ray-geosite` 包提供，之后由 cron 刷新。要自定义地址或周期，编辑 `/etc/oxidns/config.yaml` 的 `geo_download` 与 `maintenance_cron`，再用 `Configuration -> 配置文件` 保存；`runtime-pins.json` 的 geo tag/hash 只记录固件自带数据的出处，不参与运行时更新。
 
@@ -259,7 +259,7 @@ git clone https://github.com/NetForgeCN/luci-app-oxidns.git
 cd luci-app-oxidns
 
 # 只打插件，内核到页面安装；版本号默认读取根目录 Makefile
-./scripts/build-luci-package.sh 0.3.2 dist
+./scripts/build-luci-package.sh 0.3.3 dist
 
 # 内置内核（按路由器架构选 release 资产），先下载再校验
 curl -fL -O https://github.com/svenshi/oxidns/releases/download/v1.7.1/oxidns-x86_64-unknown-linux-musl.tar.gz
@@ -267,7 +267,7 @@ cat > sha256sums.txt <<'EOF'
 6c82984e477d70d0c9259a6c7997496e248c78a384b2b7585908bba7f4af854c  oxidns-x86_64-unknown-linux-musl.tar.gz
 EOF
 sha256sum -c sha256sums.txt
-./scripts/build-luci-package.sh 0.3.2 dist-embedded \
+./scripts/build-luci-package.sh 0.3.3 dist-embedded \
 	oxidns-x86_64-unknown-linux-musl.tar.gz \
 	6c82984e477d70d0c9259a6c7997496e248c78a384b2b7585908bba7f4af854c
 ```
@@ -300,7 +300,7 @@ apk add --allow-untrusted ./luci-app-oxidns_*.apk ./luci-i18n-oxidns-zh-cn_*.apk
 
 ```sh
 # 1) 打 vX.Y.Z tag（版本号必须与根目录 Makefile 的 PKG_VERSION 一致）
-git tag v0.3.2 && git push origin v0.3.2
+git tag v0.3.3 && git push origin v0.3.3
 
 # 2) 或在 Actions 页面手动触发 “Standalone release”，填写与 Makefile 一致的版本号
 ```
