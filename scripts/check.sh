@@ -12,6 +12,16 @@ cd "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 OXIDNS_CONFIG_LIB="$PWD/root/usr/libexec/oxidns-config-lib"
 export OXIDNS_CONFIG_LIB
 
+# RPCD was split into a loader plus five domain libraries (C8); static
+# assertions run against a byte-identical concatenated view so every existing
+# guard keeps checking the whole logical script. Runtime entry stays the loader.
+RPCD_MAIN='root/usr/libexec/rpcd/luci.oxidns'
+RPCD_LIB_DIR="$PWD/root/usr/libexec/rpcd/oxidns-lib"
+export OXIDNS_RPCD_LIB_DIR="$RPCD_LIB_DIR"
+RPCD_SRC="$(mktemp "${TMPDIR:-/tmp}/oxidns-rpcd-src.XXXXXX")"
+trap 'rm -f "$RPCD_SRC"' EXIT
+cat "$RPCD_MAIN" "$RPCD_LIB_DIR"/*.sh > "$RPCD_SRC"
+
 # node carries the JS syntax, JSON, PO and pin assertions. A missing tool must
 # never look like a pass, but it must not stop the shell/grep guards either --
 # the snapshot builds are validated on hosts that only have a minimal sh.
@@ -139,7 +149,8 @@ fi
 if command -v msgfmt >/dev/null 2>&1; then
 	msgfmt --check po/zh_Hans/oxidns.po -o /dev/null
 fi
-sh -n root/usr/libexec/rpcd/luci.oxidns
+for _rpcd_f in root/usr/libexec/rpcd/luci.oxidns root/usr/libexec/rpcd/oxidns-lib/*.sh; do sh -n "$_rpcd_f"; done
+unset _rpcd_f
 sh -n root/etc/init.d/oxidns
 # [CodeMirror] the YAML config panel must use the cmeditor wrapper and the
 # assets must ship. The panel now lives under parts/ so the consolidated
@@ -159,7 +170,7 @@ grep -q "option api_pass" root/etc/config/oxidns
 test -s root/usr/libexec/oxidns-auth
 sh -n root/usr/libexec/oxidns-auth
 grep -q 'load_api_credentials' root/etc/init.d/oxidns
-grep -q 'load_api_credentials' root/usr/libexec/rpcd/luci.oxidns
+grep -q 'load_api_credentials' "$RPCD_SRC"
 # procd_set_param REPLACES the whole env table on each call, so the two
 # credentials must arrive in a single call. Two calls shipped once and made the
 # core start with OXIDNS_API_PASS only (empty OXIDNS_API_USER), which broke the
@@ -168,39 +179,39 @@ test "$(grep -c 'procd_set_param env' root/etc/init.d/oxidns)" = 1
 grep -q 'procd_set_param env "\$@"' root/etc/init.d/oxidns
 grep -q 'OXIDNS_API_USER=\$API_USER' root/etc/init.d/oxidns
 grep -q 'OXIDNS_API_PASS=\$API_PASS' root/etc/init.d/oxidns
-grep -q 'export OXIDNS_API_USER' root/usr/libexec/rpcd/luci.oxidns
-grep -q 'export OXIDNS_API_PASS' root/usr/libexec/rpcd/luci.oxidns
+grep -q 'export OXIDNS_API_USER' "$RPCD_SRC"
+grep -q 'export OXIDNS_API_PASS' "$RPCD_SRC"
 # Every rpcd method that calls the core API must resolve credentials through
 # the shared helper. load_api_credentials() only fills API_USER/API_PASS, so a
 # method reading OXIDNS_API_* right after it sends an empty Basic Auth header;
 # the metrics proxy then returned api_auth on an authenticated core and every
 # panel silently rendered as zero.
-grep -q '^resolve_api_credentials()' root/usr/libexec/rpcd/luci.oxidns
-test "$(grep -c '^[[:space:]]*resolve_api_credentials$' root/usr/libexec/rpcd/luci.oxidns)" -ge 2
-awk '/^metrics_core_get\(\)/{f=1} f&&/resolve_api_credentials/{ok=1} f&&/^}/{exit ok?0:1}' root/usr/libexec/rpcd/luci.oxidns
-awk '/^metrics_core_get\(\)/{f=1} f&&/load_api_credentials/{bad=1} f&&/^}/{exit bad?1:0}' root/usr/libexec/rpcd/luci.oxidns
+grep -q '^resolve_api_credentials()' "$RPCD_SRC"
+test "$(grep -c '^[[:space:]]*resolve_api_credentials$' "$RPCD_SRC")" -ge 2
+awk '/^metrics_core_get\(\)/{f=1} f&&/resolve_api_credentials/{ok=1} f&&/^}/{exit ok?0:1}' "$RPCD_SRC"
+awk '/^metrics_core_get\(\)/{f=1} f&&/load_api_credentials/{bad=1} f&&/^}/{exit bad?1:0}' "$RPCD_SRC"
 # [Diagnostics] With log_syslog=0 the core writes only to log.file; logread
 # stays empty even though every query is logged. Keep the file fallback.
-grep -q '^core_log_file_path()' root/usr/libexec/rpcd/luci.oxidns
-grep -q '^read_core_log_file()' root/usr/libexec/rpcd/luci.oxidns
-grep -q 'read_core_log_file "\$LIMIT" "\$TMP_FILE"' root/usr/libexec/rpcd/luci.oxidns
-grep -q 'emit_log_lines_json "\$LOG_SOURCE"' root/usr/libexec/rpcd/luci.oxidns
+grep -q '^core_log_file_path()' "$RPCD_SRC"
+grep -q '^read_core_log_file()' "$RPCD_SRC"
+grep -q 'read_core_log_file "\$LIMIT" "\$TMP_FILE"' "$RPCD_SRC"
+grep -q 'emit_log_lines_json "\$LOG_SOURCE"' "$RPCD_SRC"
 # [Diagnostics] v1.7.x keeps per-query INFO in an in-memory ring exposed at
 # /api/logs, which is the only reliable source when syslog/log.file are empty.
-grep -q '^emit_logs_core()' root/usr/libexec/rpcd/luci.oxidns
-grep -q 'metrics_core_get "/api/logs"' root/usr/libexec/rpcd/luci.oxidns
+grep -q '^emit_logs_core()' "$RPCD_SRC"
+grep -q 'metrics_core_get "/api/logs"' "$RPCD_SRC"
 grep -q '"logs_core"' root/usr/share/rpcd/acl.d/luci-app-oxidns.json
 grep -q 'callLogsCore' htdocs/luci-static/resources/view/oxidns/logs.js
 grep -q 'parseCoreLogBody' htdocs/luci-static/resources/view/oxidns/logs.js
 # [Process cards] PID discovery is pure /proc: comm is the executable name,
 # so one walk of /proc/[0-9]*/comm is exact and needs no pidof/pgrep applet.
-grep -q '^find_core_pid()' root/usr/libexec/rpcd/luci.oxidns
-grep -q '/proc/\[0-9\]\*' root/usr/libexec/rpcd/luci.oxidns
-grep -q 'FCP_DIR/comm' root/usr/libexec/rpcd/luci.oxidns
-grep -q 'PROC_PID="\$(find_core_pid)"' root/usr/libexec/rpcd/luci.oxidns
+grep -q '^find_core_pid()' "$RPCD_SRC"
+grep -q '/proc/\[0-9\]\*' "$RPCD_SRC"
+grep -q 'FCP_DIR/comm' "$RPCD_SRC"
+grep -q 'PROC_PID="\$(find_core_pid)"' "$RPCD_SRC"
 # service_running() must reuse the same /proc path, not a pgrep fallback.
-grep -q '\[ -n "\$(find_core_pid)" \]' root/usr/libexec/rpcd/luci.oxidns
-if grep -qE 'pidof oxidns|pgrep -x oxidns' root/usr/libexec/rpcd/luci.oxidns; then
+grep -q '\[ -n "\$(find_core_pid)" \]' "$RPCD_SRC"
+if grep -qE 'pidof oxidns|pgrep -x oxidns' "$RPCD_SRC"; then
 	echo "error: process discovery must not use pidof/pgrep, only /proc" >&2
 	exit 1
 fi
@@ -241,12 +252,12 @@ if grep -q 'ox-split-title' htdocs/luci-static/resources/view/oxidns/metrics.js 
 	echo 'ox-split-title markup/style must stay removed with inline expansion' >&2
 	exit 1
 fi
-grep -q 'core_probe' root/usr/libexec/rpcd/luci.oxidns
+grep -q 'core_probe' "$RPCD_SRC"
 # [Cache filter delete] browser sends only whitelisted fields; rpcd builds the
 # filter body and rejects empty selections before reaching the core.
-grep -q 'cache_delete_filter' root/usr/libexec/rpcd/luci.oxidns
-grep -q 'missing_filter' root/usr/libexec/rpcd/luci.oxidns
-grep -q 'answer_ip' root/usr/libexec/rpcd/luci.oxidns
+grep -q 'cache_delete_filter' "$RPCD_SRC"
+grep -q 'missing_filter' "$RPCD_SRC"
+grep -q 'answer_ip' "$RPCD_SRC"
 grep -q 'cache_delete_filter' htdocs/luci-static/resources/view/oxidns/metrics.js
 # [Metrics catalogue] last tab must reuse the Prometheus snapshot only, mark
 # families already shown on earlier tabs, and keep system basics collapsed.
@@ -265,7 +276,7 @@ grep -q 'auth_random_secret()' root/usr/libexec/oxidns-auth
 grep -q 'auth_random_user()' root/usr/libexec/oxidns-auth
 grep -q 'auth_write_file()' root/usr/libexec/oxidns-auth
 grep -q 'ensure_api_credentials' root/etc/init.d/oxidns
-grep -q 'uci_delete_if_present "$UCI_PACKAGE.$UCI_SECTION.api_pass"' root/usr/libexec/rpcd/luci.oxidns
+grep -q 'uci_delete_if_present "$UCI_PACKAGE.$UCI_SECTION.api_pass"' "$RPCD_SRC"
 grep -q 'api-credentials' htdocs/luci-static/resources/view/oxidns/parts/settings.js
 # [Credential UI] 生成弹窗里的密码框按 LuCI 自带控件渲染：cbi-input-password
 # 星号 + .control-group 里的显隐按钮。查看弹窗则是纯文本只读值 + 复制按钮，
@@ -321,14 +332,14 @@ if grep -rq --exclude='check.sh' 'credentials_migrate' root htdocs scripts po; t
 	echo "credentials_migrate RPC must stay removed (frontend + backend)" >&2; exit 1
 fi
 # [Upstream probe] keep parser, RPC, ACL and both UI entry points wired.
-grep -q 'config_upstreams' root/usr/libexec/rpcd/luci.oxidns
-grep -q ',"ttl":' root/usr/libexec/rpcd/luci.oxidns
+grep -q 'config_upstreams' "$RPCD_SRC"
+grep -q ',"ttl":' "$RPCD_SRC"
 grep -q '"upstream_probe"' root/usr/share/rpcd/acl.d/luci-app-oxidns.json
 grep -q 'upstream-probe' htdocs/luci-static/resources/view/oxidns/logs.js
 grep -q "id.*oxidns-log-limit" htdocs/luci-static/resources/view/oxidns/logs.js
 grep -q 'upstream-probe' htdocs/luci-static/resources/view/oxidns/parts/overview.js
 # [Full core probe] keep the RPC, ACL and the Logs panel wired together.
-grep -q '"core_probe"' root/usr/libexec/rpcd/luci.oxidns
+grep -q '"core_probe"' "$RPCD_SRC"
 grep -q '"core_probe"' root/usr/share/rpcd/acl.d/luci-app-oxidns.json
 grep -q 'core-probe' htdocs/luci-static/resources/view/oxidns/logs.js
 # [Dialogs] every panel must go through the shared modal helper. Native confirm
@@ -366,9 +377,9 @@ grep -q 'openProbeDetail' "$LOGS"
 # CN/abroad groups and the probe ends up listing just the untagged leftovers --
 # which is exactly how forward_internal (the LAN resolver) became the only row.
 UP_FN="$(awk '/^config_upstreams\(\) \{/{f=1} f{print} f&&/^\}/{exit}' \
-	root/usr/libexec/rpcd/luci.oxidns)"
+	"$RPCD_SRC")"
 PA_FN="$(awk '/^parse_upstream_addr\(\) \{/{f=1} f{print} f&&/^\}/{exit}' \
-	root/usr/libexec/rpcd/luci.oxidns)"
+	"$RPCD_SRC")"
 UP_CFG="$(mktemp)"
 cat > "$UP_CFG" <<'EOF'
 log:
@@ -455,7 +466,7 @@ parse_upstream_addr quic://dns.alidns.com:853" | cut -f1)" = "quic" ] || {
 # of on a router.
 if [ "$HAVE_NODE" = 1 ]; then
 	PR_TMP="$(mktemp -d)"
-	trap 'rm -rf "$PR_TMP"' EXIT
+	trap 'rm -rf "$PR_TMP"; rm -f "$RPCD_SRC"' EXIT
 	mkdir -p "$PR_TMP/bin"
 	STUB_LOG="$PR_TMP/calls"
 	DIG_STUB_OUT="$PR_TMP/dig-ok.txt"
@@ -617,7 +628,7 @@ EOF
 				index($0, name "() {") == 1 { f = 1 }
 				f { print }
 				f && /^\}$/ { exit }
-			' root/usr/libexec/rpcd/luci.oxidns
+			' "$RPCD_SRC"
 		done
 		echo 'probe_upstream_one "$1" "$2" "$3" "$4" "$5" "$6"'
 		echo 'echo'
@@ -736,7 +747,7 @@ EOF
 				index($0, name "() {") == 1 { f = 1 }
 				f { print }
 				f && /^\}$/ { exit }
-			' root/usr/libexec/rpcd/luci.oxidns
+			' "$RPCD_SRC"
 		done
 		echo 'core_probe_full_one "$1" "$2" "$3" "$4" "$5" baidu.com A "${6:-5s}"'
 	} >"$FULL_HARNESS"
@@ -809,7 +820,7 @@ fi
 # address from config.yaml, must send Basic Auth via a 0600 curl config (never
 # argv), must poll /api/reload/status and must be offered as a separate RPC.
 RL_FN="$(awk '/^core_api_reload\(\) \{/{f=1} f{print} f&&/^\}/{exit}' \
-	root/usr/libexec/rpcd/luci.oxidns)"
+	"$RPCD_SRC")"
 for RL_STEP in '-X POST' 'api/reload/status' '-K "$AR_AUTH"' \
 	'chmod 600 "$AR_AUTH"' 'last_started_ms' 'last_completed_ms' \
 	'AR_BEFORE_COMPLETED' 'AR_SUCCESS" != "$AR_COMPLETED' 'last_error' \
@@ -820,18 +831,18 @@ for RL_STEP in '-X POST' 'api/reload/status' '-K "$AR_AUTH"' \
 	}
 done
 for RL_GUARD in 'service_reload' '"service_reload":{}'; do
-	grep -qF "$RL_GUARD" root/usr/libexec/rpcd/luci.oxidns || {
+	grep -qF "$RL_GUARD" "$RPCD_SRC" || {
 		echo "service_reload RPC registration was lost" >&2
 		exit 1
 	}
 done
 awk '/^emit_config_save_locked\(\) \{/{f=1} f{print} f&&/^\}/{exit}' \
-	root/usr/libexec/rpcd/luci.oxidns | grep -qF 'core_api_reload' || {
+	"$RPCD_SRC" | grep -qF 'core_api_reload' || {
 	echo "config_save must prefer the in-process reload" >&2
 	exit 1
 }
 echo "ok   in-process reload via core API"
-if grep -q 'credentials_set.*api_pass' root/usr/libexec/rpcd/luci.oxidns; then
+if grep -q 'credentials_set.*api_pass' "$RPCD_SRC"; then
 	echo "credentials_set must never write the password back into UCI" >&2
 	exit 1
 fi
@@ -1067,9 +1078,9 @@ rm -rf "$MARK_TMP"
 # canonical /var/lib/oxidns into /tmp/lib/oxidns. resolved_path must fold that
 # back or settings/config saves fail with invalid_working_dir / invalid_config_path.
 RESOLVED_FN="$(awk '/^resolved_path\(\) \{/{f=1} f{print} f&&/^\}/{exit}' \
-	root/usr/libexec/rpcd/luci.oxidns)"
+	"$RPCD_SRC")"
 PARENT_FN="$(awk '/^path_has_parent_ref\(\) \{/{f=1} f{print} f&&/^\}/{exit}' \
-	root/usr/libexec/rpcd/luci.oxidns)"
+	"$RPCD_SRC")"
 printf '%s\n' "$RESOLVED_FN" | grep -qF '/tmp/lib/oxidns' || {
 	echo "resolved_path lost the /var -> /tmp symlink fold" >&2
 	exit 1
@@ -1132,11 +1143,11 @@ if ! awk '/^start_service\(\) \{/{f=1} f{print} f&&/^}/{exit}' \
 	echo "start_service() must call prepare_webui_upgrade_path" >&2
 	exit 1
 fi
-grep -q 'UPGRADE_WEBUI_PATH' root/usr/libexec/rpcd/luci.oxidns
+grep -q 'UPGRADE_WEBUI_PATH' "$RPCD_SRC"
 # Regression guard: rpcd's prewarm reader must use the corrected section ID,
 # not the legacy 'main' one that shadowed the settings section.
 if ! awk '/^load_prewarm_settings\(\) \{/{f=1} f{print} f&&/^}/{exit}' \
-	root/usr/libexec/rpcd/luci.oxidns | grep -q 'oxidns\.prewarm\.'; then
+	"$RPCD_SRC" | grep -q 'oxidns\.prewarm\.'; then
 	echo "load_prewarm_settings() must read the oxidns.prewarm.* section" >&2
 	exit 1
 fi
@@ -1253,7 +1264,7 @@ grep -q 'PREWARM_LOCK_LIB' root/usr/libexec/oxidns-prewarm || { echo "phase-1 mu
 grep -q 'prewarm_lock_acquire "warm-keeper-cycle"' root/usr/libexec/oxidns-warm-keeper || { echo "keeper cycle must hold the lock" >&2; exit 1; }
 grep -q 'prewarm_lock_acquire "warm-keeper-rebuild"' root/usr/libexec/oxidns-warm-keeper || { echo "rebuild must hold the lock" >&2; exit 1; }
 grep -q 'prewarm_lock_busy' root/usr/libexec/oxidns-prewarm || { echo "--once must report busy" >&2; exit 1; }
-grep -q 'prewarm_busy' root/usr/libexec/rpcd/luci.oxidns || { echo "rpcd must map busy to an error" >&2; exit 1; }
+grep -q 'prewarm_busy' "$RPCD_SRC" || { echo "rpcd must map busy to an error" >&2; exit 1; }
 # Offline functional test: acquire -> second acquire busy -> release -> re-acquire.
 LOCKT="$(mktemp -d 2>/dev/null)"
 LOCKT="${LOCKT:-/tmp/oxidns-lock-test.$$}"
@@ -1278,13 +1289,13 @@ for pat in 'config_detect_listener_port()' 'config_detect_listener_server()' \
 	grep -q -- "$pat" "$CFGLIB" || { echo "config lib missing: $pat" >&2; exit 1; }
 done
 for f in root/usr/libexec/oxidns-prewarm root/usr/libexec/oxidns-warm-keeper \
-	root/usr/libexec/rpcd/luci.oxidns; do
+	"$RPCD_SRC"; do
 	grep -q 'OXIDNS_CONFIG_LIB' "$f" || { echo "config lib not sourced: $f" >&2; exit 1; }
 done
 # Dedup guard: the private awk YAML state machines must not come back. The
 # scalar() helper may exist ONLY in the shared library from now on.
 priv="$(grep -l 'function scalar(line, key' root/usr/libexec/oxidns-prewarm \
-	root/usr/libexec/oxidns-warm-keeper root/usr/libexec/rpcd/luci.oxidns 2>/dev/null || true)"
+	root/usr/libexec/oxidns-warm-keeper "$RPCD_SRC" 2>/dev/null || true)"
 [ -z "$priv" ] || { echo "private YAML parser copies remain: $priv" >&2; exit 1; }
 if grep -qE 'missav|jable|my-home|corp\.example|2026-12-04' root/usr/share/oxidns/config.full.yaml; then
 	echo "config.full.yaml must not contain personal or revision-only content" >&2
@@ -1323,19 +1334,19 @@ if grep -q 'nslookup' root/usr/libexec/oxidns-prewarm; then
 	exit 1
 fi
 grep -q '+bind-dig' Makefile
-if grep -q 'nslookup' root/usr/libexec/rpcd/luci.oxidns; then
+if grep -q 'nslookup' "$RPCD_SRC"; then
 	echo "rpcd prewarm_run must not accept nslookup as a query tool" >&2
 	exit 1
 fi
-grep -q 'require_commands mktemp awk sort wc find logger dig' root/usr/libexec/rpcd/luci.oxidns
+grep -q 'require_commands mktemp awk sort wc find logger dig' "$RPCD_SRC"
 # [prewarm auto-target guards] protocol/server/port must follow config.yaml by
 # default, protocol=auto retries over TCP only after a fully failed UDP batch,
 # and the log says "answered" (a dig reply is not necessarily a cache refill).
 grep -q 'PROTOCOL=auto' root/usr/libexec/oxidns-prewarm
 grep -q 'ACTIVE_PROTOCOL=tcp' root/usr/libexec/oxidns-prewarm
 grep -q 'detect_listener_server' root/usr/libexec/oxidns-prewarm
-grep -q 'detect_listener_server' root/usr/libexec/rpcd/luci.oxidns
-grep -q 'detect_lazy_cache_ttl' root/usr/libexec/rpcd/luci.oxidns
+grep -q 'detect_listener_server' "$RPCD_SRC"
+grep -q 'detect_lazy_cache_ttl' "$RPCD_SRC"
 grep -q 'answered \$OK_COUNT/\$JOB_COUNT' root/usr/libexec/oxidns-prewarm
 if grep -q 'refreshed \$OK_COUNT' root/usr/libexec/oxidns-prewarm; then
 	echo "prewarm must not claim 'refreshed' — a dig reply may be a cache hit" >&2
@@ -1346,11 +1357,11 @@ fi
 # 300 = 900/3: tolerates 2 failed passes, stale age bounded to 15 minutes.
 grep -q "option interval '300'" root/etc/config/oxidns
 grep -q 'INTERVAL=300' root/usr/libexec/oxidns-prewarm
-grep -q 'PREWARM_INTERVAL=300' root/usr/libexec/rpcd/luci.oxidns
+grep -q 'PREWARM_INTERVAL=300' "$RPCD_SRC"
 # An empty/0 protocol/server/port means "follow config": the backend deletes
 # the option so later config.yaml changes are picked up automatically.
-grep -q 'uci -q delete oxidns.prewarm.port' root/usr/libexec/rpcd/luci.oxidns
-grep -q 'CLEAR_PORT=1' root/usr/libexec/rpcd/luci.oxidns
+grep -q 'uci -q delete oxidns.prewarm.port' "$RPCD_SRC"
+grep -q 'CLEAR_PORT=1' "$RPCD_SRC"
 # --- Warm Keeper (phase 2) structural guards ---
 WK=root/usr/libexec/oxidns-warm-keeper
 test -x "$WK" || { echo "warm keeper script missing/not executable" >&2; exit 1; }
@@ -1367,13 +1378,13 @@ grep -qF 'if [ -x "$WARM_KEEPER_BIN" ]; then' root/etc/init.d/oxidns || \
 	{ echo "phase 2 must stay registered with procd; switch is self-gated" >&2; exit 1; }
 grep -qF 'load_keeper_settings' "$WK" || \
 	{ echo "warm keeper must read its UCI switch every loop" >&2; exit 1; }
-grep -q 'uci -q set "oxidns.prewarm.warm_keeper=' root/usr/libexec/rpcd/luci.oxidns
-grep -q '"warm_keeper":"boolean"' root/usr/libexec/rpcd/luci.oxidns
+grep -q 'uci -q set "oxidns.prewarm.warm_keeper=' "$RPCD_SRC"
+grep -q '"warm_keeper":"boolean"' "$RPCD_SRC"
 grep -q 'option warm_keeper' root/etc/config/oxidns
 grep -q 'oxidns-prewarm-warm-keeper' htdocs/luci-static/resources/view/oxidns/parts/prewarm.js
 # Read-only status interface: rpcd method + ACL + frontend consumer.
-grep -q 'emit_warm_keeper_status()' root/usr/libexec/rpcd/luci.oxidns
-grep -q '"warm_keeper_status":{}' root/usr/libexec/rpcd/luci.oxidns
+grep -q 'emit_warm_keeper_status()' "$RPCD_SRC"
+grep -q '"warm_keeper_status":{}' "$RPCD_SRC"
 grep -q '"warm_keeper_status"' root/usr/share/rpcd/acl.d/luci-app-oxidns.json
 grep -q 'callWarmKeeperStatus' htdocs/luci-static/resources/view/oxidns/parts/prewarm.js
 # Save and Run now must refresh the panel in place (no full page reload) so
@@ -1536,7 +1547,7 @@ for wkn_fn in discover observe_expiry load_cache_state; do
 		{ echo "warm keeper: $wkn_fn must mark partial pagination" >&2; exit 1; }
 done
 # Health gate is path-based, not process-based.
-grep -qF 'health_local' root/usr/libexec/rpcd/luci.oxidns || \
+grep -qF 'health_local' "$RPCD_SRC" || \
 	{ echo "warm keeper status: health_local missing" >&2; exit 1; }
 # r54: READY must be a two-consecutive-full-pass counter, not a prev==READY latch.
 grep -qF 'passes=$((prev_passes + 1))' "$WK" || \
@@ -1546,7 +1557,7 @@ grep -qF '"$passes" -ge 2' "$WK" || \
 if grep -qF 'prev != "READY"' "$WK"; then
 	echo "warm keeper: prev==READY latch must be removed" >&2; exit 1
 fi
-grep -qF 'health_passes' root/usr/libexec/rpcd/luci.oxidns || \
+grep -qF 'health_passes' "$RPCD_SRC" || \
 	{ echo "warm keeper status: health_passes missing" >&2; exit 1; }
 # Frontend: health reason + explicit per-probe pass/fail chips.
 PW_JS=htdocs/luci-static/resources/view/oxidns/parts/prewarm.js
@@ -1726,7 +1737,7 @@ echo "ok   warm keeper phase-2 offline tests"
 # 1) version_sort() compared in the wrong direction, so `version_sort | tail -n 1`
 #    picked the OLDEST rules tag whenever `sort -V` was unavailable (busybox).
 if ! awk '/^version_sort\(\) \{/{f=1} f{print} f&&/^}/{exit}' \
-	root/usr/libexec/rpcd/luci.oxidns | grep -Fq 'version_less(key, lines[j])'; then
+	"$RPCD_SRC" | grep -Fq 'version_less(key, lines[j])'; then
 	echo "version_sort() must sort ascending: callers take tail -n 1" >&2
 	exit 1
 fi
@@ -1734,7 +1745,7 @@ fi
 #    127.0.0.1 and 192.168.1.1, so on any other LAN subnet the "LAN address"
 #    choice pointed at nothing. The address must be detected, not assumed.
 if grep -hE '192\.168\.1\.1' \
-	root/usr/libexec/rpcd/luci.oxidns \
+	"$RPCD_SRC" \
 	root/usr/libexec/oxidns-prewarm \
 	htdocs/luci-static/resources/view/oxidns/parts/prewarm.js \
 	| grep -vE '^[[:space:]]*(#|//|\*)' | grep -q .; then
@@ -1745,7 +1756,7 @@ fi
 #    turn every mtime into a bogus value: config_save's conflict detection and
 #    every cache-age check depend on it.
 if ! awk '/^stat_mtime\(\) \{/{f=1} f{print} f&&/^}/{exit}' \
-	root/usr/libexec/rpcd/luci.oxidns | grep -q 'date -r'; then
+	"$RPCD_SRC" | grep -q 'date -r'; then
 	echo "stat_mtime() must keep a non-stat fallback" >&2
 	exit 1
 fi
@@ -1758,12 +1769,12 @@ fi
 # 4) validate_uploaded_binary() parsed `od -An -tx1` output. With od missing,
 #    MAGIC was always empty, so every uploaded core was rejected as "not ELF".
 if awk '/^validate_uploaded_binary\(\) \{/{f=1} f{print} f&&/^}/{exit}' \
-	root/usr/libexec/rpcd/luci.oxidns | grep -qE '(^|[^A-Za-z0-9_-])od[[:space:]]'; then
+	"$RPCD_SRC" | grep -qE '(^|[^A-Za-z0-9_-])od[[:space:]]'; then
 	echo "validate_uploaded_binary() must not rely on od; use dd + cmp" >&2
 	exit 1
 fi
 if ! awk '/^validate_uploaded_binary\(\) \{/{f=1} f{print} f&&/^}/{exit}' \
-	root/usr/libexec/rpcd/luci.oxidns | grep -q 'cmp -s'; then
+	"$RPCD_SRC" | grep -q 'cmp -s'; then
 	echo "validate_uploaded_binary() must compare the ELF magic with cmp" >&2
 	exit 1
 fi
@@ -1775,14 +1786,14 @@ if ! awk '/^auth_random_secret\(\) \{/{f=1} f{print} f&&/^}/{exit}' \
 	exit 1
 fi
 # rpcd must delegate to oxidns-auth instead of carrying a second copy (A-20).
-CRED_WRAP="$(awk '/^credentials_random_secret\(\) \{/{f=1} f{print} f&&/^}/{exit}' root/usr/libexec/rpcd/luci.oxidns)"
+CRED_WRAP="$(awk '/^credentials_random_secret\(\) \{/{f=1} f{print} f&&/^}/{exit}' "$RPCD_SRC")"
 if ! printf '%s\n' "$CRED_WRAP" | grep -q 'auth_random_secret' || \
 	printf '%s\n' "$CRED_WRAP" | grep -q 'openssl'; then
 	echo "credentials_random_secret() must delegate to auth_random_secret (no duplicated implementation)" >&2
 	exit 1
 fi
 # 6) core upload preflight must not demand od either.
-if grep -q 'require_commands .*\bod\b' root/usr/libexec/rpcd/luci.oxidns; then
+if grep -q 'require_commands .*\bod\b' "$RPCD_SRC"; then
 	echo "core upload must not require od" >&2
 	exit 1
 fi
@@ -1829,7 +1840,7 @@ fi
 # jsonfilter rejects "@.[*]" (dot before the bracket): it exits non-zero and
 # prints nothing, which is indistinguishable from an empty result and once
 # surfaced as a bogus "no release" error. Only the "@[*].field" form is valid.
-if grep -v '^[[:space:]]*#' root/usr/libexec/rpcd/luci.oxidns | grep -q '@\.\['; then
+if grep -v '^[[:space:]]*#' "$RPCD_SRC" | grep -q '@\.\['; then
 	echo "invalid jsonfilter expression in luci.oxidns: use @[*].field, not @.[*].field" >&2
 	exit 1
 fi
@@ -1961,7 +1972,7 @@ if grep -q 'oxidns/geo' root/usr/share/luci/menu.d/luci-app-oxidns.json; then
 fi
 for method in geo_get geo_save geo_reset geo_download geo_progress; do
 	if grep -q "\"$method\"" root/usr/share/rpcd/acl.d/luci-app-oxidns.json ||
-	   grep -q "$method)" root/usr/libexec/rpcd/luci.oxidns; then
+	   grep -q "$method)" "$RPCD_SRC"; then
 		echo "the $method rpcd method must stay removed" >&2
 		exit 1
 	fi
@@ -2024,7 +2035,7 @@ grep -q "removeEventListener('hashchange'" htdocs/luci-static/resources/view/oxi
 test -s htdocs/luci-static/resources/view/oxidns/parts/hijack.js
 for method in hijack_get hijack_save; do
 	grep -q "\"$method\"" root/usr/share/rpcd/acl.d/luci-app-oxidns.json
-	grep -q "$method)" root/usr/libexec/rpcd/luci.oxidns
+	grep -q "$method)" "$RPCD_SRC"
 done
 for view in hijack core; do
 	test -s "htdocs/luci-static/resources/view/oxidns/parts/$view.js"
@@ -2252,13 +2263,13 @@ fi
 
 # [cross-agent contracts] Guards for fixes owned by other agents. Patterns
 # are deliberately tolerant of quoting/formatting changes.
-settings_save_emissions="$(grep -c '"settings_save":{' root/usr/libexec/rpcd/luci.oxidns || true)"
+settings_save_emissions="$(grep -c '"settings_save":{' "$RPCD_SRC" || true)"
 if [ "${settings_save_emissions:-0}" -gt 1 ]; then
 	echo "rpcd list emits settings_save more than once" >&2
 	exit 1
 fi
 if ! awk '/^valid_upload_path\(\) \{/{f=1} f{print} f&&/^}/{exit}' \
-	root/usr/libexec/rpcd/luci.oxidns | grep -Eq '(\.\.|path_has_parent_ref)'; then
+	"$RPCD_SRC" | grep -Eq '(\.\.|path_has_parent_ref)'; then
 	echo "valid_upload_path must reject parent directory references" >&2
 	exit 1
 fi
@@ -2266,11 +2277,11 @@ if ! grep -q 'mktemp' root/usr/libexec/oxidns-prewarm; then
 	echo "prewarmer must use mktemp for its temporary files" >&2
 	exit 1
 fi
-grep -q 'run_with_core_lock' root/usr/libexec/rpcd/luci.oxidns || {
+grep -q 'run_with_core_lock' "$RPCD_SRC" || {
 	echo "core write paths must hold the shared lock" >&2
 	exit 1
 }
-grep -q 'rollback' root/usr/libexec/rpcd/luci.oxidns || {
+grep -q 'rollback' "$RPCD_SRC" || {
 	echo "write paths need a rollback path on failure" >&2
 	exit 1
 }
@@ -2354,17 +2365,17 @@ fi
 for dead in geo_resolve_latest geo_apply_latest GEO_LATEST_IP_SHA256 \
 	GEO_LATEST_SITE_SHA256 GEOIP_SHA256 GEOSITE_SHA256 geo_is_legacy_default \
 	GEO_MIN_BYTES 'has no valid SHA-256 digest' 'custom GeoIP URL requires'; do
-	if grep -q "$dead" root/usr/libexec/rpcd/luci.oxidns "$CONFIG"; then
+	if grep -q "$dead" "$RPCD_SRC" "$CONFIG"; then
 		echo "the retired geo machinery must stay removed: $dead" >&2
 		exit 1
 	fi
 done
-if ! grep -q 'release_pin_required' root/usr/libexec/rpcd/luci.oxidns; then
+if ! grep -q 'release_pin_required' "$RPCD_SRC"; then
 	echo "runtime updates must fail closed when no pin is available" >&2
 	exit 1
 fi
 # A-21: unsupported architectures must fail before requesting a non-existent asset.
-grep -q 'rust_target_is_published' root/usr/libexec/rpcd/luci.oxidns || {
+grep -q 'rust_target_is_published' "$RPCD_SRC" || {
 	echo "release install/update must reject unpublished architectures early" >&2
 	exit 1
 }
@@ -2374,11 +2385,11 @@ grep -qF "trap 'api_cleanup' EXIT" root/usr/libexec/oxidns-warm-keeper || {
 	echo "warm-keeper must clean up its credential temp file on exit" >&2
 	exit 1
 }
-grep -q 'CORE_API_CLEANUP_FILES' root/usr/libexec/rpcd/luci.oxidns || {
+grep -q 'CORE_API_CLEANUP_FILES' "$RPCD_SRC" || {
 	echo "core_api_reload must trap-clean its credential temp files" >&2
 	exit 1
 }
-grep -q 'MCH_AUTH' root/usr/libexec/rpcd/luci.oxidns || {
+grep -q 'MCH_AUTH' "$RPCD_SRC" || {
 	echo "metrics_core_http must trap-clean its credential temp file" >&2
 	exit 1
 }
@@ -2393,7 +2404,7 @@ grep -q 'INIT_STAMP=/etc/oxidns/.init-script.sha256' Makefile || {
 	exit 1
 }
 if ! awk '/^default_api_listen\(\) \{/{f=1} f{print} f&&/^}/{exit}' \
-	root/usr/libexec/rpcd/luci.oxidns | grep -q '127.0.0.1'; then
+	"$RPCD_SRC" | grep -q '127.0.0.1'; then
 	echo "API listen fallback must be loopback, not 0.0.0.0" >&2
 	exit 1
 fi
@@ -2417,7 +2428,7 @@ fi
 # A malformed request body must be reported as invalid_json, not as an empty
 # config. jsonfilter returns nothing for broken input, so this distinction has
 # to be made explicitly and translated in both catalogs.
-grep -q 'json_body_valid' root/usr/libexec/rpcd/luci.oxidns || {
+grep -q 'json_body_valid' "$RPCD_SRC" || {
 	echo "config_save/validate must distinguish malformed JSON from missing content" >&2
 	exit 1
 }
@@ -2449,14 +2460,14 @@ for CFG_STEP in 'requestReloadFromDevice' 'result.saved' 'markSaved(result)' \
 		exit 1
 	}
 done
-grep -q 'json_saved_error' root/usr/libexec/rpcd/luci.oxidns || {
+grep -q 'json_saved_error' "$RPCD_SRC" || {
 	echo "config_save must report saved:true when only the apply step failed" >&2
 	exit 1
 }
 
 # [Live listener status] The DNS hijack page must show real /proc/net listener
 # state, not just the saved firewall rule. Fail-closed and both protocols.
-RPCD='root/usr/libexec/rpcd/luci.oxidns'
+RPCD="$RPCD_SRC"
 for LISTEN_STEP in 'dns_port_listening_udp()' 'dns_port_listening_tcp()' \
 	'OXIDNS_PROC_NET_DIR' '"listening"'; do
 	grep -qF "$LISTEN_STEP" "$RPCD" || {
@@ -2614,7 +2625,7 @@ if grep -qF 'margin:-6px -8px 0' "$STYLES" || \
 fi
 
 # Runtime plugin control + server-driven domains views (v1.8.1-perf).
-RPCD='root/usr/libexec/rpcd/luci.oxidns'
+RPCD="$RPCD_SRC"
 ACL='root/usr/share/rpcd/acl.d/luci-app-oxidns.json'
 for TOKEN in '"plugin_api_get"' '"plugin_api_mutate"' 'emit_plugin_api()' \
 	'metrics_core_req()'; do
@@ -2698,7 +2709,7 @@ node --check "$SHELL" || { echo "JS syntax error: $SHELL" >&2; exit 1; }
 # shipped code. Covers space, &, +, /, %, quotes, UTF-8 and opaque cursors.
 MQ_FN_TMP="$(mktemp "${TMPDIR:-/tmp}/oxidns-mq-fn.XXXXXX")"
 awk '/^metrics_query_build\(\)/{f=1} f{print} f&&/^}/{exit}' \
-	root/usr/libexec/rpcd/luci.oxidns > "$MQ_FN_TMP"
+	"$RPCD_SRC" > "$MQ_FN_TMP"
 [ -s "$MQ_FN_TMP" ] || { echo "cannot extract metrics_query_build" >&2; exit 1; }
 . "$MQ_FN_TMP"
 rm -f "$MQ_FN_TMP"
@@ -2717,11 +2728,11 @@ assert_query cursor '1760000000000:1' 'cursor=1760000000000:1'
 assert_query q 'a.b_c-d~e'           'q=a.b_c-d~e'
 unset -f assert_query
 # ids cap must be explicit, not a silent break past 500.
-grep -q 'too_many_ids' root/usr/libexec/rpcd/luci.oxidns || {
+grep -q 'too_many_ids' "$RPCD_SRC" || {
 	echo "cache_delete_filter must reject >500 ids explicitly" >&2; exit 1;
 }
 # opaque rules cursor must be rejected explicitly, never silently blanked.
-grep -q 'invalid_cursor' root/usr/libexec/rpcd/luci.oxidns || {
+grep -q 'invalid_cursor' "$RPCD_SRC" || {
 	echo "rules_get must reject invalid cursors explicitly" >&2; exit 1;
 }
 
@@ -2750,9 +2761,9 @@ grep -q 'if (pending) runCache(pending, ++state.cacheSeq);' htdocs/luci-static/r
 grep -q 'runStats(++state.statsSeq)' htdocs/luci-static/resources/view/oxidns/metrics.js
 grep -q 'var current = token === state.loadSeq;' htdocs/luci-static/resources/view/oxidns/parts/records.js
 # H2: settings_read must never echo the download proxy (it may embed user:pass).
-awk '/^emit_settings_read\(\) \{/{f=1} f{print} f&&/^\}/{exit}' root/usr/libexec/rpcd/luci.oxidns |
+awk '/^emit_settings_read\(\) \{/{f=1} f{print} f&&/^\}/{exit}' "$RPCD_SRC" |
 	grep -qF 'json_field_string download_proxy ""'
-if awk '/^emit_settings_read\(\) \{/{f=1} f{print} f&&/^\}/{exit}' root/usr/libexec/rpcd/luci.oxidns |
+if awk '/^emit_settings_read\(\) \{/{f=1} f{print} f&&/^\}/{exit}' "$RPCD_SRC" |
 	grep -qF 'json_field_string download_proxy "$DOWNLOAD_PROXY"'; then
 	echo "settings_read must not echo download_proxy" >&2; exit 1
 fi
@@ -2764,18 +2775,18 @@ grep -q 'define Package\\/luci-app-oxidns\\/postinst' scripts/build-luci-package
 grep -qF '_~!@#$%^&*+=:,./?;{}|<>@-' root/usr/libexec/oxidns-auth
 # rpcd must delegate password validation to oxidns-auth instead of keeping a
 # second copy of the character-set rule (A-20).
-grep -qF 'auth_valid_pass' root/usr/libexec/rpcd/luci.oxidns
-if grep -qF '_~!@#$%^&*+=:,./?;{}|<>@-' root/usr/libexec/rpcd/luci.oxidns; then
+grep -qF 'auth_valid_pass' "$RPCD_SRC"
+if grep -qF '_~!@#$%^&*+=:,./?;{}|<>@-' "$RPCD_SRC"; then
 	echo "rpcd must not duplicate auth_valid_pass character rules" >&2
 	exit 1
 fi
 # M3/M4/M5/M6/M7: credential clear, unified API base URL, repo slug, log path,
 # hijack marker guard.
-grep -q 'credentials_clear_apply' root/usr/libexec/rpcd/luci.oxidns
-grep -q '^core_api_base_url()' root/usr/libexec/rpcd/luci.oxidns
-grep -q '^valid_repo_slug()' root/usr/libexec/rpcd/luci.oxidns
-grep -q '/tmp/oxidns\*.log' root/usr/libexec/rpcd/luci.oxidns
-awk '/^hijack_managed_sections\(\) \{/{f=1} f{print} f&&/^\}/{exit}' root/usr/libexec/rpcd/luci.oxidns |
+grep -q 'credentials_clear_apply' "$RPCD_SRC"
+grep -q '^core_api_base_url()' "$RPCD_SRC"
+grep -q '^valid_repo_slug()' "$RPCD_SRC"
+grep -q '/tmp/oxidns\*.log' "$RPCD_SRC"
+awk '/^hijack_managed_sections\(\) \{/{f=1} f{print} f&&/^\}/{exit}' "$RPCD_SRC" |
 	grep -q 'HIJACK_MARK'
 # M10/L3/L10/L11: keeper input sanitising, no pidof in init, no fingerprint,
 # no dead "true" restart branch.
@@ -2784,16 +2795,16 @@ grep -q 'wk_valid_hostport' root/usr/libexec/oxidns-warm-keeper
 if grep -q 'pidof oxidns' root/etc/init.d/oxidns; then
 	echo "reload_service must not depend on the optional pidof applet" >&2; exit 1
 fi
-if grep -q '"fingerprint"' root/usr/libexec/rpcd/luci.oxidns; then
+if grep -q '"fingerprint"' "$RPCD_SRC"; then
 	echo "credentials_status must not expose a credential fingerprint" >&2; exit 1
 fi
-if grep -q 'RESTART" = "true"' root/usr/libexec/rpcd/luci.oxidns; then
+if grep -q 'RESTART" = "true"' "$RPCD_SRC"; then
 	echo "config_save dead restart branch reappeared" >&2; exit 1
 fi
 # Behaviour: repository slug validator and upstream default ports.
 VG_FN_TMP="$(mktemp "${TMPDIR:-/tmp}/oxidns-audit-fn.XXXXXX")"
 awk '/^valid_repo_slug\(\) \{/{f=1} f{print} f&&/^\}/{exit}' \
-	root/usr/libexec/rpcd/luci.oxidns > "$VG_FN_TMP"
+	"$RPCD_SRC" > "$VG_FN_TMP"
 [ -s "$VG_FN_TMP" ] || { echo "cannot extract valid_repo_slug" >&2; exit 1; }
 . "$VG_FN_TMP"
 valid_repo_slug 'svenshi/oxidns' || { echo "valid_repo_slug rejected a valid slug" >&2; exit 1; }
@@ -2802,7 +2813,7 @@ for bad_repo in 'x' 'a/b/c' 'a/../b' '..' 'a//b' '.a/b' 'a/.b' 'a/b' 'a/b c' 'a/
 	valid_repo_slug "$bad_repo" && { echo "valid_repo_slug accepted invalid slug: $bad_repo" >&2; exit 1; }
 done
 awk '/^parse_upstream_addr\(\) \{/{f=1} f{print} f&&/^\}/{exit}' \
-	root/usr/libexec/rpcd/luci.oxidns > "$VG_FN_TMP"
+	"$RPCD_SRC" > "$VG_FN_TMP"
 [ -s "$VG_FN_TMP" ] || { echo "cannot extract parse_upstream_addr" >&2; exit 1; }
 . "$VG_FN_TMP"
 check_port() {
@@ -2843,6 +2854,22 @@ grep -q 'alpine:3.23' .github/workflows/standalone-release.yml || {
 grep -q '"ADBd"' .github/workflows/standalone-release.yml || {
 	echo "standalone release must assert ADBd apk header" >&2; exit 1;
 }
+
+# [C8 rpcd domain split] The 6.7k-line backend is now a thin loader + five
+# pure-function domain libraries. Guard the contract: no function may be
+# defined twice, no domain lib may carry top-level executable statements,
+# and a missing library must fail closed instead of running half the RPCs.
+for _dlib in "$RPCD_LIB_DIR"/*.sh; do
+	[ -s "$_dlib" ] || { echo "rpcd domain lib missing/empty: $_dlib" >&2; exit 1; }
+	grep -qE '^case |^emit_[a-z_]+$|^exit [0-9]' "$_dlib" && {
+		echo "rpcd domain lib must contain only function definitions: $_dlib" >&2; exit 1; }
+done
+grep -q 'rpcd_lib_missing' "$RPCD_MAIN" || {
+	echo "rpcd loader must fail closed on a missing domain lib" >&2; exit 1; }
+_dup="$(grep -hE '^[A-Za-z_][A-Za-z_0-9]*\(\) \{' "$RPCD_MAIN" "$RPCD_LIB_DIR"/*.sh |
+	sed 's/() {//' | sort | uniq -d)"
+[ -z "$_dup" ] || { echo "duplicate rpcd function definitions: $_dup" >&2; exit 1; }
+unset _dlib _dup
 
 # The shell guards above run unconditionally. If node was absent, report that
 # with a distinct exit code (2 = tooling missing, 1 = assertion failed) so a
