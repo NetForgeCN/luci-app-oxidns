@@ -5,6 +5,9 @@ START=90
 STOP=10
 
 PROG="/usr/bin/oxidns"
+PERSIST_DIR="/etc/oxidns/core"
+PERSIST_BIN="$PERSIST_DIR/oxidns"
+PERSIST_WEBUI="$PERSIST_DIR/webui"
 WEBUI_DIR="/usr/share/oxidns/webui"
 DEFAULT_CONFIG_PATH="/etc/oxidns/config.yaml"
 DEFAULT_WORKING_DIR="/var/lib/oxidns"
@@ -66,8 +69,28 @@ prepare_webui_upgrade_path() {
 	fi
 }
 
+# Boot self-heal: the persistent copy of the core survives firmware upgrades
+# (via /etc/sysupgrade.conf). Recreate the runtime symlinks when they are
+# missing or dangling, so a reinstall of the LuCI package after an upgrade is
+# enough to bring the DNS service back without re-downloading anything.
+restore_core_links() {
+	if [ -x "$PERSIST_BIN" ]; then
+		if [ ! -x "$PROG" ]; then
+			mkdir -p "$(dirname "$PROG")"
+			ln -sf "$PERSIST_BIN" "$PROG"
+		fi
+	fi
+	if [ -d "$PERSIST_WEBUI" ]; then
+		if [ ! -d "$WEBUI_DIR" ]; then
+			mkdir -p "$(dirname "$WEBUI_DIR")"
+			ln -sfn "$PERSIST_WEBUI" "$WEBUI_DIR"
+		fi
+	fi
+}
+
 start_service() {
 	load_oxidns_settings
+	restore_core_links
 
 	if [ ! -x "$PROG" ]; then
 		echo "oxidns binary not found or not executable: $PROG" >&2

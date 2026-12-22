@@ -105,6 +105,21 @@ write_rpcd_restart_script() {
 	cat > "$out" <<'EOF'
 #!/bin/sh
 [ -n "${IPKG_INSTROOT:-}" ] && exit 0
+# Keep the core binary, webui and configuration across firmware upgrades.
+if [ -f /etc/sysupgrade.conf ]; then
+	for entry in /etc/oxidns /etc/config/oxidns; do
+		grep -qxF "$entry" /etc/sysupgrade.conf 2>/dev/null || \
+			echo "$entry" >> /etc/sysupgrade.conf
+	done
+fi
+if [ -x /etc/oxidns/core/oxidns ] && [ ! -x /usr/bin/oxidns ]; then
+	mkdir -p /usr/bin
+	ln -sf /etc/oxidns/core/oxidns /usr/bin/oxidns
+fi
+if [ -d /etc/oxidns/core/webui ] && [ ! -d /usr/share/oxidns/webui ]; then
+	mkdir -p /usr/share/oxidns
+	ln -sfn /etc/oxidns/core/webui /usr/share/oxidns/webui
+fi
 rm -f /tmp/luci-indexcache* 2>/dev/null || true
 rm -rf /tmp/luci-modulecache/* 2>/dev/null || true
 if [ -d /www/luci-static/resources/view/oxidns ]; then

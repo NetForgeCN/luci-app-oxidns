@@ -4,7 +4,11 @@
 
 `luci-app-oxidns` 是 OxiDNS 的 OpenWrt / LuCI 管理插件。安装后，LuCI 会出现 `Services -> OxiDNS` 页面，用来安装 OxiDNS 内核二进制、管理 OpenWrt 服务、编辑配置和查看日志。
 
-本仓库仅提供用于安装和管理 OxiDNS 的简单实现。欢迎其他开发者在此基础上扩展，或重新实现覆盖现有功能、提供更多功能的 LuCI 插件。
+在原版功能之上，本版本额外提供：
+
+- **内核持久化存储与开机自愈**：内核二进制和 WebUI 默认保存在 `/etc/oxidns/core`（持久分区），`/usr/bin/oxidns` 与 `/usr/share/oxidns/webui` 以符号链接指向它。安装插件时会把 `/etc/oxidns` 写入 `/etc/sysupgrade.conf`，因此**升级固件后内核和配置不会丢失**；重新安装本插件或启动服务时会自动重建符号链接，无需重新下载内核、无需重新粘贴配置。
+- **LuCI 内核更新**：`Core` 页面提供 `Check Update` 按钮，对比当前版本与 GitHub 最新 release，确认后可一键下载（含 SHA256 校验）、替换并重启服务。
+- **日志字段过滤**：`Logs` 页面支持关键词过滤，以及按 `plugin`（如 log_cache / log_blocked / log_abroad）、`qtype`、`rcode` 字段筛选，并显示筛选后行数。
 
 ## 你需要安装什么
 
@@ -77,28 +81,43 @@ LuCI 会按当前设备 CPU 架构选择 OxiDNS Linux musl release archive，例
 ## 常用页面
 
 - `Overview`：查看内核状态、服务状态、WebUI 入口、配置路径和日志状态。
-- `Core`：首次安装、上传安装、修复重装或删除 OxiDNS 内核二进制。
+- `Core`：首次安装、上传安装、检查更新、一键升级、修复重装或删除 OxiDNS 内核二进制。
 - `Configuration`：查看、保存和校验配置文件。
-- `Logs`：查看运行日志，支持刷新和暂停。
-- `Settings`：设置 core repository、bundle、代理、配置路径和工作目录。
+- `Logs`：查看运行日志，支持刷新、暂停，以及关键词和 plugin / qtype / rcode 字段过滤。
+- `Settings`：设置 core repository、bundle、代理、配置路径、工作目录和内核持久化开关。
 
 ## 默认路径
 
-- 二进制：`/usr/bin/oxidns`
-- WebUI：`/usr/share/oxidns/webui`
+- 二进制（运行时）：`/usr/bin/oxidns`（指向持久化副本的符号链接）
+- 二进制（持久化）：`/etc/oxidns/core/oxidns`
+- WebUI（运行时）：`/usr/share/oxidns/webui`（符号链接）
+- WebUI（持久化）：`/etc/oxidns/core/webui`
 - 配置：`/etc/oxidns/config.yaml`
 - 工作目录：`/var/lib/oxidns`
 - 服务脚本：`/etc/init.d/oxidns`
 
 ## 升级与删除
 
-升级 OxiDNS 内核时，请使用 OxiDNS 自带的升级功能，例如内核 WebUI / API / CLI 中的升级能力。LuCI 不提供内核升级入口。
+升级 OxiDNS 内核有两种方式：
 
-升级 LuCI 插件时，下载新版本 `luci-app-oxidns` 包并重新安装即可。LuCI 页面内不提供自升级。
+- 在 LuCI 的 `Core` 页面点击 `Check Update`，如有新版本点击 `Update to vX.Y.Z`，LuCI 会下载最新 release、校验 SHA256、替换内核并重启服务。
+- 继续使用 OxiDNS 自带的升级能力（内核 WebUI / API / CLI）。
+
+升级 LuCI 插件时，下载新版本 `luci-app-oxidns` 包并重新安装即可。LuCI 页面内不提供插件自升级。
 
 使用 LuCI 生成的默认 WebUI 路径时，OxiDNS 服务启动会将工作目录中的 `webui` 链接到 `/usr/share/oxidns/webui`，让内核自升级更新正在提供的页面。升级 LuCI 插件后，重启 OxiDNS 服务以应用此修复。如果内核已升级但页面仍是旧版，请在 `Core` 页面运行 `Repair Reinstall`，用当前内核版本对应的发行包恢复 WebUI。
 
-删除 OxiDNS 内核可以在 LuCI 的 `Core` 页面点击 `Remove Core`。该操作会停止并禁用服务，删除 `/usr/bin/oxidns` 和 `/usr/share/oxidns/webui`，但保留 `/etc/oxidns/config.yaml` 和 `/var/lib/oxidns`。
+删除 OxiDNS 内核可以在 LuCI 的 `Core` 页面点击 `Remove Core`。该操作会停止并禁用服务，删除 `/usr/bin/oxidns`、`/usr/share/oxidns/webui` 和持久化目录 `/etc/oxidns/core`，但保留 `/etc/oxidns/config.yaml` 和 `/var/lib/oxidns`。
+
+## 固件升级（sysupgrade）行为
+
+安装本插件后，`/etc/oxidns` 与 `/etc/config/oxidns` 会被追加到 `/etc/sysupgrade.conf`。在 LuCI 升级页面勾选“保留配置”执行固件升级时：
+
+- 配置文件 `/etc/oxidns/config.yaml`、UCI 设置和持久化的内核二进制 / WebUI 都会保留。
+- 固件自身会清掉插件文件（LuCI 页面、init 脚本等），升级完成后**重新安装一次本插件的 ipk/apk**，postinst 会自动重建 `/usr/bin/oxidns` 符号链接，服务恢复运行，无需重新下载内核或重新粘贴配置。
+- 如果不勾选“保留配置”，所有数据都会被清除，这是 OpenWrt 机制本身的行为。
+
+低闪存设备（overlay 剩余空间小于内核包体积）可以在 `Settings` 中关闭“Persist core across upgrades”，此时安装行为与原版一致（直接写入 `/usr/bin`，升级后丢失）。
 
 ## 私有仓库与下载
 
@@ -107,7 +126,7 @@ LuCI 会按当前设备 CPU 架构选择 OxiDNS Linux musl release archive，例
 ## 已知限制
 
 - 目前只支持 OxiDNS 已发布的 Linux musl release target。
-- `Core` 页面只负责首次安装、上传安装和修复重装，不负责版本升级。
+- 固件升级后插件自身文件会被清除（OpenWrt sysupgrade 机制），需要重新安装一次本插件；持久化的内核与配置会自动恢复，无需重新下载。
 - `Overview` 的 WebUI 入口根据配置文件中的 HTTP listen 地址生成；如果监听 `127.0.0.1`，LuCI 会保留链接并提示需要本机访问或 SSH 隧道。
 - 日志页读取 OpenWrt `logread` 中的 OxiDNS 服务 stdout/stderr 输出。
 - 可在 `Settings` 中关闭“写入系统日志”（默认开启），保存后需重启 OxiDNS 才会生效。LuCI 会停止服务，等待旧 procd 实例被移除（最多 10 秒），再启动新实例，以应用 stdout/stderr 设置。状态查询失败或停止超时时，重启会中止。替换正在运行的内核前也会执行相同的停止等待。
