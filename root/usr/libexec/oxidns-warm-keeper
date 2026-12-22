@@ -39,6 +39,8 @@ WARM_STAMP_FILE="$STATE_DIR/warm-stamp.tsv"  # domain<TAB>epoch — every keeper
 HEALTH_FILE="$STATE_DIR/health.state"
 HEALTH_DETAIL_FILE="$STATE_DIR/health.detail"
 EXPIRY_STATE_FILE="$STATE_DIR/expiry.state"
+VERDICT_CACHE_FILE="$STATE_DIR/verdict.cache"   # name<TAB>verdict<TAB>epoch
+VERDICT_PENDING_FILE="$STATE_DIR/verdict.pending" # same shape, merged each cycle
 METRICS_FILE="$STATE_DIR/metrics.json"
 AUTH_LIB="${OXIDNS_AUTH_LIB:-/usr/libexec/oxidns-auth}"
 # Single-flight lock shared with phase-1 prewarm (audit fix P1-3). Fail-open
@@ -115,6 +117,13 @@ INTERVAL="$(sanitize_wk_int "$INTERVAL" 300 5 86400)"
 HEAT_HISTORY_DAYS="$(sanitize_wk_int "$HEAT_HISTORY_DAYS" 30 1 3650)"
 [ "$HEAT_HISTORY_DAYS" -ge "$PROMOTE_HOT_DAYS" ] || HEAT_HISTORY_DAYS="$PROMOTE_HOT_DAYS"
 PREFLUSH_TTL_FRAC="$(sanitize_wk_int "$PREFLUSH_TTL_FRAC" 80 1 99)"
+# Verdict cache (audit fix P2-3): definitive foreign/domestic classifications
+# persist this long, so a stable pool stops costing 2 HTTP calls per domain
+# every INTERVAL. Unknown is never cached — a transient core/API failure must
+# retry on the next cycle.
+VERDICT_CACHE_TTL="${WK_VERDICT_TTL:-86400}"
+VERDICT_CACHE_TTL="$(sanitize_wk_int "$VERDICT_CACHE_TTL" 86400 60 604800)"
+VERDICT_CACHE_CAP="${WK_VERDICT_CAP:-5000}"
 # Cold-hole guard (audit fix): after a preflush delete, a dig that fails on
 # every retry leaves the entry deleted until the next cycle re-resolves it.
 # 3 attempts with a 1s backoff covers transient upstream blips; survivors are
@@ -693,6 +702,7 @@ discover() {
 		fi
 		api_cleanup
 	fi
+	verdict_cache_commit
 	rm -f "$RAW" "$PARSED" "$POOL"
 	log "discover: $(wc -l < "$HEAT_FILE" | tr -d '[:space:]') foreign candidate domains"
 	return 0
@@ -752,7 +762,61 @@ detail_verdict() {
 # Fetch the newest recorder record for a domain and classify it WITHOUT a dig.
 # Used by discover(): every A5-hot candidate already has a recent recorder
 # entry, so issuing a fresh query there would only self-pollute the heat pool.
+# --- Verdict cache (audit fix P2-3) -------------------------------------------
+# is_domestic costs 1 dig + 2 HTTP calls per domain and classify_recent 2 more;
+# every cycle re-classified every candidate, so a stable pool of N domains cost
+# N*2 API hits per INTERVAL forever. Definitive verdicts (0 = skip, 1 = warm)
+# now persist VERDICT_CACHE_TTL in the state dir and merge back atomically at
+# the end of discover/build_active. Unknown stays uncached on purpose.
+
+verdict_cache_get() {  # $1 = name; prints the cached verdict or nothing
+	[ -s "$VERDICT_CACHE_FILE" ] || return 0
+	awk -F'\t' -v n="$1" \
+		-v now="$(date +%s 2>/dev/null || printf '0')" -v ttl="$VERDICT_CACHE_TTL" '
+		$1 == n && (now - ($3 + 0)) < ttl { print $2; exit }
+	' "$VERDICT_CACHE_FILE" 2>/dev/null
+}
+
+verdict_pending() {  # $1 = name, $2 = verdict (0|1)
+	printf '%s\t%s\t%s\n' "$1" "$2" "$(date +%s 2>/dev/null || printf '0')" \
+		>> "$VERDICT_PENDING_FILE" 2>/dev/null || true
+}
+
+verdict_cache_commit() {
+	[ -s "$VERDICT_PENDING_FILE" ] || return 0
+	# Merge newest-per-domain, prune entries older than 2x TTL, cap the file.
+	# Same tmp+mv atomic shape as write_state.
+	now="$(date +%s 2>/dev/null || printf '0')"
+	tmp="$VERDICT_CACHE_FILE.tmp.$$"
+	cat "$VERDICT_CACHE_FILE" "$VERDICT_PENDING_FILE" 2>/dev/null | \
+		awk -F'\t' -v now="$now" -v keep=$((VERDICT_CACHE_TTL * 2)) '
+		NF >= 3 && $1 != "" {
+			if ((now - ($3 + 0)) < keep) {
+				if (!($1 in ep) || ($3 + 0) > ep[$1]) { ep[$1] = $3 + 0; vd[$1] = $2 }
+			}
+		}
+		END { for (d in ep) printf "%s\t%s\t%s\n", d, vd[d], ep[d] }
+	' | sort -t"$(printf '\t')" -k3,3nr | head -n "$VERDICT_CACHE_CAP" > "$tmp" 2>/dev/null
+	mv "$tmp" "$VERDICT_CACHE_FILE" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+	: > "$VERDICT_PENDING_FILE" 2>/dev/null
+	return 0
+}
+
 classify_recent() {  # $1 = name; 0 = skip, 1 = warm, 2 = unknown
+	name="$1"
+	v="$(verdict_cache_get "$name")"
+	case "$v" in
+		0|1) return "$v" ;;
+	esac
+	classify_recent_uncached "$name"
+	rc=$?
+	case "$rc" in
+		0|1) verdict_pending "$name" "$rc" ;;
+	esac
+	return $rc
+}
+
+classify_recent_uncached() {  # $1 = name; 0 = skip, 1 = warm, 2 = unknown
 	cr_name="$1"
 	cr_fqdn="$cr_name."
 	cr_body="$(api_get "/api/plugins/recorder_main/records?limit=1&qname_exact=$cr_fqdn")" || return 2
@@ -767,6 +831,20 @@ classify_recent() {  # $1 = name; 0 = skip, 1 = warm, 2 = unknown
 }
 
 is_domestic() {
+	name="$1"
+	v="$(verdict_cache_get "$name")"
+	case "$v" in
+		0|1) return "$v" ;;
+	esac
+	is_domestic_uncached "$name"
+	rc=$?
+	case "$rc" in
+		0|1) verdict_pending "$name" "$rc" ;;
+	esac
+	return $rc
+}
+
+is_domestic_uncached() {
 	name="$1"
 	keeper_dig A "$name" || return 2
 	fqdn="$name."
@@ -972,6 +1050,7 @@ build_active() {
 		esac
 	done < "$ACTIVE_FILE.classify" >> "$ACTIVE_FILE"
 	rm -f "$ACTIVE_FILE.classify"
+	verdict_cache_commit
 	api_cleanup
 	rm -f "$ACTIVE_FILE.tmp"
 	log "active set: $(wc -l < "$ACTIVE_FILE" | tr -d '[:space:]') domains (abroad only)"

@@ -1464,8 +1464,11 @@ done
 [ "$(wk_verdict '{"steps":[]}')" = unknown ] || \
 	{ echo "verdict: untagged record must be unknown/fail-closed" >&2; exit 1; }
 # A domestic verdict in discover must empty the foreign candidate pool, even
-# though the same fixture produced heat in the abroad case above.
+# though the same fixture produced heat in the abroad case above. The verdict
+# cache must be cleared first: in production a flipped verdict is respected
+# after WK_VERDICT_TTL; this test exercises the flipped-verdict path itself.
 printf '%s\n' '{"id":1,"steps":[{"tag":"log_cn_geo_req"}]}' > "$WK_T/detail-cn.json"
+rm -f "$WK_T/state/verdict.cache" "$WK_T/state/verdict.pending"
 WK_STATE_DIR="$WK_T/state" WK_FIXTURE_RECORDS="$WK_T/fixture.json" WK_FIXED_POOL="$WK_T/pool.txt" \
 	WK_FIXTURE_DETAIL="$WK_T/detail-cn.json" \
 	sh "$WK" --discover >/dev/null 2>&1 || { echo "warm keeper discover (cn) failed" >&2; exit 1; }
@@ -1567,6 +1570,12 @@ grep -qF 'FIXED_POOL_DEFAULT' "$WK" || { echo "warm keeper: fixed-pool fallback 
 grep -qF 'PROMOTE_HOT_DAYS:-3' "$WK" || { echo "warm keeper: promote days should be 3" >&2; exit 1; }
 grep -qF 'EXPIRE_COLD_DAYS:-15' "$WK" || { echo "warm keeper: expire days should be 15" >&2; exit 1; }
 grep -qF 'WK_DISCOVER_LIMIT:-500' "$WK" || { echo "warm keeper: discover cap should default to 500 (bounded pools)" >&2; exit 1; }
+# Verdict cache (audit fix P2-3): classification verdicts persist in state.
+for pat in 'verdict_cache_get()' 'verdict_cache_commit()' 'VERDICT_CACHE_TTL' \
+	'is_domestic_uncached()' 'classify_recent_uncached()'; do
+	grep -q -- "$pat" "$WK" || { echo "warm keeper: verdict cache missing: $pat" >&2; exit 1; }
+done
+grep -q 'verdict_cache_commit' "$WK" || { echo "warm keeper: verdicts must be committed" >&2; exit 1; }
 grep -qF 'qt != "A"' "$WK" || { echo "warm keeper: qtype filter missing (A/AAAA/HTTPS only)" >&2; exit 1; }
 
 # M4 plan test: cache with fresh-far / stale / fresh-near-expiry + a cold domain.
