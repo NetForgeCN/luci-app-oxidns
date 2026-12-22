@@ -3098,6 +3098,57 @@ assert open(cfg).read() == cfg_text, 'emit_stats_summary truncated the config fi
 full = json.loads(out)
 assert full['ok'] and len(full['tiers']) == 4 and full['region']['total'] == 4321, full
 assert full['counters']['blocked']['total'] == 57 and full['counters']['upstreams'][0]['query'] == 200, full['counters']
+# Regression: the real /stats/plugins core endpoint requires since_ms/until_ms
+# (within 24h) and answers HTTP 400 -> api_unavailable when they are missing.
+# Exercise emit_stats_summary's live HTTP path through a curl shim that records
+# the requested URLs and rejects any /stats/plugins call without a query window.
+mock_bin = os.path.join(t, 'bin')
+os.makedirs(mock_bin, exist_ok=True)
+mock_curl = os.path.join(mock_bin, 'curl')
+urls = os.path.join(t, 'urls.txt')
+open(mock_curl, 'w').write('''#!/bin/sh
+out=''; url=''
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    http://*|https://*) url="$1"; shift ;;
+    *) shift ;;
+  esac
+done
+printf '%s\\n' "$url" >> "$MOCK_URLS"
+case "$url" in
+  */api/metrics) cp "$MOCK_PROM" "$out" ;;
+  */stats/plugins\\?*) cp "$MOCK_STATS" "$out" ;;
+  *) printf 'error' > "$out"; printf '400'; exit 0 ;;
+esac
+printf '200'
+''')
+os.chmod(mock_curl, 0o755)
+auth = os.path.join(t, 'api-auth.env')
+open(auth, 'w').write("OXIDNS_API_USER='admin'\nOXIDNS_API_PASS='testpass'\n")
+os.chmod(auth, 0o600)
+rpcd_dir = os.path.dirname(lib)
+exec_dir = os.path.abspath(os.path.join(rpcd_dir, '..', '..'))
+live_env = dict(os.environ, TMP_ROOT=os.path.join(t, 'cache'), CONFIG_PATH=cfg,
+                OXIDNS_RPCD_LIB_DIR=lib, OXIDNS_AUTH_LIB=os.path.join(exec_dir, 'oxidns-auth'),
+                OXIDNS_CONFIG_LIB=os.path.join(exec_dir, 'oxidns-config-lib'),
+                OXIDNS_AUTH_FILE=auth, OXIDNS_NO_SUMMARY_CACHE='1',
+                PATH=mock_bin + ':' + os.environ['PATH'],
+                MOCK_URLS=urls, MOCK_PROM=prom, MOCK_STATS=stats)
+for k in ('OXIDNS_FIXTURE_METRICS', 'OXIDNS_FIXTURE_STATS', 'OXIDNS_FIXTURE_CONFIG'):
+    live_env.pop(k, None)
+live = json.loads(subprocess.check_output(
+    ['sh', os.path.join(rpcd_dir, 'luci.oxidns'), 'call', 'stats_summary'],
+    text=True, env=live_env, timeout=20))
+assert live['ok'] and live['region']['total'] == 4321, live
+req = [u.strip() for u in open(urls).read().splitlines() if u.strip()]
+assert len(req) == 2 and req[0].endswith('/api/metrics'), req
+base, qs = req[1].split('?', 1)
+assert base.endswith('/api/plugins/recorder_main/stats/plugins'), req
+q = dict(pair.split('=', 1) for pair in qs.split('&'))
+since, until = int(q['since_ms']), int(q['until_ms'])
+assert since < until and 0 < until - since <= 86400000, q
+assert until - since > 86300000, q
 print('stats_summary aggregation: ok')
 PY
 SS_RC=$?

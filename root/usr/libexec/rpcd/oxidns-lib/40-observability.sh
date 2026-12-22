@@ -1834,7 +1834,14 @@ emit_stats_summary() {
 	if [ -n "${OXIDNS_FIXTURE_STATS:-}" ] && [ -r "$OXIDNS_FIXTURE_STATS" ]; then
 		SS_STATS="$OXIDNS_FIXTURE_STATS"
 	else
-		metrics_core_get "/api/plugins/recorder_main/stats/plugins" "" || return 1
+		# The core's /stats/plugins endpoint enforces since_ms/until_ms
+		# (required, since < until, span <= 24h). Calling it without a window
+		# returns HTTP 400, which metrics_core_http reports as api_unavailable.
+		# Use the same 24h default window as the dashboard's makeRangeState().
+		SS_NOW_MS=$(( $(date +%s) * 1000 ))
+		SS_SINCE_MS=$(( SS_NOW_MS - 86400000 ))
+		metrics_core_get "/api/plugins/recorder_main/stats/plugins" \
+			"since_ms=$SS_SINCE_MS&until_ms=$SS_NOW_MS" || return 1
 		SS_STATS="$METRICS_BODY_FILE"; [ -z "$SS_CLEANUP" ] || [ "$SS_CLEANUP" = "$SS_STATS" ] || SS_CLEANUP="$SS_CLEANUP $METRICS_BODY_FILE"
 	fi
 	SS_CFG="${OXIDNS_FIXTURE_CONFIG:-${CONFIG_PATH:-/etc/oxidns/config.yaml}}"
