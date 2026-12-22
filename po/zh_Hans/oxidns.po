@@ -106,9 +106,6 @@ msgstr "· 安全"
 msgid "· of total"
 msgstr "· 占总量"
 
-msgid "· sample"
-msgstr "· 采样"
-
 msgid "Copied to clipboard."
 msgstr "已复制到剪贴板。"
 
@@ -174,9 +171,6 @@ msgstr "15 分钟"
 
 msgid "24 hours"
 msgstr "24 小时"
-
-msgid "24h sample"
-msgstr "近24h采样"
 
 msgid "5353"
 msgstr "5353"
@@ -336,9 +330,6 @@ msgstr "拦截"
 
 msgid "Block (normal traffic)"
 msgstr "拦截（正常业务）"
-
-msgid "Blocks are normal traffic and are not highlighted; this area only alerts on non-zero upstream error/timeout and query errors."
-msgstr "拦截属于正常业务，不高亮；此区仅上游 error/timeout 与查询错误非零时提示。"
 
 msgid "Bootstrap (optional)"
 msgstr "Bootstrap（可选）"
@@ -2588,3 +2579,9 @@ msgstr "在概览中查看"
 
 msgid "View records"
 msgstr "查看记录"
+
+msgid "Counters are cumulative since core start (in-flight is a live gauge); blocks are normal traffic and are not highlighted."
+msgstr "计数器为内核启动以来累计值（在途请求为实时值）；拦截属正常业务，不高亮告警。"
+
+msgid "Cumulative blocks (not in window share)"
+msgstr "累计拦截（不计入窗口占比）"

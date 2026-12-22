@@ -602,6 +602,15 @@ check('metrics: recorder time window is sent as integers', statsCalls.length > 0
 	statsCalls.every(c => Number.isInteger(c[2].since_ms) && Number.isInteger(c[2].until_ms) && c[2].since_ms < c[2].until_ms), wire);
 check('metrics: optional bucket/buckets/limit stay scalar', statsCalls.every(c =>
 	[ 'bucket', 'buckets', 'limit' ].every(k => c[2][k] === undefined || [ 'string', 'number' ].includes(typeof c[2][k]))), wire);
+const summaryCalls = calls.filter(c => c[0] === 'luci.oxidns' && c[1] === 'stats_summary');
+check('metrics: stats_summary receives the selected window', summaryCalls.length > 0 &&
+	summaryCalls.every(c => Number.isInteger(c[2].since_ms) && Number.isInteger(c[2].until_ms) &&
+		c[2].since_ms < c[2].until_ms && c[2].until_ms - c[2].since_ms <= 86400000),
+	JSON.stringify(summaryCalls.map(c => c[2])));
+check('metrics: stats_summary and recorder stats use the same window', summaryCalls.length > 0 &&
+	statsCalls.length > 0 && statsCalls[0][2].since_ms === summaryCalls[0][2].since_ms &&
+	statsCalls[0][2].until_ms === summaryCalls[0][2].until_ms,
+	JSON.stringify([statsCalls[0] && statsCalls[0][2], summaryCalls[0] && summaryCalls[0][2]]));
 
 // Tabs other than the first render lazily on activation (view.oxidns.tabs).
 async function openTab(label) {
@@ -641,6 +650,15 @@ check('metrics: query total is labelled with its cumulative caliber', /Cumulativ
 check('metrics: overview shows the average latency', mText.includes('12.5 ms'));
 check('metrics: overview shows the cache hit rate', mText.includes('90.0%'));
 check('metrics: overview shows the core version', mText.includes('v1.7.1'));
+const cacheHitCard = metricCard('Cache hit');
+check('metrics: cache hit card states cumulative caliber and fresh/stale detail',
+	!!cacheHitCard && cacheHitCard.textContent.includes('Cumulative') &&
+	/Fresh\s*[\d,]+/.test(cacheHitCard.textContent) && /Stale\s*[\d,]+/.test(cacheHitCard.textContent),
+	cacheHitCard && cacheHitCard.textContent);
+check('metrics: cumulative query total subtitle does not mix sample count',
+	!/Cumulative basis\s*·\s*sample/.test(mText), mText.slice(0, 300));
+check('metrics: health footnote marks cumulative counters',
+	mText.includes('Counters are cumulative since core start'), mText.slice(-300));
 check('metrics: overview shows process memory', mText.includes('42.5 MB'));
 const coreLabels = Array.from(mNode.querySelectorAll('.metric-grid')[0].querySelectorAll('.metric-card .metric-label'))
 	.map(n => n.textContent.trim());
@@ -1023,6 +1041,22 @@ await sleep(250);
 const tierText = tierHost.textContent;
 check('metrics: CN requests are counted in the traffic split',
 	/CN 46\.2%/.test(tierText) && /Abroad 46\.2%/.test(tierText), tierText.slice(0, 240));
+check('metrics: deep observations are always visible (no collapsible details)',
+	!!tierHost.querySelector('.ox-details-head') && !tierHost.querySelector('details.ox-details') &&
+	!!tierHost.querySelector('.ox-details-body'), tierHost.querySelectorAll('details').length + ' details');
+const trafficPanel = Array.from(tierHost.querySelectorAll('.metric-panel'))
+	.find(p => /Traffic destination/.test(p.querySelector('.metric-panel-title')?.textContent || ''));
+const donutCentre = trafficPanel && trafficPanel.querySelector('.donut-center-value');
+check('metrics: traffic donut centre uses the exclusive region denominator',
+	!!donutCentre && donutCentre.textContent.trim() === '1,300',
+	donutCentre && donutCentre.textContent);
+const routingPanel = Array.from(tierHost.querySelectorAll('.metric-panel'))
+	.find(p => /Routing share \(exclusive\)/.test(p.querySelector('.metric-panel-title')?.textContent || ''));
+const routingLegend = routingPanel && routingPanel.querySelector('.stack-legend');
+check('metrics: routing share excludes cumulative Prometheus block subtraction',
+	!!routingPanel && !!routingLegend && !/Block\s*5\b/.test(routingLegend.textContent) &&
+	/Cumulative blocks \(not in window share\)/.test(routingPanel.textContent),
+	routingPanel && routingPanel.textContent.slice(0, 400));
 check('metrics: three ratio charts and the diagnostics panel render',
 	tierText.includes('Class request share') && tierText.includes('Cache share') &&
 	tierText.includes('Cache hit rate') && tierText.includes('Data fetch diagnostics'),
@@ -1169,6 +1203,11 @@ check('stats_summary: browser renders backend cache口径 (CN lookup 4242, Abroa
 check('stats_summary: browser renders backend counters (777777 queries, 8895 blocked, mock upstream 5555)',
 	sText.includes('777,777') && sText.includes('8,895') && sText.includes('mock-upstream') && sText.includes('5,555'),
 	sText.slice(0, 500));
+const sDonut = Array.from(sHost.querySelectorAll('.metric-panel'))
+	.find(p => /Traffic destination/.test(p.querySelector('.metric-panel-title')?.textContent || ''))
+	?.querySelector('.donut-center-value');
+check('stats_summary: donut centre uses the backend region denominator',
+	!!sDonut && sDonut.textContent.trim() === '4,242', sDonut && sDonut.textContent);
 SUMMARY_FIXTURE = null;
 
 const failed = results.filter(r => !r.ok);

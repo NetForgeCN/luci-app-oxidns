@@ -104,9 +104,6 @@ msgstr ""
 msgid "· of total"
 msgstr ""
 
-msgid "· sample"
-msgstr ""
-
 msgid "Copied to clipboard."
 msgstr ""
 
@@ -171,9 +168,6 @@ msgid "15 min"
 msgstr ""
 
 msgid "24 hours"
-msgstr ""
-
-msgid "24h sample"
 msgstr ""
 
 msgid "5353"
@@ -333,9 +327,6 @@ msgid "Block"
 msgstr ""
 
 msgid "Block (normal traffic)"
-msgstr ""
-
-msgid "Blocks are normal traffic and are not highlighted; this area only alerts on non-zero upstream error/timeout and query errors."
 msgstr ""
 
 msgid "Bootstrap (optional)"
@@ -2585,4 +2576,10 @@ msgid "View on overview"
 msgstr ""
 
 msgid "View records"
+msgstr ""
+
+msgid "Counters are cumulative since core start (in-flight is a live gauge); blocks are normal traffic and are not highlighted."
+msgstr ""
+
+msgid "Cumulative blocks (not in window share)"
 msgstr ""

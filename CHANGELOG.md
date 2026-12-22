@@ -30,6 +30,23 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 | `rules-v*` | Geo/rules data snapshots, not app versions | Data channel, not versioned here |
 | `backup/*`, `pre-*`, `ui-consolidation-baseline` | Internal checkpoints | Archive only |
 
+## [Unreleased]
+
+### Changed
+
+- Metrics overview: "Deep observations" is now always visible instead of a
+  collapsible `<details>` block; the README page table reflects this.
+- Metrics: `stats_summary` now accepts the dashboard's `since_ms`/`until_ms`
+  window (5s cache keyed per window, <= 24h validation preserved), so the
+  server's region aggregation covers the same range as the recorder panels.
+  The overview donut centre, routing bar and all shares now use one exclusive
+  region denominator (`abroad + cn + other`).
+- Metrics: aligned KPI calibers — "Query total" no longer mixes a cumulative
+  count with a sample count, "Cache hit" states Fresh/Stale/Lookup with a
+  Cumulative badge, the routing bar no longer subtracts cumulative Prometheus
+  blocks from a windowed sample, and the health note states which counters are
+  cumulative (in-flight is a live gauge). Synchronised zh_Hans PO/POT.
+
 ## [0.3.5] - 2026-12-22
 
 ### Changed

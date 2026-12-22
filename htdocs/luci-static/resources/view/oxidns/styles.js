@@ -120,13 +120,9 @@ var STYLES_CSS = [
 	'.oxidns-ui .ox-traffic .stack-legend{flex-direction:column;gap:10px;margin-top:0}',
 	'.oxidns-ui .ox-insights{margin-top:12px}',
 	'.oxidns-ui .ox-details{border:1px solid var(--ox-line);border-radius:9px;background:var(--ox-surface);margin-top:14px;overflow:hidden}',
-	'.oxidns-ui .ox-details>summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:9px;padding:12px 16px;' +
-		'font-size:12.5px;font-weight:600;color:var(--ox-ink);user-select:none}',
-	'.oxidns-ui .ox-details>summary::-webkit-details-marker{display:none}',
-	'.oxidns-ui .ox-details>summary:hover{background:rgba(61,217,196,.04)}',
-	'.oxidns-ui .ox-details>summary .ox-chev{transition:transform .2s;color:var(--ox-faint)}',
-	'.oxidns-ui .ox-details[open]>summary .ox-chev{transform:rotate(90deg)}',
-	'.oxidns-ui .ox-details>summary .metric-note{margin:0 0 0 auto;font-weight:400}',
+	'.oxidns-ui .ox-details-head{display:flex;align-items:center;gap:9px;padding:12px 16px;' +
+		'font-size:12.5px;font-weight:600;color:var(--ox-ink)}',
+	'.oxidns-ui .ox-details-head .metric-note{margin:0 0 0 auto;font-weight:400}',
 	'.oxidns-ui .ox-details-body{border-top:1px solid var(--ox-line);padding:16px}',
 	'.oxidns-ui .ox-observed{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:4px}',
 	'.oxidns-ui .ox-observed .metric-card{flex:1 1 220px;min-height:0}',

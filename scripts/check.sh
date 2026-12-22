@@ -2792,6 +2792,16 @@ if grep -qF 'metric-stack' "$METRICS"; then
 	echo "metrics.js regressed to nested metric-stack in deep observations" >&2
 	exit 1
 fi
+# Deep observations must be always visible, not wrapped in a collapsible details.
+grep -qF "'class': 'ox-details-head'" "$METRICS" || {
+	echo "metrics.js lost the always-visible deep-observations header" >&2
+	exit 1
+}
+if grep -qF "E('details', { 'class': 'ox-details'" "$METRICS" || \
+   grep -qF '.oxidns-ui .ox-details>summary' "$STYLES"; then
+	echo "deep observations still has a collapsible details wrapper" >&2
+	exit 1
+fi
 # Design tokens and the scope function must be present. Tokens now bind to
 # the active LuCI theme (var(--background-color-*)/var(--text-color-*)) instead
 # of a fixed dark palette, so OxiDNS pages follow the router theme.
@@ -3142,8 +3152,11 @@ assert abs(ab['hitRate'] - 69.0) < 1e-6, tiers
 assert ab.get('members') == ['cache_abroad', 'cache_warm'], tiers
 assert abs(warm['hitRate'] - 97.5) < 1e-6, tiers                  # 390/400
 region = json.loads(call('stats_summary_region_json', stats))
-assert region['total'] == 4321 and region['cn']['total'] == 2500, region
+# One denominator: abroad 600 + cn 2500 + other 57 = 3157 (not the 4321
+# sampler query_total, which can differ from the summed exclusive buckets).
+assert region['total'] == 3157 and region['cn']['total'] == 2500, region
 assert region['abroad']['cache'] == 300 and region['abroad']['req'] == 300, region
+assert abs(region['abroad']['share'] + region['cn']['share'] + region['other']['share'] - 100) < 1e-3, region
 counters = json.loads(call('stats_summary_counters_json', prom, stats))
 tt = counters['totals']
 assert tt['queryTotal'] == 850 and tt['serverRequests'] == 900, tt
@@ -3162,7 +3175,7 @@ out = subprocess.check_output(['sh', '-c', '. "$1"; emit_stats_summary', 'sh',
                                os.path.join(lib, '40-observability.sh')], text=True, env=env, timeout=20)
 assert open(cfg).read() == cfg_text, 'emit_stats_summary truncated the config file'
 full = json.loads(out)
-assert full['ok'] and len(full['tiers']) == 4 and full['region']['total'] == 4321, full
+assert full['ok'] and len(full['tiers']) == 4 and full['region']['total'] == 3157, full
 assert full['counters']['blocked']['total'] == 57 and full['counters']['upstreams'][0]['query'] == 200, full['counters']
 # Regression: the real /stats/plugins core endpoint requires since_ms/until_ms
 # (within 24h) and answers HTTP 400 -> api_unavailable when they are missing.
@@ -3203,10 +3216,9 @@ live_env = dict(os.environ, TMP_ROOT=os.path.join(t, 'cache'), CONFIG_PATH=cfg,
                 MOCK_URLS=urls, MOCK_PROM=prom, MOCK_STATS=stats)
 for k in ('OXIDNS_FIXTURE_METRICS', 'OXIDNS_FIXTURE_STATS', 'OXIDNS_FIXTURE_CONFIG'):
     live_env.pop(k, None)
-live = json.loads(subprocess.check_output(
-    ['sh', os.path.join(rpcd_dir, 'luci.oxidns'), 'call', 'stats_summary'],
-    text=True, env=live_env, timeout=20))
-assert live['ok'] and live['region']['total'] == 4321, live
+loader = ['sh', os.path.join(rpcd_dir, 'luci.oxidns'), 'call', 'stats_summary']
+live = json.loads(subprocess.check_output(loader, input='{}', text=True, env=live_env, timeout=20))
+assert live['ok'] and live['region']['total'] == 3157, live
 req = [u.strip() for u in open(urls).read().splitlines() if u.strip()]
 assert len(req) == 2 and req[0].endswith('/api/metrics'), req
 base, qs = req[1].split('?', 1)
@@ -3215,6 +3227,26 @@ q = dict(pair.split('=', 1) for pair in qs.split('&'))
 since, until = int(q['since_ms']), int(q['until_ms'])
 assert since < until and 0 < until - since <= 86400000, q
 assert until - since > 86300000, q
+# The dashboard passes its selected window; /stats/plugins must receive that
+# exact window so region shares match the other range-scoped panels.
+win_since, win_until = 1760000000000, 1760003600000
+wlive = json.loads(subprocess.check_output(
+    loader, input=json.dumps({'since_ms': win_since, 'until_ms': win_until}),
+    text=True, env=live_env, timeout=20))
+assert wlive['ok'] and wlive['region']['total'] == 3157, wlive
+req = [u.strip() for u in open(urls).read().splitlines() if u.strip()]
+assert len(req) == 4 and req[2].endswith('/api/metrics'), req
+base, qs = req[3].split('?', 1)
+assert base.endswith('/api/plugins/recorder_main/stats/plugins'), req
+q = dict(pair.split('=', 1) for pair in qs.split('&'))
+assert (int(q['since_ms']), int(q['until_ms'])) == (win_since, win_until), q
+# Invalid windows fail closed before any HTTP call.
+for bad in ({'since_ms': win_since}, {'since_ms': win_until, 'until_ms': win_since},
+            {'since_ms': win_since, 'until_ms': win_since + 86400001}):
+    p = subprocess.run(loader, input=json.dumps(bad), text=True, env=live_env,
+                       capture_output=True, timeout=20)
+    assert p.returncode != 0 and json.loads(p.stdout).get('code') == 'invalid_range', (bad, p.stdout)
+assert len([u for u in open(urls).read().splitlines() if u.strip()]) == 4
 print('stats_summary aggregation: ok')
 PY
 SS_RC=$?

@@ -1642,15 +1642,20 @@ stats_summary_region_json() {
 		split("log_local log_internal log_cache_internal log_blocked log_security", a); for (i in a) other += cnt[a[i]]
 		abTotal = abCache + abReq; cnTotal = cnCache + cnReq
 		otherTotal = (other > 0) ? other : ((total > abTotal + cnTotal) ? total - abTotal - cnTotal : 0)
+		# One denominator for the donut centre, the routing bar and every
+		# share: abroad + cn + other. Never mix the sampler query_total with
+		# explicitly summed class buckets (the sample is capped and can be
+		# smaller than the bucket sum).
+		denom = abTotal + cnTotal + otherTotal
 		geo = cnt["log_cn_geo_req"] + 0; learned = cnt["log_cn_learned_req"] + 0
 		printf "{\"total\":%d," \
 			"\"abroad\":{\"cache\":%d,\"req\":%d,\"total\":%d,\"share\":%.6f,\"cachePct\":%.6f,\"reqPct\":%.6f}," \
 			"\"cn\":{\"cache\":%d,\"req\":%d,\"total\":%d,\"share\":%.6f,\"cachePct\":%.6f,\"reqPct\":%.6f,\"geoReq\":%d,\"learnedReq\":%d}," \
 			"\"other\":{\"total\":%d,\"share\":%.6f}," \
 			"\"found\":{\"cnCache\":%d,\"cnRequest\":%d,\"abroadCache\":%d,\"abroadRequest\":%d,\"other\":%d}}", \
-			total, abCache, abReq, abTotal, (total?abTotal/total*100:0), (abTotal?abCache/abTotal*100:0), (abTotal?abReq/abTotal*100:0), \
-			cnCache, cnReq, cnTotal, (total?cnTotal/total*100:0), (cnTotal?cnCache/cnTotal*100:0), (cnTotal?cnReq/cnTotal*100:0), geo, learned, \
-			otherTotal, (total?otherTotal/total*100:0), cnCache, cnReq, abCache, abReq, other
+			denom, abCache, abReq, abTotal, (denom?abTotal/denom*100:0), (abTotal?abCache/abTotal*100:0), (abTotal?abReq/abTotal*100:0), \
+			cnCache, cnReq, cnTotal, (denom?cnTotal/denom*100:0), (cnTotal?cnCache/cnTotal*100:0), (cnTotal?cnReq/cnTotal*100:0), geo, learned, \
+			otherTotal, (denom?otherTotal/denom*100:0), cnCache, cnReq, abCache, abReq, other
 	}' "$1"
 }
 
@@ -1811,7 +1816,33 @@ stats_summary_counters_json() {
 # emit_stats_summary: fetch both channels (fixtures override for offline
 # tests), aggregate, cache for 5s, emit one JSON document.
 emit_stats_summary() {
-	SS_CACHE="${OXIDNS_SUMMARY_CACHE:-$TMP_ROOT/oxidns-stats-summary.json}"
+	INPUT="$(cat)"
+	if [ -n "$INPUT" ]; then
+		SS_SINCE="$(input_value since_ms "$INPUT")"
+		SS_UNTIL="$(input_value until_ms "$INPUT")"
+	else
+		SS_SINCE=''; SS_UNTIL=''
+	fi
+	# The dashboard passes its selected range so region shares and the traffic
+	# donut use the same window as the recorder stats cards. Omitted parameters
+	# keep the 24h default for older callers; invalid windows fail closed with
+	# the same <=24h rule the core enforces on /stats/plugins.
+	if [ -n "$SS_SINCE" ] || [ -n "$SS_UNTIL" ]; then
+		case "$SS_SINCE" in ''|*[!0-9]*) json_error "invalid_range" "since_ms must be an epoch millisecond integer"; return 1 ;; esac
+		case "$SS_UNTIL" in ''|*[!0-9]*) json_error "invalid_range" "until_ms must be an epoch millisecond integer"; return 1 ;; esac
+		[ "$SS_SINCE" -lt "$SS_UNTIL" ] || { json_error "invalid_range" "since_ms must be less than until_ms"; return 1; }
+		[ $((SS_UNTIL - SS_SINCE)) -le 86400000 ] || { json_error "invalid_range" "stats window must not exceed 24 hours"; return 1; }
+	else
+		SS_NOW_MS=$(( $(date +%s) * 1000 ))
+		SS_UNTIL="$SS_NOW_MS"
+		SS_SINCE=$(( SS_NOW_MS - 86400000 ))
+	fi
+	# Cache key includes the window (minute bucket so repeated UI refreshes in
+	# the same minute still hit the 5s TTL) — sharing one cache file across
+	# different windows would mix 5m and 24h region shares.
+	SS_KEY_SINCE=$(( SS_SINCE / 60000 ))
+	SS_KEY_UNTIL=$(( SS_UNTIL / 60000 ))
+	SS_CACHE="${OXIDNS_SUMMARY_CACHE:-$TMP_ROOT/oxidns-stats-summary-${SS_KEY_SINCE}-${SS_KEY_UNTIL}.json}"
 	SS_TTL="${OXIDNS_SUMMARY_TTL:-5}"
 	SS_NOCACHE="${OXIDNS_NO_SUMMARY_CACHE:-0}"
 	if [ "$SS_NOCACHE" != "1" ] && [ -f "$SS_CACHE" ] && [ ! -L "$SS_CACHE" ]; then
@@ -1837,11 +1868,8 @@ emit_stats_summary() {
 		# The core's /stats/plugins endpoint enforces since_ms/until_ms
 		# (required, since < until, span <= 24h). Calling it without a window
 		# returns HTTP 400, which metrics_core_http reports as api_unavailable.
-		# Use the same 24h default window as the dashboard's makeRangeState().
-		SS_NOW_MS=$(( $(date +%s) * 1000 ))
-		SS_SINCE_MS=$(( SS_NOW_MS - 86400000 ))
 		metrics_core_get "/api/plugins/recorder_main/stats/plugins" \
-			"since_ms=$SS_SINCE_MS&until_ms=$SS_NOW_MS" || return 1
+			"since_ms=$SS_SINCE&until_ms=$SS_UNTIL" || return 1
 		SS_STATS="$METRICS_BODY_FILE"; [ -z "$SS_CLEANUP" ] || [ "$SS_CLEANUP" = "$SS_STATS" ] || SS_CLEANUP="$SS_CLEANUP $METRICS_BODY_FILE"
 	fi
 	SS_CFG="${OXIDNS_FIXTURE_CONFIG:-${CONFIG_PATH:-/etc/oxidns/config.yaml}}"

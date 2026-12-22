@@ -30,12 +30,14 @@
 var callSnapshot = rpc.declare({
 	object: 'luci.oxidns', method: 'metrics_snapshot', params: [], expect: { '': {} }
 });
-/* P3-4: server-side口径 summary (cache folding + region shares). When the
- * backend provides a valid document the browser renders those two口径 from
- * it instead of re-parsing Prometheus on every client; otherwise load()
- * leaves data.summary unset and the local functions below are the fallback. */
+/* P3-4: server-side口径 summary (cache folding + region shares). The browser
+ * passes the selected window so the server aggregates /stats/plugins over the
+ * exact same range as the other overview panels. When the backend provides a
+ * valid document the browser renders those口径 from it instead of re-parsing
+ * Prometheus on every client; otherwise load() leaves data.summary unset and
+ * the local functions below are the fallback. */
 var callSummary = rpc.declare({
-	object: 'luci.oxidns', method: 'stats_summary', params: [], expect: { '': {} }
+	object: 'luci.oxidns', method: 'stats_summary', params: ['since_ms', 'until_ms'], expect: { '': {} }
 });
 var callStats = rpc.declare({
 	object: 'luci.oxidns', method: 'recorder_stats',
@@ -405,16 +407,18 @@ function blockedCounts(metrics, stats, summary) {
 }
 
 /* Region aggregation over the same mutually-exclusive routing tags. Each
- * query lands in exactly one bucket, so abroad total + domestic total + other
- * total === total. Three readings are produced:
- *   1. each total as a count and as a share of the overall total;
+ * query lands in exactly one bucket. Three readings are produced:
+ *   1. each total as a count and as a share of the exclusive bucket sum
+ *      (abroad + cn + other), which is also the donut centre and the routing
+ *      bar denominator;
  *   2. within abroad / domestic, the cache vs. request split (both as a
  *      percentage of that total, summing to 100%);
  *   3. "other" = everything not abroad/domestic (blocked, security, local,
- *      internal, cache-internal), derived by subtraction so nothing is missed.
- * Domestic "request" includes both geosite-hit and dynamically-learned tags.
- * The superscript footnotes listing each total's contents are built in the
- * renderer, so callers only consume counts and percentages here. */
+ *      internal, cache-internal), derived by subtraction only when no explicit
+ *      other tags were reported.
+ * The recorder's query_total is sample-capped and can differ from the bucket
+ * sum, so it must not be mixed into the share denominator. Domestic "request"
+ * includes geosite-hit, dynamically-learned and Apple CN tags. */
 function regionShares(stats, total) {
 	var abroadCache = statTags(stats, CLASS_TAGS.abroadCache);
 	var abroadReq   = statTags(stats, CLASS_TAGS.abroadRequest);
@@ -429,11 +433,12 @@ function regionShares(stats, total) {
 	 * the observed tag hits. Sum the explicit buckets first and fall back to
 	 * subtraction only when the recorder did not report any class tag. */
 	var otherTotal  = otherTags || Math.max(0, total - abroadTotal - cnTotal);
+	var regionTotal = abroadTotal + cnTotal + otherTotal;
 
 	function split(cache, req, t) {
 		return {
 			cache: cache, req: req, total: t,
-			share: total ? t / total * 100 : 0,
+			share: regionTotal ? t / regionTotal * 100 : 0,
 			cachePct: t ? cache / t * 100 : 0,
 			reqPct: t ? req / t * 100 : 0
 		};
@@ -443,10 +448,10 @@ function regionShares(stats, total) {
 	cn.geoReq = statTag(stats, 'log_cn_geo_req');
 	cn.learnedReq = statTag(stats, 'log_cn_learned_req');
 	return {
-		total: total,
+		total: regionTotal,
 		abroad: abroad,
 		cn: cn,
-		other: { total: otherTotal, share: total ? otherTotal / total * 100 : 0 },
+		other: { total: otherTotal, share: regionTotal ? otherTotal / regionTotal * 100 : 0 },
 		found: {
 			cnCache: cnCache, cnRequest: cnReq,
 			abroadCache: abroadCache, abroadRequest: abroadReq, other: otherTags
@@ -963,13 +968,13 @@ function buildOverview(stats, metrics, system, latency, timeseries, extra) {
 	var sizeById = (extra && extra.cacheSizes) || null;
 	var proc = system.process || null;
 	var summary = (extra && extra.summary) || null;
-	var total = stats.query_total || 0;
+	var sampleTotal = stats.query_total || 0;
 	/* recorder query_total is sample-capped; the core Prometheus counter is the
-	 * real cumulative total. Keep the sample only for share computations. */
+	 * real cumulative total. Keep the sample only as a fallback for the KPI. */
 	var serverRequests = counterValue(summary, 'serverRequests', metricSum(metrics, 'server_request_total'));
 	var promQueryTotal = counterValue(summary, 'queryTotal', metricSum(metrics, 'query_total'));
-	var queryTotal = promQueryTotal || serverRequests || total;
-	var querySource = promQueryTotal ? _('Cumulative basis') : (serverRequests ? _('Service cumulative') : _('24h sample'));
+	var queryTotal = promQueryTotal || serverRequests || sampleTotal;
+	var querySource = promQueryTotal ? _('Cumulative basis') : (serverRequests ? _('Service cumulative') : _('Sample'));
 	var noWanted = statTag(stats.stats, 'log_no_wanted');
 	var blocked = blockedCounts(metrics, stats.stats, summary);
 	var blockAds = blocked.ads;
@@ -989,10 +994,14 @@ function buildOverview(stats, metrics, system, latency, timeseries, extra) {
 	var failureRate = tsTotal ? tsFailed / tsTotal * 100 : 0;
 
 	/* Six curated KPIs — the questions users actually ask first. */
+	var cumulativeQuery = !!(promQueryTotal || serverRequests);
 	var heroes = cardGrid([
-		card(_('Query total'), fmt(queryTotal), querySource + " " + _('· sample') + " " + fmt(total),
-			(promQueryTotal || serverRequests) ? _('Cumulative') : _('Sample'), 'badge-info'),
-		card(_('Cache hit'), pct(hitRate), fmt(hitFresh + hitStale) + ' / ' + fmt(lookup), 'fresh ' + fmt(hitFresh), 'badge-good'),
+		card(_('Query total'), fmt(queryTotal),
+			cumulativeQuery ? querySource : (querySource + ' · ' + fmt(sampleTotal)),
+			cumulativeQuery ? _('Cumulative') : _('Sample'), 'badge-info'),
+		card(_('Cache hit'), pct(hitRate),
+			_('Fresh') + ' ' + fmt(hitFresh) + ' · ' + _('Stale') + ' ' + fmt(hitStale) + ' / ' + _('Lookup') + ' ' + fmt(lookup),
+			_('Cumulative'), 'badge-good'),
 		card(_('Avg response'), avg.toFixed(1) + ' ms', 'P95 ' + fmt(latency.p95_ms || 0) + ' · max ' + fmt(latency.max_ms || 0), _('Selected range'), 'badge-info'),
 		card(_('Total blocked'), fmt(blockAds + blockSec), _('Ads') + " " + fmt(blockAds) + " " + _('· Security') + " " + fmt(blockSec), _('Normal traffic'), 'badge-neutral'),
 		card(_('Failure rate'), pct(failureRate), fmt(tsFailed) + ' / ' + fmt(tsTotal) + "  " + _('time-bucket samples'), tsFailed ? _('Has failures') : _('Normal'), tsFailed ? 'badge-warn' : 'badge-good'),
@@ -1010,21 +1019,25 @@ function buildOverview(stats, metrics, system, latency, timeseries, extra) {
 		Array.isArray(summary.tiers) && summary.tiers.length > 0 &&
 		summary.region && typeof summary.region === 'object';
 	var rawTiers = tierMetrics(metrics, cacheTags, sizeById);
-	var region = summaryOk ? summary.region : regionShares(stats.stats, total);
+	var region = summaryOk ? summary.region : regionShares(stats.stats, sampleTotal);
 	var tiers = summaryOk ? summary.tiers : logicalTiers(rawTiers);
+	/* One denominator for the donut centre, the routing bar and all shares:
+	 * the exclusive region bucket sum (server and local fallback agree). */
+	var total = region.total;
 
-	/* ── folded deep-dive: everything that used to crowd the first screen ── */
+	/* ── always-visible deep-dive: details below the first screen ── */
 	var observation = E('div', { 'class': 'ox-observed' }, [
 		card(_('Missing wanted answer'), fmt(noWanted), (total ? pct(noWanted / total * 100) : '0%') + ' · CNAME / NODATA', _('Non-failure'), 'badge-warn'),
 		card(_('Outbound-to-CN'), fmt(outbound), _('Abroad IP in geoip:cn, re-queried'), _('Extra observations'), 'badge-neutral'),
 		card(_('Blocked queries'), fmt(blockAds + blockSec), _('Blocked queries, not unique domains'), _('Normal traffic'), 'badge-neutral')
 	]);
 
+	/* The routing bar uses only the selected window's recorder tags. The
+	 * Prometheus blackhole counter is cumulative and must never be subtracted
+	 * from a windowed sample to fabricate an extra "Block" slice. */
 	var routingRows = ROUTING.map(function(r) {
 		return { name: r.name, count: statTag(stats.stats, r.tag), color: r.color };
 	}).filter(function(r) { return r.count > 0; });
-	if (blocked.total > blocked.recorded)
-		routingRows.push({ name: _('Block'), count: blocked.total - blocked.recorded, color: 9 });
 	routingRows.sort(function(a, b) { return b.count - a.count; });
 	var bar = E('div', { 'class': 'stack-bar' });
 	var legend = E('div', { 'class': 'stack-legend' });
@@ -1094,18 +1107,17 @@ function buildOverview(stats, metrics, system, latency, timeseries, extra) {
 		splits, footnotes
 	]);
 
-	var deep = E('details', { 'class': 'ox-details' }, [
-		E('summary', {}, [
-			E('svg', { 'class': 'ox-chev', 'width': '13', 'height': '13', 'viewBox': '0 0 24 24',
-				'fill': 'none', 'stroke': 'currentColor', 'stroke-width': '2' },
-				E('path', { 'd': 'm9 18 6-6-6-6' })),
+	/* Deep observations are always visible: no collapsible <details> wrapper. */
+	var deep = E('div', { 'class': 'ox-details' }, [
+		E('div', { 'class': 'ox-details-head' }, [
 			document.createTextNode(_('Deep observations')),
 			E('span', { 'class': 'metric-note' }, _('Routing composition - upstream - cache - health - special observations'))
 		]),
 		E('div', { 'class': 'ox-details-body' }, [
 			observation,
 			chartPanel(_('Routing share (exclusive)'), E('div', {}, [bar, legend, regionBox]),
-				_('Extra observations excluded from share: missing wanted answer') + " " + fmt(noWanted) + " " + _('/ outbound-to-CN') + " " + fmt(outbound)),
+				_('Extra observations excluded from share: missing wanted answer') + " " + fmt(noWanted) + " " + _('/ outbound-to-CN') + " " + fmt(outbound) +
+				(blocked.total > blocked.recorded ? ' · ' + _('Cumulative blocks (not in window share)') + ' ' + fmt(blocked.total) : '')),
 			buildRatioCharts(region, tiers),
 			buildRatioMatrix(region, tiers),
 			/* Wide card grids get the full width so four cache instances and
@@ -1537,7 +1549,7 @@ function buildHealth(metrics, summary) {
 			cell(_('In-flight requests'), counterValue(summary, 'inflight', metricSum(metrics, 'query_inflight')))
 		]),
 		E('div', { 'class': 'metric-note' },
-			_('Blocks are normal traffic and are not highlighted; this area only alerts on non-zero upstream error/timeout and query errors.'))
+			_('Counters are cumulative since core start (in-flight is a live gauge); blocks are normal traffic and are not highlighted.'))
 	]);
 }
 
@@ -2512,12 +2524,13 @@ return view.extend({
 	load: function() {
 		var errors = [];
 		var data = { errors: errors, rangeState: makeRangeState(), cacheTag: 'cache_main', cacheTags: ['cache_main'] };
+		var range = data.rangeState.get();
 		return Promise.all([
-			fetchRange(data, data.rangeState.get(), errors),
+			fetchRange(data, range, errors),
 			settled(callSnapshot({}), 'metrics', errors),
 			settled(callStatus(), 'status', errors),
 			settled(callConfigRead(), 'config', errors),
-			settled(callSummary({}), 'stats_summary', errors)
+			settled(callSummary(range.since, range.until), 'stats_summary', errors)
 		]).then(function(r) {
 			data.metrics = parsePrometheusReply(r[1]);
 			/* P3-4/O6: stats_summary is one JSON document, not an encoded
@@ -2559,10 +2572,11 @@ return view.extend({
 		function refreshRange() {
 			var token = ++rangeSeq;
 			var errors = [];
+			var range = data.rangeState.get();
 			Promise.all([
-				fetchRange(data, data.rangeState.get(), errors),
+				fetchRange(data, range, errors),
 				settled(callSnapshot({}), 'metrics', errors),
-				settled(callSummary({}), 'stats_summary', errors)
+				settled(callSummary(range.since, range.until), 'stats_summary', errors)
 			]).then(function(r) {
 				if (token !== rangeSeq) return; /* a newer range superseded this one */
 				if (r[1]) data.metrics = parsePrometheusReply(r[1]);
