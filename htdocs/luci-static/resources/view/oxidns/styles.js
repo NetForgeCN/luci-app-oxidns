@@ -295,7 +295,10 @@ var STYLES_CSS = [
 	'.oxidns-ui .oxidns-cp__panel--side .btn{width:100%;margin-top:4px}',
 	'.oxidns-ui .oxidns-cp__meta{margin:16px 0 0;font-size:10.5px;line-height:1.55;color:var(--ox-faint)}',
 	'.oxidns-ui .oxidns-cp__status{min-height:1.4em;margin-top:16px;font-size:12px}',
-	'.oxidns-ui .oxidns-cp-modal-backdrop{position:fixed;inset:0;z-index:9999;background:rgba(4,8,16,.72);' +
+	/* The backdrop is appended to document.body and carries both classes on
+	 * the same element, so it must match a compound selector, not a descendant
+	 * one; otherwise fixed positioning / centering / backdrop never apply. */
+	'.oxidns-ui.oxidns-cp-modal-backdrop{position:fixed;inset:0;z-index:9999;background:rgba(4,8,16,.72);' +
 		'display:flex;align-items:center;justify-content:center;padding:2vh 2vw}',
 	'.oxidns-ui .oxidns-cp-modal{width:min(76rem,100%);max-height:94vh;display:flex;flex-direction:column;' +
 		'background:var(--ox-surface);color:var(--ox-ink);border:1px solid var(--ox-line);border-radius:10px;' +
@@ -442,7 +445,7 @@ var STYLES_CSS = [
 		'.oxidns-ui .all-metrics-search{max-width:100%}' +
 		'.oxidns-ui .domain-filters{align-items:stretch}' +
 		'.oxidns-ui .domain-filter{flex:1 1 100%}' +
-		'.oxidns-ui .oxidns-cp-modal-backdrop{padding:0}' +
+		'.oxidns-ui.oxidns-cp-modal-backdrop{padding:0}' +
 		'.oxidns-ui .oxidns-cp-modal{width:100%;height:100vh;max-height:100vh;border:0;border-radius:0}' +
 		'.oxidns-ui .oxidns-cp-modal__kv,.oxidns-ui .oxidns-kv{grid-template-columns:1fr;gap:.1rem}}',
 	'@media (prefers-reduced-motion:reduce){.oxidns-ui *{transition:none!important;animation:none!important}}'

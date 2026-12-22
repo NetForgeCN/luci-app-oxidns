@@ -929,10 +929,11 @@ function openProbeDetail(title, subtitle, content, trigger) {
 	]);
 
 	/* The backdrop is appended to document.body, outside the view root that
-	 * carries .oxidns-ui. Every probe-detail style is scoped under `.oxidns-ui
-	 * .oxidns-cp-modal__*`, so without this class the dialog renders as bare
-	 * key/value text with no grid, spacing or colours. Carry the scope class on
-	 * the modal root itself so the tokens and rules apply wherever it is mounted. */
+	 * carries .oxidns-ui. Both classes live on this same element, so the
+	 * backdrop rule in styles.js must be the compound selector
+	 * `.oxidns-ui.oxidns-cp-modal-backdrop` for position:fixed/centering to
+	 * apply, while its .oxidns-ui class scopes the descendant
+	 * `.oxidns-cp-modal__*` rules and design tokens inside the dialog. */
 	var backdrop = E('div', {
 		'class': 'oxidns-ui oxidns-cp-modal-backdrop',
 		'click': function(ev) {

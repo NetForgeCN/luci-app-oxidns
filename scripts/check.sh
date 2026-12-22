@@ -328,11 +328,24 @@ else
 	echo "skip visual-render-check (needs puppeteer + LUCI_TREE)"
 fi
 # Probe-detail dialogs are appended to document.body, outside the view root.
-# The backdrop must carry the .oxidns-ui scope class or every .oxidns-cp-modal__*
-# rule drops out and the two detail pages render as unstyled text.
+# The backdrop carries .oxidns-ui and .oxidns-cp-modal-backdrop on the SAME
+# node: its own rule must be a compound selector (descendant selector never
+# matches and leaves the dialog inline at the bottom of the page instead of a
+# centered fixed overlay), and .oxidns-ui scopes the descendant modal rules.
 grep -q "'class': 'oxidns-ui oxidns-cp-modal-backdrop'" \
 	htdocs/luci-static/resources/view/oxidns/logs.js || \
 	{ echo "probe detail backdrop lost its .oxidns-ui scope" >&2; exit 1; }
+grep -qF '.oxidns-ui.oxidns-cp-modal-backdrop{position:fixed;inset:0;' \
+	htdocs/luci-static/resources/view/oxidns/styles.js || \
+	{ echo "probe detail backdrop lost its fixed overlay rule" >&2; exit 1; }
+grep -qF '.oxidns-ui.oxidns-cp-modal-backdrop{padding:0}' \
+	htdocs/luci-static/resources/view/oxidns/styles.js || \
+	{ echo "probe detail backdrop lost its mobile padding rule" >&2; exit 1; }
+if grep -qF '.oxidns-ui .oxidns-cp-modal-backdrop{' \
+	htdocs/luci-static/resources/view/oxidns/styles.js; then
+	echo "probe detail backdrop rule must be compound (.oxidns-ui.oxidns-cp-modal-backdrop), not descendant" >&2
+	exit 1
+fi
 grep -q '"credentials_status"' root/usr/share/rpcd/acl.d/luci-app-oxidns.json
 grep -q '"credentials_set"' root/usr/share/rpcd/acl.d/luci-app-oxidns.json
 # Legacy UCI credential migration and the incoherent "remove credentials"
