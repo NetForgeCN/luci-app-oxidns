@@ -108,6 +108,12 @@ INTERVAL="$(sanitize_wk_int "$INTERVAL" 300 5 86400)"
 HEAT_HISTORY_DAYS="$(sanitize_wk_int "$HEAT_HISTORY_DAYS" 30 1 3650)"
 [ "$HEAT_HISTORY_DAYS" -ge "$PROMOTE_HOT_DAYS" ] || HEAT_HISTORY_DAYS="$PROMOTE_HOT_DAYS"
 PREFLUSH_TTL_FRAC="$(sanitize_wk_int "$PREFLUSH_TTL_FRAC" 80 1 99)"
+# Cold-hole guard (audit fix): after a preflush delete, a dig that fails on
+# every retry leaves the entry deleted until the next cycle re-resolves it.
+# 3 attempts with a 1s backoff covers transient upstream blips; survivors are
+# counted as cold_hole in metrics.json instead of disappearing silently.
+PREFLUSH_DIG_TRIES="${WK_PREFLUSH_TRIES:-3}"
+PREFLUSH_DIG_TRIES="$(sanitize_wk_int "$PREFLUSH_DIG_TRIES" 3 1 5)"
 case "$LISTENER_PORT" in ''|*[!0-9]*) LISTENER_PORT="" ;; esac
 if [ -n "$LISTENER_PORT" ]; then
 	[ "$LISTENER_PORT" -ge 1 ] && [ "$LISTENER_PORT" -le 65535 ] || LISTENER_PORT=""
@@ -1224,13 +1230,28 @@ warm_active() {
 				qidx=$((qidx + 1))
 				# preflush: delete the near-expired entry first so the dig re-resolves.
 				# If the delete fails, skip. If the delete succeeded but the dig
-				# fails, retry once: leaving a deleted entry unrefilled is a cold hole.
+				# fails, retry up to PREFLUSH_DIG_TRIES times: leaving a deleted
+				# entry unrefilled is a cold hole — the next cycle only refills it
+				# after re-planning, and a lazy-expired name serves stale or
+				# nothing in between. Survivors are counted as cold_hole.
 				if [ "$action" = "preflush" ]; then
 					api_delete_entry "$id" || continue
-					if ! keeper_dig "$qtype" "$name"; then
-						log "preflush dig failed, retry once: $name $qtype"
-						keeper_dig "$qtype" "$name" || continue
-					fi
+					dig_ok=0
+					dig_try=0
+					until [ "$dig_ok" = 1 ]; do
+						if keeper_dig "$qtype" "$name"; then
+							dig_ok=1
+							continue
+						fi
+						dig_try=$((dig_try + 1))
+						if [ "$dig_try" -ge "$PREFLUSH_DIG_TRIES" ]; then
+							log "preflush dig failed after $dig_try tries, cold hole: $name $qtype"
+							: > "$WORK/out/hole.$w.$qidx"
+							break
+						fi
+						sleep 1
+					done
+					[ "$dig_ok" = 1 ] || continue  # hole: not counted as warmed; next cycle replans it
 					: > "$WORK/out/preok.$w.$qidx"
 				else
 					keeper_dig "$qtype" "$name" || continue
@@ -1243,10 +1264,12 @@ warm_active() {
 	wait
 	ok="$(find "$WORK/out" -name 'ok.*' 2>/dev/null | wc -l | tr -d ' ')"
 	pre_done="$(find "$WORK/out" -name 'preok.*' 2>/dev/null | wc -l | tr -d ' ')"
-	log "warmed $ok/$total queries (port=$port, preflush planned=${pre_plan:-0} done=${pre_done:-0})"
-	write_state "$METRICS_FILE" "$(printf '{"ok":%s,"total":%s,"health":"%s","active":%s,"preflush":%s,"preflush_planned":%s,"stage":"warm","reason":"","ts":%s}' \
+	cold_hole="$(find "$WORK/out" -name 'hole.*' 2>/dev/null | wc -l | tr -d ' ')"
+	[ "${cold_hole:-0}" -gt 0 ] && log "warning: $cold_hole preflush entries left as cold holes this cycle"
+	log "warmed $ok/$total queries (port=$port, preflush planned=${pre_plan:-0} done=${pre_done:-0} holes=${cold_hole:-0})"
+	write_state "$METRICS_FILE" "$(printf '{"ok":%s,"total":%s,"health":"%s","active":%s,"preflush":%s,"preflush_planned":%s,"cold_hole":%s,"stage":"warm","reason":"","ts":%s}' \
 		"${ok:-0}" "${total:-0}" "$(cat "$HEALTH_FILE" 2>/dev/null || printf DOWN)" \
-		"$(wc -l < "$ACTIVE_FILE" | tr -d '[:space:]')" "${pre_done:-0}" "${pre_plan:-0}" \
+		"$(wc -l < "$ACTIVE_FILE" | tr -d '[:space:]')" "${pre_done:-0}" "${pre_plan:-0}" "${cold_hole:-0}" \
 		"$(date +%s 2>/dev/null || printf 0)")" || true
 	api_cleanup
 	rm -rf "$WORK" 2>/dev/null || true

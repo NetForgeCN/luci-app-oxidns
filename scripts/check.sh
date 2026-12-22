@@ -1459,8 +1459,15 @@ grep -q 'load_cache_state()' "$WK" || { echo "warm keeper: load_cache_state miss
 grep -q 'plan_refresh()' "$WK" || { echo "warm keeper: plan_refresh missing" >&2; exit 1; }
 grep -q 'observe_expiry()' "$WK" || { echo "warm keeper: observe_expiry missing" >&2; exit 1; }
 grep -q 'api_delete_entry()' "$WK" || { echo "warm keeper: api_delete_entry missing" >&2; exit 1; }
-grep -qF 'preflush dig failed, retry once' "$WK" || \
-	{ echo "warm keeper: preflush must retry after a successful delete when dig fails" >&2; exit 1; }
+# Cold-hole guard: retries with a configurable try count, hole marker, metric.
+grep -q 'PREFLUSH_DIG_TRIES' "$WK" || \
+	{ echo "warm keeper: preflush retry try-count missing" >&2; exit 1; }
+grep -qF 'cold hole' "$WK" || \
+	{ echo "warm keeper: preflush must log cold holes" >&2; exit 1; }
+grep -qF '"cold_hole":%s' "$WK" || \
+	{ echo "warm keeper: metrics.json must carry cold_hole" >&2; exit 1; }
+grep -qF 'hole.$w.$qidx' "$WK" || \
+	{ echo "warm keeper: preflush hole marker missing" >&2; exit 1; }
 # preflush DELETE needs the same auth context as the cache snapshot; a cleanup
 # inside load_cache_state() made every real preflush fail silently.
 grep -qF '[ -n "$CURL_AUTH_FILE" ] && return 0' "$WK" || \
