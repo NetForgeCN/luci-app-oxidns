@@ -8,7 +8,25 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
+msgid "%s of %s planned"
+msgstr ""
+
+msgid "%s of %s queries"
+msgstr ""
+
 msgid "- running"
+msgstr ""
+
+msgid "Cache entries refilled before expiry"
+msgstr ""
+
+msgid "DNS replies (answered)"
+msgstr ""
+
+msgid "Last warm pass time"
+msgstr ""
+
+msgid "Prewarm completed: answered %s/%s queries via %s (DNS replies counted; cache refill is not guaranteed)."
 msgstr ""
 
 msgid "domains - sampled"
@@ -123,9 +141,6 @@ msgid "%d lines"
 msgstr ""
 
 msgid "%d of %d lines"
-msgstr ""
-
-msgid "%s of %s queries, %s refreshed before expiry, at %s"
 msgstr ""
 
 msgid "%s pipeline mismatches"
@@ -1040,9 +1055,6 @@ msgstr ""
 msgid "Last cycle"
 msgstr ""
 
-msgid "Last warm pass"
-msgstr ""
-
 msgid "Latency"
 msgstr ""
 
@@ -1374,9 +1386,6 @@ msgid "Prewarm"
 msgstr ""
 
 msgid "Prewarm completed."
-msgstr ""
-
-msgid "Prewarm completed: answered %s/%s queries via %s."
 msgstr ""
 
 msgid "Prewarm failed"

@@ -10,8 +10,26 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=1; plural=0;\n"
 
+msgid "%s of %s planned"
+msgstr "%s / %s（计划）"
+
+msgid "%s of %s queries"
+msgstr "%s / %s 个查询"
+
 msgid "- running"
 msgstr "· 运行中"
+
+msgid "Cache entries refilled before expiry"
+msgstr "到期前回填的缓存条目"
+
+msgid "DNS replies (answered)"
+msgstr "DNS 应答数（answered）"
+
+msgid "Last warm pass time"
+msgstr "上次预热时间"
+
+msgid "Prewarm completed: answered %s/%s queries via %s (DNS replies counted; cache refill is not guaranteed)."
+msgstr "预热完成：应答 %s/%s 个查询（协议 %s；仅统计 DNS 应答，不保证缓存已回填）。"
 
 msgid "domains - sampled"
 msgstr "个域名 · 采样"
@@ -126,9 +144,6 @@ msgstr "%d 行"
 
 msgid "%d of %d lines"
 msgstr "%d / %d 行"
-
-msgid "%s of %s queries, %s refreshed before expiry, at %s"
-msgstr "%s / %s 次查询，%s 次到期前刷新，时间 %s"
 
 msgid "%s pipeline mismatches"
 msgstr "%s 次管线响应错配"
@@ -1042,9 +1057,6 @@ msgstr "上次冷域名检查"
 msgid "Last cycle"
 msgstr "上一轮"
 
-msgid "Last warm pass"
-msgstr "上次预热"
-
 msgid "Latency"
 msgstr "耗时"
 
@@ -1377,9 +1389,6 @@ msgstr "预热"
 
 msgid "Prewarm completed."
 msgstr "预热完成。"
-
-msgid "Prewarm completed: answered %s/%s queries via %s."
-msgstr "预热完成：应答 %s/%s 个查询（协议 %s）。"
 
 msgid "Prewarm failed"
 msgstr "预热失败"
