@@ -19,7 +19,7 @@
 | DNS 劫持 | `Configuration -> DNS Hijack` 一键把 LAN 53 端口重定向到本机 OxiDNS，IPv4/IPv6 全覆盖 | 局域网设备无需改 DNS 即可走 OxiDNS，能看到真实客户端 IP |
 | CodeMirror 编辑器 | 配置页用 YAML 语法高亮编辑器，带行号、内部滚动 | 编辑长配置不跳屏，改配置更直观 |
 | Geo 数据由核心托管 | 配置里的 `download` + `cron` 负责下载与重载，LuCI 不再提供 Geo 页 | 少一个手工入口，也少一个会写同一批文件的后端 |
-| API 凭据托管 | 用户名与密码存 `0600` 凭据文件，脚本注入 `${OXIDNS_API_USER}` / `${OXIDNS_API_PASS}` | UCI 与 YAML 都不放明文；旧版 UCI 密码仅作兼容回退，需手动改由凭据文件提供 |
+| 内置 WebUI 凭据托管 | 用户名与密码存 `0600` 凭据文件，脚本注入 `${OXIDNS_API_USER}` / `${OXIDNS_API_PASS}` | UCI 与 YAML 都不放明文；v0.3.2 起彻底移除旧版 UCI 密码回退，凭据文件是唯一来源 |
 | 升级自愈 | 内核、WebUI、配置和规则在 sysupgrade 后自动恢复 | 保留配置升级固件后，重装一次插件即可恢复服务 |
 
 ## 页面一览
@@ -86,7 +86,7 @@ Geo 数据不需要在固件里 pin：核心的 `download` 插件每天 03:00 �
 ## 快速开始
 
 1. 按下面的“构建与安装”把插件装进固件或路由器。
-2. 打开 `Services -> OxiDNS -> Configuration -> Settings` 子标签的 `API credentials`，点 `Generate credentials`，立即复制（弹窗带“Copy credentials”按钮，直接关闭会提示凭据已作废）并保存。凭据写入 `/etc/oxidns/api-auth.env`（权限 `0600`），不会写入 UCI；保存/清除成功后会自动重启正在运行的 OxiDNS 核心，使新凭据立即生效，重启结果在状态栏显示（`core_restart`）。旧版写入 UCI 的明文密码仅作兼容回退，不会再提供迁移入口，请手动改用凭据文件并清空 UCI `api_pass`。
+2. 打开 `Services -> OxiDNS -> Configuration -> Settings` 子标签的 `WebUI credentials`，点 `Generate credentials`，立即复制（弹窗带“Copy credentials”按钮，直接关闭会提示凭据已作废）并保存。这组凭据是**内置 OxiDNS WebUI 与管理 API 的 Basic Auth 口令**，与 LuCI 登录密码（由 OpenWrt 管理）无关。凭据写入 `/etc/oxidns/api-auth.env`（权限 `0600`），不会写入 UCI；保存/轮换成功后会自动重启正在运行的 OxiDNS 核心，使新凭据立即生效，重启结果在状态栏显示（`core_restart`）。v0.3.2 起不再兼容旧版 UCI 明文密码；`Rotate credentials` 会生成全新凭据并立即作废旧凭据，随后弹窗显示新值。
 3. 在 `Configuration -> 配置文件` 子标签按需编辑 `config.yaml`：`Validate` 只校验编辑器内容，`Save` 只写盘（运行中的内核仍用旧配置），`Save & Restart` 写盘并应用（优先走内核 `/api/reload` 原地重载，不断流；仅当 API 不可用时回退到完整重启），`Reload from device` 用设备当前文件覆盖编辑器（有本地修改时会先确认）。若文件在页面打开后被别处改动，冲突弹窗可用“从设备重新加载”放弃本地修改，或用“重新加载并重试”刷新基准后把编辑器内容覆盖写回。写盘使用同目录临时文件 + `mv` 原子替换并持有配置写锁（`/tmp/luci-oxidns/config-operation.lock` 与 init 自愈共用）；冲突令牌是 `mtime-size-sha256` 指纹而不是秒级 mtime；`Validate`/`Save` 统一限制 256 KiB；每次保存前自动备份，仅保留最近 10 份。配置里使用 `${OXIDNS_API_USER}` / `${OXIDNS_API_PASS}` 引用凭据；用户名写法与密码完全一致：
    ```yaml
    api:
@@ -96,7 +96,7 @@ Geo 数据不需要在固件里 pin：核心的 `download` 插件每天 03:00 �
          username: "${OXIDNS_API_USER}"
          password: "${OXIDNS_API_PASS}"
    ```
-   启动时若凭据文件缺失、权限不安全或只剩账号/密码中的一项，`/etc/init.d/oxidns` 会自动生成一对新凭据再启动核心；随后到 `Settings -> API credentials -> View credentials` 查看。自动生成覆盖 “完全缺失” 和 “半套文件”，但不会覆盖任何完整且权限安全的凭据对。
+   启动时若凭据文件缺失、权限不安全或只剩账号/密码中的一项，`/etc/init.d/oxidns` 会自动生成一对新凭据再启动核心；随后到 `Settings -> WebUI credentials -> View credentials` 查看。自动生成覆盖 “完全缺失” 和 “半套文件”，但不会覆盖任何完整且权限安全的凭据对。
 4. 打开 `Runtime`，启动服务并启用开机自启；页面上的诊断快捷入口可直达上游探测和凭据管理。
 5. 打开 `Configuration -> 预热` 子标签，确认目标地址与 `config.yaml` 中的监听一致，点 `Run now` 立即预热。
 6. 打开 `Diagnostics -> Core probe (full)`，用内核自身的 `oxidns probe upstream` 探测 `config.yaml` 中的全部上游（也可只填一个地址）：逐行给出串行基线 / 并发管线结论、上游解析 IP 与来源、**应答 IP**（多条自动折叠为 `+N`，点 `Details` 展开全部与 TTL）、RCODE、答案数、两阶段耗时和内核建议，并自动套用每个上游的 `dial_addr`、`bootstrap` 与填写的 `outbound` profile，DoQ / DoH3 同样覆盖。查询超时可选 2/5/10/20 秒，默认 5 秒（内核默认值）；`dial_addr` 钉住的 IP 超时后会自动去掉该 IP 重试一次，并在 `Details` 中明确标注回退，避免把失效的钉 IP 误报为上游故障。核心的完整 JSON 报告（target / query / serial / pipeline / results / errors / recommendation）原样透传，`Details` 分节展示全部计数、逐条查询记录和原始报告。下方原有的 `Upstream probe` 保留 dig 路线：UDP/TCP/DoT/DoH 取回应答、TTL 与耗时，DoQ/DoH3 与本机解析失败的域名再交给内核复核；它的 `Details` 展示完整 dig 输出与解析字段。
@@ -259,7 +259,7 @@ git clone https://github.com/NetForgeCN/luci-app-oxidns.git
 cd luci-app-oxidns
 
 # 只打插件，内核到页面安装；版本号默认读取根目录 Makefile
-./scripts/build-luci-package.sh 0.3.1 dist
+./scripts/build-luci-package.sh 0.3.2 dist
 
 # 内置内核（按路由器架构选 release 资产），先下载再校验
 curl -fL -O https://github.com/svenshi/oxidns/releases/download/v1.7.1/oxidns-x86_64-unknown-linux-musl.tar.gz
@@ -267,7 +267,7 @@ cat > sha256sums.txt <<'EOF'
 6c82984e477d70d0c9259a6c7997496e248c78a384b2b7585908bba7f4af854c  oxidns-x86_64-unknown-linux-musl.tar.gz
 EOF
 sha256sum -c sha256sums.txt
-./scripts/build-luci-package.sh 0.3.1 dist-embedded \
+./scripts/build-luci-package.sh 0.3.2 dist-embedded \
 	oxidns-x86_64-unknown-linux-musl.tar.gz \
 	6c82984e477d70d0c9259a6c7997496e248c78a384b2b7585908bba7f4af854c
 ```
@@ -300,7 +300,7 @@ apk add --allow-untrusted ./luci-app-oxidns_*.apk ./luci-i18n-oxidns-zh-cn_*.apk
 
 ```sh
 # 1) 打 vX.Y.Z tag（版本号必须与根目录 Makefile 的 PKG_VERSION 一致）
-git tag v0.3.1 && git push origin v0.3.1
+git tag v0.3.2 && git push origin v0.3.2
 
 # 2) 或在 Actions 页面手动触发 “Standalone release”，填写与 Makefile 一致的版本号
 ```

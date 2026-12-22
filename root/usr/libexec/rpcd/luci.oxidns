@@ -169,7 +169,7 @@ case "${1:-}" in
 		printf '"credentials_generate":{},'
 		printf '"credentials_set":{"username":"string","password":"string"},'
 		printf '"credentials_reveal":{},'
-		printf '"credentials_clear":{},'
+		printf '"credentials_rotate":{},'
 		printf '"upstream_probe":{"qname":"string","qtype":"string"},'
 		printf '"core_probe":{"qname":"string","qtype":"string","addr":"string","dial_addr":"string","bootstrap":"string","outbound":"string","timeout":"string","limit":"number"},'
 		printf '"metrics_snapshot":{},'
@@ -276,8 +276,8 @@ case "${1:-}" in
 			credentials_reveal)
 				emit_credentials_reveal
 				;;
-			credentials_clear)
-				emit_credentials_clear
+			credentials_rotate)
+				emit_credentials_rotate
 				;;
 			upstream_probe)
 				emit_upstream_probe

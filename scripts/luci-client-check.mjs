@@ -1140,7 +1140,16 @@ SUMMARY_FIXTURE = { ok: true, ts: 1,
 		abroad: { cache: 2000, req: 1000, total: 3000, share: 70.7, cachePct: 66.7, reqPct: 33.3 },
 		cn: { cache: 1000, req: 242, total: 1242, share: 29.3, cachePct: 80.5, reqPct: 19.5, geoReq: 242, learnedReq: 0 },
 		other: { total: 0, share: 0 },
-		found: { cnCache: 1000, cnRequest: 242, abroadCache: 2000, abroadRequest: 1000, other: 0 } } };
+		found: { cnCache: 1000, cnRequest: 242, abroadCache: 2000, abroadRequest: 1000, other: 0 } },
+	counters: {
+		totals: { serverRequests: 0, queryTotal: 777777, lookup: 4242, hitFresh: 4000, hitStale: 0,
+			forwardQuery: 5555, incompleteAlias: 0, expired: 0, insert: 0, entries: 4096,
+			lazyStarted: 0, lazySuccess: 0, hostsHit: 0, hostsMiss: 0, reverseEntries: 0,
+			queryError: 0, serverFailed: 0, forwardError: 0, forwardTimeout: 0,
+			blackhole: 8895, reloadError: 0, cronError: 0, inflight: 0 },
+		blocked: { ads: 8888, sec: 7, total: 8895, recorded: 8895, prom: 0 },
+		upstreams: [ { name: 'mock-upstream', query: 5555, success: 5000,
+			error: 5, latencyCount: 5000, latencySumMs: 10000 } ] } };
 FOUR_TIER = false; THREE_TIER = false;   // single legacy cache locally; summary overrides it
 const sData = await metricsView.load();
 const sNode = metricsView.render(sData);
@@ -1152,6 +1161,11 @@ const sText = sHost.textContent;
 check('stats_summary: browser renders backend cache口径 (CN lookup 4242, Abroad 9999)',
 	sText.includes('4,242') && sText.includes('9,999'),
 	sText.slice(sText.indexOf('Cache statistics'), sText.indexOf('Cache statistics') + 400));
+// O6: the Counter / blocking / upstream panels must consume the same document
+// instead of recomputing口径 from PROM_TEXT.
+check('stats_summary: browser renders backend counters (777777 queries, 8895 blocked, mock upstream 5555)',
+	sText.includes('777,777') && sText.includes('8,895') && sText.includes('mock-upstream') && sText.includes('5,555'),
+	sText.slice(0, 500));
 SUMMARY_FIXTURE = null;
 
 const failed = results.filter(r => !r.ok);

@@ -208,9 +208,6 @@ msgstr "当前已配置 Token。输入新值可替换现有 Token。"
 msgid "API authentication failed"
 msgstr "API 鉴权失败"
 
-msgid "API credentials"
-msgstr "API 凭据"
-
 msgid "Abroad"
 msgstr "国外"
 
@@ -339,9 +336,6 @@ msgstr "平均延迟"
 
 msgid "Avg response"
 msgstr "平均响应"
-
-msgid "Basic Auth credentials are kept in a root-only file and injected into OxiDNS at runtime. They are never written to UCI."
-msgstr "Basic Auth 凭据保存在仅 root 可读的文件中，并在运行时注入 OxiDNS，不会写入 UCI。"
 
 msgid "Binary path"
 msgstr "二进制路径"
@@ -613,9 +607,6 @@ msgstr "无法刷新日志，请点击“刷新”重试。"
 msgid "Count"
 msgstr "次数"
 
-msgid "Credential file removed."
-msgstr "凭据文件已删除。"
-
 msgid "Credentials are configured"
 msgstr "凭据已配置"
 
@@ -883,9 +874,6 @@ msgstr "读取插件配置失败"
 msgid "Failed to remove the OxiDNS core."
 msgstr "删除 OxiDNS 内核失败。"
 
-msgid "Failed to remove the credential file."
-msgstr "删除凭据文件失败。"
-
 msgid "Failed to save prewarm settings"
 msgstr "保存预热设置失败"
 
@@ -1068,9 +1056,6 @@ msgstr "懒刷新 started / success"
 
 msgid "Leave empty to probe every upstream in config.yaml."
 msgstr "留空则探测 config.yaml 中的全部上游。"
-
-msgid "Legacy UCI value"
-msgstr "旧版 UCI 值"
 
 msgid "Listening (UDP + TCP)"
 msgstr "监听中（UDP + TCP）"
@@ -1549,17 +1534,11 @@ msgstr "删除内核"
 msgid "Remove OxiDNS Core"
 msgstr "删除 OxiDNS 内核"
 
-msgid "Remove credentials"
-msgstr "删除凭据"
-
 msgid "Remove from \""
 msgstr "从「"
 
 msgid "Remove the OxiDNS core binary and Web UI files."
 msgstr "删除 OxiDNS 内核二进制和 Web UI 文件。"
-
-msgid "Remove the credential file? OxiDNS will fail closed until new credentials are set."
-msgstr "删除凭据文件？在设置新凭据前 OxiDNS 将拒绝启动。"
 
 msgid "Removed"
 msgstr "已移除"
@@ -2591,3 +2570,24 @@ msgstr "国外缓存（合计）"
 
 msgid "Prewarm pool: long stale window, rebuilt daily"
 msgstr "预热专区：长陈旧窗口，每日全量重建"
+
+msgid "Cache hit rate"
+msgstr ""
+
+msgid "Failed to rotate the WebUI credentials."
+msgstr "轮换 WebUI 凭据失败。"
+
+msgid "Generate a new username and password for the built-in WebUI? The current pair stops working immediately."
+msgstr "为内置 WebUI 生成新的用户名和密码？当前凭据将立即失效。"
+
+msgid "Rotate credentials"
+msgstr "轮换凭据"
+
+msgid "These Basic Auth credentials protect the built-in OxiDNS WebUI and its management API. They are kept in a root-only file, never in UCI. The LuCI login password is managed by OpenWrt."
+msgstr "这些 Basic Auth 凭据用于保护 OxiDNS 内置 WebUI 及其管理 API。它们保存在仅 root 可读的文件中，不写入 UCI。LuCI 登录密码由 OpenWrt 管理。"
+
+msgid "WebUI credentials"
+msgstr "WebUI 凭据"
+
+msgid "WebUI credentials rotated."
+msgstr "WebUI 凭据已轮换。"

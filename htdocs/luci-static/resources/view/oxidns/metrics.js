@@ -17,8 +17,14 @@
  *
  * Two data channels are used:
  *   - recorder JSON stats  : query totals, latency, routing shares, domains
- *   - Prometheus text      : only the upstream/cache/server counters that
- *                            the recorder does not expose
+ *   - Prometheus text      : upstream/cache/server counters the recorder
+ *                            does not expose (also fetched by rpcd)
+ *
+ * Shared口径s are aggregated once in rpcd's `stats_summary` (5s cache) and
+ * consumed here as one JSON document: cache instance folding, region shares,
+ * cumulative counters, blocked ads/security split and per-upstream numbers.
+ * The local parsing functions remain as a fallback when the summary RPC is
+ * unavailable, so older backends still render correctly.
  */
 
 var callSnapshot = rpc.declare({
@@ -327,6 +333,27 @@ function metricLabelValues(metrics, name, labelKey) {
 	return Object.keys(seen);
 }
 
+/* O6: one JSON summary from rpcd carries every shared dashboard口径. The
+ * browser consumes it when present and keeps the local functions below as a
+ * fallback for an older backend or a failed summary call. */
+function summaryCounters(summary) {
+	if (!summary || summary.ok !== true || !summary.counters ||
+	    typeof summary.counters !== 'object')
+		return null;
+	return summary.counters;
+}
+function counterValue(summary, key, fallback) {
+	var totals = summaryCounters(summary);
+	var v = totals && totals.totals && totals.totals[key];
+	return (typeof v === 'number' && isFinite(v)) ? v : fallback;
+}
+function summaryFromReply(reply) {
+	if (!reply || reply.ok === false)
+		return null;
+	var doc = (typeof reply === 'object' && reply.body) ? parseBody(reply) : reply;
+	return (doc && doc.ok === true) ? doc : null;
+}
+
 /* v1.8 returns both `executed` (step events, may double-count a retry) and
  * `query_total` (distinct queries). Class buckets must be mutually exclusive,
  * so prefer the per-query count. Older cores only have `executed`. */
@@ -353,7 +380,10 @@ function statTags(stats, tags) {
  * blackhole counter keeps incrementing. Use the Prometheus counter to fill
  * only what the recorder does not report, and split ads vs. security by the
  * quick-setup tag, which embeds seq_blocked / seq_security_blocked. */
-function blockedCounts(metrics, stats) {
+function blockedCounts(metrics, stats, summary) {
+	var sc = summaryCounters(summary);
+	if (sc && sc.blocked && typeof sc.blocked.ads === 'number')
+		return sc.blocked;
 	var promAds = 0, promSec = 0, promTotal = 0;
 	(metrics.blackhole_block_total || []).forEach(function(r) {
 		var v = Number(r.value) || 0;
@@ -932,21 +962,22 @@ function buildOverview(stats, metrics, system, latency, timeseries, extra) {
 	var cacheTags = (extra && extra.cacheTags) || [];
 	var sizeById = (extra && extra.cacheSizes) || null;
 	var proc = system.process || null;
+	var summary = (extra && extra.summary) || null;
 	var total = stats.query_total || 0;
 	/* recorder query_total is sample-capped; the core Prometheus counter is the
 	 * real cumulative total. Keep the sample only for share computations. */
-	var serverRequests = metricSum(metrics, 'server_request_total');
-	var promQueryTotal = metricSum(metrics, 'query_total');
+	var serverRequests = counterValue(summary, 'serverRequests', metricSum(metrics, 'server_request_total'));
+	var promQueryTotal = counterValue(summary, 'queryTotal', metricSum(metrics, 'query_total'));
 	var queryTotal = promQueryTotal || serverRequests || total;
 	var querySource = promQueryTotal ? _('Cumulative basis') : (serverRequests ? _('Service cumulative') : _('24h sample'));
 	var noWanted = statTag(stats.stats, 'log_no_wanted');
-	var blocked = blockedCounts(metrics, stats.stats);
+	var blocked = blockedCounts(metrics, stats.stats, summary);
 	var blockAds = blocked.ads;
 	var blockSec = blocked.sec;
 	var outbound = statTag(stats.stats, 'log_outbound2cn');
-	var lookup = metricSum(metrics, 'cache_lookup_total');
-	var hitFresh = metricSum(metrics, 'cache_hit_total', 'kind', 'fresh');
-	var hitStale = metricSum(metrics, 'cache_hit_total', 'kind', 'stale');
+	var lookup = counterValue(summary, 'lookup', metricSum(metrics, 'cache_lookup_total'));
+	var hitFresh = counterValue(summary, 'hitFresh', metricSum(metrics, 'cache_hit_total', 'kind', 'fresh'));
+	var hitStale = counterValue(summary, 'hitStale', metricSum(metrics, 'cache_hit_total', 'kind', 'stale'));
 	var hitRate = lookup ? (hitFresh + hitStale) / lookup * 100 : 0;
 	var avg = latency.avg_ms || 0;
 	var tsPoints = timeseries && timeseries.points || [];
@@ -974,7 +1005,6 @@ function buildOverview(stats, metrics, system, latency, timeseries, extra) {
 	 * summary call, which keeps upgrades safe and is a per-口径 migration,
 	 * not a one-shot rewrite. rawTiers stay local: the diagnostics panel
 	 * needs the un-folded per-instance rows and that is not a shared口径. */
-	var summary = (extra && extra.summary) || null;
 	var summaryOk = summary && summary.ok === true &&
 		Array.isArray(summary.tiers) && summary.tiers.length > 0 &&
 		summary.region && typeof summary.region === 'object';
@@ -1078,10 +1108,10 @@ function buildOverview(stats, metrics, system, latency, timeseries, extra) {
 			buildRatioCharts(region, tiers),
 			buildRatioMatrix(region, tiers),
 			E('div', { 'class': 'metric-panels' }, [
-				buildUpstream(metrics),
+				buildUpstream(metrics, summary),
 				E('div', { 'class': 'metric-stack' }, [
-					buildTieredCacheCards(metrics, cacheTags, sizeById, tiers) || buildCache(metrics),
-					buildHealth(metrics)
+					buildTieredCacheCards(metrics, cacheTags, sizeById, tiers) || buildCache(metrics, summary),
+					buildHealth(metrics, summary)
 				])
 			]),
 			buildFetchDiagnostics(stats, region, rawTiers),
@@ -1102,16 +1132,27 @@ function buildOverview(stats, metrics, system, latency, timeseries, extra) {
 	]);
 }
 
-function buildUpstream(metrics) {
-	var names = metricLabelValues(metrics, 'forward_upstream_query_total', 'upstream');
-	var rows = names.map(function(u) {
-		var q = metricSum(metrics, 'forward_upstream_query_total', 'upstream', u);
-		var s = metricSum(metrics, 'forward_upstream_success_total', 'upstream', u);
-		var e = metricSum(metrics, 'forward_upstream_error_total', 'upstream', u);
-		var lc = metricSum(metrics, 'forward_upstream_latency_count', 'upstream', u);
-		var ls = metricSum(metrics, 'forward_upstream_latency_sum_ms', 'upstream', u);
-		return { name: u, q: q, s: s, rate: q ? s / q * 100 : 0, e: e, avg: lc ? ls / lc : 0 };
-	}).filter(function(r) { return r.q > 0; });
+function buildUpstream(metrics, summary) {
+	var sc = summaryCounters(summary);
+	var rows;
+	if (sc && Array.isArray(sc.upstreams)) {
+		rows = sc.upstreams.map(function(u) {
+			var q = Number(u.query) || 0, s = Number(u.success) || 0;
+			var lc = Number(u.latencyCount) || 0, ls = Number(u.latencySumMs) || 0;
+			return { name: u.name, q: q, s: s, rate: q ? s / q * 100 : 0,
+				e: Number(u.error) || 0, avg: lc ? ls / lc : 0 };
+		}).filter(function(r) { return r.q > 0; });
+	} else {
+		var names = metricLabelValues(metrics, 'forward_upstream_query_total', 'upstream');
+		rows = names.map(function(u) {
+			var q = metricSum(metrics, 'forward_upstream_query_total', 'upstream', u);
+			var s = metricSum(metrics, 'forward_upstream_success_total', 'upstream', u);
+			var e = metricSum(metrics, 'forward_upstream_error_total', 'upstream', u);
+			var lc = metricSum(metrics, 'forward_upstream_latency_count', 'upstream', u);
+			var ls = metricSum(metrics, 'forward_upstream_latency_sum_ms', 'upstream', u);
+			return { name: u, q: q, s: s, rate: q ? s / q * 100 : 0, e: e, avg: lc ? ls / lc : 0 };
+		}).filter(function(r) { return r.q > 0; });
+	}
 
 	var table = E('table', { 'class': 'table metric-table' });
 	table.appendChild(E('tr', {}, [
@@ -1128,8 +1169,9 @@ function buildUpstream(metrics) {
 			E('td', {}, fmt(Math.round(r.avg)) + ' ms'), E('td', {}, fmt(r.e))
 		]));
 	});
-	var totalQ = metricSum(metrics, 'forward_query_total');
-	var incomplete = metricSum(metrics, 'forward_incomplete_alias_selected_total');
+	var totalQ = counterValue(summary, 'forwardQuery', metricSum(metrics, 'forward_query_total'));
+	var incomplete = counterValue(summary, 'incompleteAlias',
+		metricSum(metrics, 'forward_incomplete_alias_selected_total'));
 	return E('div', {}, [
 		cardGrid([
 			card(_('Forwarded requests'), fmt(totalQ), _('Four instances combined'), 'consensus', 'badge-info'),
@@ -1142,18 +1184,27 @@ function buildUpstream(metrics) {
 	]);
 }
 
-function buildCache(metrics) {
-	var lookup = metricSum(metrics, 'cache_lookup_total');
-	var fresh = metricSum(metrics, 'cache_hit_total', 'kind', 'fresh');
-	var stale = metricSum(metrics, 'cache_hit_total', 'kind', 'stale');
+function buildCache(metrics, summary) {
+	var lookup = counterValue(summary, 'lookup', metricSum(metrics, 'cache_lookup_total'));
+	var fresh = counterValue(summary, 'hitFresh', metricSum(metrics, 'cache_hit_total', 'kind', 'fresh'));
+	var stale = counterValue(summary, 'hitStale', metricSum(metrics, 'cache_hit_total', 'kind', 'stale'));
+	var expired = counterValue(summary, 'expired', metricSum(metrics, 'cache_expired_total'));
+	var insert = counterValue(summary, 'insert', metricSum(metrics, 'cache_insert_total'));
+	var entries = counterValue(summary, 'entries', metricSum(metrics, 'cache_entry_count'));
+	var lazyStarted = counterValue(summary, 'lazyStarted',
+		metricSum(metrics, 'cache_lazy_refresh_total', 'result', 'started'));
+	var lazySuccess = counterValue(summary, 'lazySuccess',
+		metricSum(metrics, 'cache_lazy_refresh_total', 'result', 'success'));
+	var hostsHit = counterValue(summary, 'hostsHit', metricSum(metrics, 'hosts_hit_total'));
+	var hostsMiss = counterValue(summary, 'hostsMiss', metricSum(metrics, 'hosts_miss_total'));
+	var reverseEntries = counterValue(summary, 'reverseEntries',
+		metricSum(metrics, 'reverse_lookup_cache_entries'));
 	var rows = [
 		[_('Lookup / fresh / stale hits'), fmt(lookup) + ' / ' + fmt(fresh) + ' / ' + fmt(stale)],
-		[_('Expiry / insert / entry count'), fmt(metricSum(metrics, 'cache_expired_total')) + ' / ' +
-			fmt(metricSum(metrics, 'cache_insert_total')) + ' / ' + fmt(metricSum(metrics, 'cache_entry_count'))],
-		[_('Lazy refresh started / success'), fmt(metricSum(metrics, 'cache_lazy_refresh_total', 'result', 'started')) +
-			' / ' + fmt(metricSum(metrics, 'cache_lazy_refresh_total', 'result', 'success'))],
-		[_('hosts hit / miss'), fmt(metricSum(metrics, 'hosts_hit_total')) + ' / ' + fmt(metricSum(metrics, 'hosts_miss_total'))],
-		[_('Reverse lookup cache_entries'), fmt(metricSum(metrics, 'reverse_lookup_cache_entries'))]
+		[_('Expiry / insert / entry count'), fmt(expired) + ' / ' + fmt(insert) + ' / ' + fmt(entries)],
+		[_('Lazy refresh started / success'), fmt(lazyStarted) + ' / ' + fmt(lazySuccess)],
+		[_('hosts hit / miss'), fmt(hostsHit) + ' / ' + fmt(hostsMiss)],
+		[_('Reverse lookup cache_entries'), fmt(reverseEntries)]
 	];
 	var table = E('table', { 'class': 'table metric-table' });
 	rows.forEach(function(r) {
@@ -1453,21 +1504,21 @@ function buildDataSourceNote() {
 		_('Core stats accept at most 24 hours and records are retained 2 days; custom ranges are limited to 24 hours.'));
 }
 
-function buildHealth(metrics) {
+function buildHealth(metrics, summary) {
 	function cell(label, value, neutral) {
 		return card(label, value, '', neutral ? _('Normal traffic') : (parseFloat(value) === 0 ? _('Normal') : _('Non-zero')),
 			neutral ? 'badge-neutral' : (parseFloat(value) === 0 ? 'badge-good' : 'badge-warn'));
 	}
 	return E('div', {}, [
 		cardGrid([
-			cell(_('Query error / no response'), fmt(metricSum(metrics, 'query_error_total')) + ' / ' +
-				fmt(metricSum(metrics, 'server_failed_total'))),
-			cell(_('Upstream error / timeout'), fmt(metricSum(metrics, 'forward_error_total')) + ' / ' +
-				fmt(metricSum(metrics, 'forward_timeout_total'))),
-			cell(_('Block (normal traffic)'), fmt(metricSum(metrics, 'blackhole_block_total')), true),
-			cell(_('reload / cron errors'), fmt(metricSum(metrics, 'reload_provider_reload_error_total')) + ' / ' +
-				fmt(metricSum(metrics, 'cron_executor_error_total'))),
-			cell(_('In-flight requests'), fmt(metricSum(metrics, 'query_inflight')))
+			cell(_('Query error / no response'), fmt(counterValue(summary, 'queryError', metricSum(metrics, 'query_error_total'))) + ' / ' +
+				fmt(counterValue(summary, 'serverFailed', metricSum(metrics, 'server_failed_total')))),
+			cell(_('Upstream error / timeout'), fmt(counterValue(summary, 'forwardError', metricSum(metrics, 'forward_error_total'))) + ' / ' +
+				fmt(counterValue(summary, 'forwardTimeout', metricSum(metrics, 'forward_timeout_total')))),
+			cell(_('Block (normal traffic)'), fmt(counterValue(summary, 'blackhole', metricSum(metrics, 'blackhole_block_total'))), true),
+			cell(_('reload / cron errors'), fmt(counterValue(summary, 'reloadError', metricSum(metrics, 'reload_provider_reload_error_total'))) + ' / ' +
+				fmt(counterValue(summary, 'cronError', metricSum(metrics, 'cron_executor_error_total')))),
+			cell(_('In-flight requests'), fmt(counterValue(summary, 'inflight', metricSum(metrics, 'query_inflight'))))
 		]),
 		E('div', { 'class': 'metric-note' },
 			_('Blocks are normal traffic and are not highlighted; this area only alerts on non-zero upstream error/timeout and query errors.'))
@@ -2453,15 +2504,10 @@ return view.extend({
 			settled(callSummary({}), 'stats_summary', errors)
 		]).then(function(r) {
 			data.metrics = parsePrometheusReply(r[1]);
-			/* P3-4: stats_summary is one JSON document, not an encoded body.
-			 * Accept both shapes; a failure simply leaves summary unset so
-			 * buildOverview falls back to the local口径 functions. */
-			if (r[4] && r[4].ok !== false) {
-				var sd = (typeof r[4] === 'object' && r[4].body) ? parseBody(r[4]) : r[4];
-				data.summary = (sd && sd.ok === true) ? sd : null;
-			} else {
-				data.summary = null;
-			}
+			/* P3-4/O6: stats_summary is one JSON document, not an encoded
+			 * body. A failed call leaves summary unset so every migrated
+			 * panel falls back to the local口径 functions. */
+			data.summary = summaryFromReply(r[4]);
 			data.system = (r[2] && typeof r[2] == 'object' ? r[2] : {});
 			var cfg = r[3] && r[3].ok !== false ? r[3] : null;
 			var configTags = [];
@@ -2499,10 +2545,12 @@ return view.extend({
 			var errors = [];
 			Promise.all([
 				fetchRange(data, data.rangeState.get(), errors),
-				settled(callSnapshot({}), 'metrics', errors)
+				settled(callSnapshot({}), 'metrics', errors),
+				settled(callSummary({}), 'stats_summary', errors)
 			]).then(function(r) {
 				if (token !== rangeSeq) return; /* a newer range superseded this one */
 				if (r[1]) data.metrics = parsePrometheusReply(r[1]);
+				data.summary = summaryFromReply(r[2]);
 				data.cacheTags = resolveCacheTags(data.cacheTags, data.metrics);
 				data.rangeState.cacheTags = data.cacheTags;
 				data.errors = errors;

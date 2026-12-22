@@ -30,6 +30,29 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 | `rules-v*` | Geo/rules data snapshots, not app versions | Data channel, not versioned here |
 | `backup/*`, `pre-*`, `ui-consolidation-baseline` | Internal checkpoints | Archive only |
 
+## [0.3.2] - 2026-12-22
+
+### Changed
+
+- P3-7 credentials redesign: the Basic Auth pair for the built-in OxiDNS
+  WebUI / management API now has exactly one source, the root-only
+  `/etc/oxidns/api-auth.env`. The legacy UCI `api_pass` fallback is removed
+  from `00-common.sh`, `init.d` and the shipped UCI config; rpcd and init no
+  longer read or write a plaintext UCI password. The incoherent `credentials_clear`
+  RPC (which the boot self-heal immediately undid) is replaced by
+  `credentials_rotate`: it generates a fresh pair, writes it atomically and
+  restarts the core so the old pair stops working at once. The Settings panel
+  is now labelled `WebUI credentials` and explains that LuCI login is managed
+  by OpenWrt. This is a deliberate break with old installs: no UCI migration
+  path is provided.
+- O6 metrics migration, step 2: `stats_summary` now also returns a `counters`
+  document with 23 cumulative totals, the blackhole ads/security split and
+  per-upstream success/latency. The Overview KPIs, Cache and Health panels,
+  blocked counts and the Upstream table consume that document when present
+  and keep the local Prometheus parsing as a fallback for older backends.
+  Range refreshes now re-fetch the summary too. Server and client口径s are
+  locked to the same fixture in `check.sh` and `luci-client-check.mjs`.
+
 ## [0.3.1] - 2026-12-22
 
 ### Added

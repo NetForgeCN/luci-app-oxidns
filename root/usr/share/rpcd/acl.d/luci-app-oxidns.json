@@ -44,7 +44,7 @@
 					"credentials_generate",
 					"credentials_set",
 					"credentials_reveal",
-					"credentials_clear",
+					"credentials_rotate",
 					"plugin_api_mutate"
 				]
 			}

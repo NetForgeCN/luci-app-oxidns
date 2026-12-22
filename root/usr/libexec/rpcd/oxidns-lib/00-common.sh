@@ -4,13 +4,18 @@
 # OXIDNS_API_USER / OXIDNS_API_PASS through this helper; reading the exported
 # variables directly sends an empty Basic Auth header to an authenticated
 # core, which answers 401 and leaves every metrics panel at zero.
+#
+# Single source of truth (v0.3.2): the root-only credential file is the ONLY
+# credential source. The legacy UCI password fallback is gone; a missing or
+# unsafe file means no credentials at all, never a plaintext UCI value.
 resolve_api_credentials() {
 	load_api_credentials
-	if [ -z "${OXIDNS_API_USER:-}" ] && [ -n "$API_USER" ]; then
+	if [ "$AUTH_FILE_SAFE" = "1" ] && [ -n "$API_USER" ] && [ -n "$API_PASS" ]; then
 		OXIDNS_API_USER="$API_USER"
-	fi
-	if [ -z "${OXIDNS_API_PASS:-}" ]; then
-		OXIDNS_API_PASS="${API_PASS:-$(uci_get api_pass '')}"
+		OXIDNS_API_PASS="$API_PASS"
+	else
+		OXIDNS_API_USER=''
+		OXIDNS_API_PASS=''
 	fi
 }
 

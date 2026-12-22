@@ -43,7 +43,6 @@ config_api_tls() {
 emit_credentials_status() {
 	load_settings
 	load_api_credentials
-	LEGACY_PASS="$(uci_get api_pass '')"
 	FILE_CONFIGURED=0
 	# A usable pair needs BOTH values: the startup self-heal regenerates a
 	# half-written file, so reporting a one-field file as configured made the
@@ -52,11 +51,7 @@ emit_credentials_status() {
 		FILE_CONFIGURED=1
 	fi
 	SOURCE="none"
-	if [ "$FILE_CONFIGURED" = "1" ]; then
-		SOURCE="file"
-	elif [ -n "$LEGACY_PASS" ]; then
-		SOURCE="legacy"
-	fi
+	[ "$FILE_CONFIGURED" = "1" ] && SOURCE="file"
 	LISTEN="$(config_api_listen 2>/dev/null || true)"
 	TLS="$(config_api_tls 2>/dev/null || true)"
 	EXPOSED=0
@@ -66,7 +61,7 @@ emit_credentials_status() {
 	esac
 	[ "$EXPOSED" = "1" ] && [ -z "$TLS" ] || EXPOSED=0
 	printf '{"ok":true,"configured":'
-	if [ "$FILE_CONFIGURED" = "1" ] || [ -n "$LEGACY_PASS" ]; then json_bool 1; else json_bool 0; fi
+	json_bool "$FILE_CONFIGURED"
 	# Additive diagnostic: a present, safe file with only one half present.
 	if [ "$AUTH_FILE_SAFE" = "1" ] && { [ -n "$API_USER" ] || [ -n "$API_PASS" ]; } && [ "$FILE_CONFIGURED" != "1" ]; then
 		printf ',"file_incomplete":true'
@@ -162,32 +157,26 @@ emit_credentials_reveal() {
 	printf '}\n'
 }
 
-credentials_clear_apply() {
-	uci_delete_if_present "$UCI_PACKAGE.$UCI_SECTION.api_pass" || return 1
-	return 0
-}
-
-emit_credentials_clear() {
-	if [ -f "$AUTH_FILE" ] && [ ! -L "$AUTH_FILE" ]; then
-		rm -f "$AUTH_FILE" 2>/dev/null || {
-			json_error "credentials_clear_failed" "failed to remove the credential file"
-			return 1
-		}
+# Revocation primitive for the built-in WebUI / management API credentials.
+# Deleting the file was never a real revocation: the boot self-heal would
+# generate a new pair on the next start and the running core kept its old
+# procd env until then. Rotate instead: write a fresh pair atomically, restart
+# the service so the core env is rebuilt, then report the new status. There is
+# no UCI credential key any more, so nothing else needs cleaning up.
+emit_credentials_rotate() {
+	RU="$(credentials_random_user)"
+	RP="$(credentials_random_secret)"
+	[ -n "$RU" ] && [ -n "$RP" ] || {
+		json_error "random_failed" "could not generate credentials"
+		return 1
+	}
+	if ! credentials_write_file "$RU" "$RP"; then
+		json_error "credentials_write_failed" "failed to write the root-only credential file"
+		return 1
 	fi
-	# The legacy UCI password is a fallback credential source; clearing only
-	# the file would leave the old password accepting API logins.
-	if command -v uci >/dev/null 2>&1; then
-		if ! uci_transaction "$UCI_PACKAGE" credentials_clear_apply; then
-			json_error "credentials_clear_failed" "failed to remove the legacy UCI password"
-			return 1
-		fi
-	fi
-	# Revocation must reach the running core too: its procd env still holds
-	# the old pair until the instance is rebuilt. Restart so the cleared state
-	# takes effect immediately (fail closed) instead of accepting old logins.
 	CRED_RESTART_STATUS=""
 	if ! credentials_restart_core; then
-		json_error "credentials_clear_failed" "the credential file was removed but the OxiDNS service could not be restarted; the running core may still accept the old credentials until it is restarted"
+		json_error "credentials_rotate_failed" "the credential file was updated, but the OxiDNS service could not be restarted; restart it manually to revoke the old credentials"
 		return 1
 	fi
 	emit_credentials_status
@@ -1665,6 +1654,160 @@ stats_summary_region_json() {
 	}' "$1"
 }
 
+# stats_summary_counters_json <prom-file> <stats-body-file>
+# O6: the remaining Prometheus-derived口径s used by the dashboard (plain
+# cumulative counters, the blackhole ads/security split and per-upstream
+# success/latency) are folded here instead of in the browser. Together with
+# tiers + region, one summary call now carries every shared dashboard口径.
+# Aggregation stays pure awk over files so it is fixture-testable offline.
+stats_summary_counters_json() {
+	awk '
+	function jstr(s) {
+		gsub(/\\/, "\\\\", s)
+		gsub(/"/, "\\\"", s)
+		return s
+	}
+	function labels(s, L,    n, parts, i, p, eq, k, v) {
+		delete L
+		n = split(s, parts, ",")
+		for (i = 1; i <= n; i++) {
+			p = parts[i]; eq = index(p, "="); if (!eq) continue
+			k = substr(p, 1, eq-1); v = substr(p, eq+1)
+			gsub(/^[[:space:]]+|[[:space:]]+$/, "", k)
+			gsub(/^"/, "", v); gsub(/"$/, "", v)
+			L[k] = v
+		}
+	}
+	function field(o, key,    pat, s) {
+		pat = "\"" key "\"[ \t]*:[ \t]*\"([^\"]*)\""
+		if (match(o, pat)) { s = substr(o, RSTART, RLENGTH); sub(/^[^:]*:[ \t]*"/, "", s); sub(/"$/, "", s); return s }
+		return ""
+	}
+	function numfield(o, key,    pat, s) {
+		pat = "\"" key "\"[ \t]*:[ \t]*-?[0-9]+(\\.[0-9]+)?"
+		if (match(o, pat)) { s = substr(o, RSTART, RLENGTH); sub(/^[^:]*:[ \t]*/, "", s); return s + 0 }
+		return 0
+	}
+	function emit_total(key, label,    v) {
+		v = tot[key] + 0
+		printf "%s\"%s\":%d", (emitN++ ? "," : ""), label, v
+	}
+	{ json = json $0 "\n" }
+	{
+		line = $0
+		if (line ~ /^#/ || line ~ /^[[:space:]]*$/) next
+		match(line, /^[a-zA-Z_:][a-zA-Z0-9_:]*/)
+		name = substr(line, RSTART, RLENGTH); rest = substr(line, RLENGTH+1)
+		delete L
+		if (substr(rest, 1, 1) == "{") {
+			cl = index(rest, "}")
+			if (cl > 0) { labels(substr(rest, 2, cl-2), L); rest = substr(rest, cl+1) }
+		}
+		val = rest + 0
+		if (name == "server_request_total") tot["serverRequests"] += val
+		else if (name == "query_total") tot["queryTotal"] += val
+		else if (name == "cache_lookup_total") tot["lookup"] += val
+		else if (name == "cache_hit_total") {
+			if (L["kind"] == "fresh") tot["hitFresh"] += val
+			else if (L["kind"] == "stale") tot["hitStale"] += val
+		}
+		else if (name == "forward_query_total") tot["forwardQuery"] += val
+		else if (name == "forward_incomplete_alias_selected_total") tot["incompleteAlias"] += val
+		else if (name == "cache_expired_total") tot["expired"] += val
+		else if (name == "cache_insert_total") tot["insert"] += val
+		else if (name == "cache_entry_count") tot["entries"] += val
+		else if (name == "cache_lazy_refresh_total") {
+			if (L["result"] == "started") tot["lazyStarted"] += val
+			else if (L["result"] == "success") tot["lazySuccess"] += val
+		}
+		else if (name == "hosts_hit_total") tot["hostsHit"] += val
+		else if (name == "hosts_miss_total") tot["hostsMiss"] += val
+		else if (name == "reverse_lookup_cache_entries") tot["reverseEntries"] += val
+		else if (name == "query_error_total") tot["queryError"] += val
+		else if (name == "server_failed_total") tot["serverFailed"] += val
+		else if (name == "forward_error_total") tot["forwardError"] += val
+		else if (name == "forward_timeout_total") tot["forwardTimeout"] += val
+		else if (name == "blackhole_block_total") {
+			tot["blackhole"] += val
+			promTotal += val
+			tag = L["plugin_tag"]
+			if (tag ~ /security/i) promSec += val
+			else if (tag ~ /block/i) promAds += val
+		}
+		else if (name == "reload_provider_reload_error_total") tot["reloadError"] += val
+		else if (name == "cron_executor_error_total") tot["cronError"] += val
+		else if (name == "query_inflight") tot["inflight"] += val
+		if (name ~ /^forward_upstream_/) {
+			u = L["upstream"]
+			if (u != "") {
+				if (!(u in upIndex)) upIndex[u] = upCount++
+				if (name == "forward_upstream_query_total") up[u,"query"] += val
+				else if (name == "forward_upstream_success_total") up[u,"success"] += val
+				else if (name == "forward_upstream_error_total") up[u,"error"] += val
+				else if (name == "forward_upstream_latency_count") up[u,"latencyCount"] += val
+				else if (name == "forward_upstream_latency_sum_ms") up[u,"latencySumMs"] += val
+			}
+		}
+	}
+	END {
+		# Recorder-side blocking tags take precedence, exactly as the old
+		# browser口径 did; Prometheus only fills what the sample missed.
+		nobj = split(json, objs, "}")
+		for (i = 1; i <= nobj; i++) {
+			o = objs[i]; tag = field(o, "tag"); if (tag == "") continue
+			tp = index(o, "\"tag\""); rec = substr(o, tp)
+			qt = numfield(rec, "query_total"); ex = numfield(rec, "executed")
+			c = (qt > 0 ? qt : ex)
+			if (tag == "log_blocked") recAds += c
+			else if (tag == "log_security") recSec += c
+		}
+		ads = (recAds ? recAds : promAds)
+		sec = (recSec ? recSec : promSec)
+		if (!ads && !sec && promTotal > 0) ads = promTotal
+
+		printf "{\"totals\":{"
+		emitN = 0
+		emit_total("serverRequests", "serverRequests")
+		emit_total("queryTotal", "queryTotal")
+		emit_total("lookup", "lookup")
+		emit_total("hitFresh", "hitFresh")
+		emit_total("hitStale", "hitStale")
+		emit_total("forwardQuery", "forwardQuery")
+		emit_total("incompleteAlias", "incompleteAlias")
+		emit_total("expired", "expired")
+		emit_total("insert", "insert")
+		emit_total("entries", "entries")
+		emit_total("lazyStarted", "lazyStarted")
+		emit_total("lazySuccess", "lazySuccess")
+		emit_total("hostsHit", "hostsHit")
+		emit_total("hostsMiss", "hostsMiss")
+		emit_total("reverseEntries", "reverseEntries")
+		emit_total("queryError", "queryError")
+		emit_total("serverFailed", "serverFailed")
+		emit_total("forwardError", "forwardError")
+		emit_total("forwardTimeout", "forwardTimeout")
+		emit_total("blackhole", "blackhole")
+		emit_total("reloadError", "reloadError")
+		emit_total("cronError", "cronError")
+		emit_total("inflight", "inflight")
+		printf "},\"blocked\":{\"ads\":%d,\"sec\":%d,\"total\":%d,\"recorded\":%d,\"prom\":%d},", \
+			ads, sec, ads+sec, recAds+recSec, promTotal
+		printf "\"upstreams\":["
+		# Keep first-seen order so the UI table is stable across refreshes.
+		for (i = 0; i < upCount; i++) {
+			for (u in upIndex) if (upIndex[u] == i) break
+			q = up[u,"query"] + 0
+			if (!q) continue
+			lc = up[u,"latencyCount"] + 0
+			ls = up[u,"latencySumMs"] + 0
+			printf "%s{\"name\":\"%s\",\"query\":%d,\"success\":%d,\"error\":%d,\"latencyCount\":%d,\"latencySumMs\":%.6f}", \
+				(m++ ? "," : ""), jstr(u), q, up[u,"success"]+0, up[u,"error"]+0, lc, ls
+		}
+		printf "]}"
+	}
+	' "$1" "$2"
+}
+
 # emit_stats_summary: fetch both channels (fixtures override for offline
 # tests), aggregate, cache for 5s, emit one JSON document.
 emit_stats_summary() {
@@ -1705,11 +1848,13 @@ emit_stats_summary() {
 
 	SS_TIERS="$(stats_summary_tiers_json "$SS_PROM" "$SS_CFG")" || { printf '%s' "$SS_CLEANUP" | xargs -r rm -f 2>/dev/null || true; return 1; }
 	SS_REGION="$(stats_summary_region_json "$SS_STATS")" || { printf '%s' "$SS_CLEANUP" | xargs -r rm -f 2>/dev/null || true; return 1; }
+	SS_COUNTERS="$(stats_summary_counters_json "$SS_PROM" "$SS_STATS")" || { printf '%s' "$SS_CLEANUP" | xargs -r rm -f 2>/dev/null || true; return 1; }
 	[ -n "$SS_CLEANUP" ] && rm -f $SS_CLEANUP 2>/dev/null || true
 
 	SS_OUT="$(mktemp "$TMP_ROOT/oxidns-stats-summary.XXXXXX")" || return 1
 	{
-		printf '{"ok":true,"ts":%s,"tiers":%s,"region":%s}\n' "$(date +%s)" "$SS_TIERS" "$SS_REGION"
+		printf '{"ok":true,"ts":%s,"tiers":%s,"region":%s,"counters":%s}\n' \
+			"$(date +%s)" "$SS_TIERS" "$SS_REGION" "$SS_COUNTERS"
 	} > "$SS_OUT"
 	if [ "$SS_NOCACHE" != "1" ]; then
 		mv -f "$SS_OUT" "$SS_CACHE" 2>/dev/null || { cat "$SS_OUT"; rm -f "$SS_OUT"; return 0; }

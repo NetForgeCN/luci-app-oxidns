@@ -206,9 +206,6 @@ msgstr ""
 msgid "API authentication failed"
 msgstr ""
 
-msgid "API credentials"
-msgstr ""
-
 msgid "Abroad"
 msgstr ""
 
@@ -336,9 +333,6 @@ msgid "Avg latency"
 msgstr ""
 
 msgid "Avg response"
-msgstr ""
-
-msgid "Basic Auth credentials are kept in a root-only file and injected into OxiDNS at runtime. They are never written to UCI."
 msgstr ""
 
 msgid "Binary path"
@@ -611,9 +605,6 @@ msgstr ""
 msgid "Count"
 msgstr ""
 
-msgid "Credential file removed."
-msgstr ""
-
 msgid "Credentials are configured"
 msgstr ""
 
@@ -881,9 +872,6 @@ msgstr ""
 msgid "Failed to remove the OxiDNS core."
 msgstr ""
 
-msgid "Failed to remove the credential file."
-msgstr ""
-
 msgid "Failed to save prewarm settings"
 msgstr ""
 
@@ -1065,9 +1053,6 @@ msgid "Lazy refresh started / success"
 msgstr ""
 
 msgid "Leave empty to probe every upstream in config.yaml."
-msgstr ""
-
-msgid "Legacy UCI value"
 msgstr ""
 
 msgid "Listening (UDP + TCP)"
@@ -1547,16 +1532,10 @@ msgstr ""
 msgid "Remove OxiDNS Core"
 msgstr ""
 
-msgid "Remove credentials"
-msgstr ""
-
 msgid "Remove from \""
 msgstr ""
 
 msgid "Remove the OxiDNS core binary and Web UI files."
-msgstr ""
-
-msgid "Remove the credential file? OxiDNS will fail closed until new credentials are set."
 msgstr ""
 
 msgid "Removed"
@@ -2588,4 +2567,25 @@ msgid "Abroad caches (combined)"
 msgstr ""
 
 msgid "Prewarm pool: long stale window, rebuilt daily"
+msgstr ""
+
+msgid "Cache hit rate"
+msgstr ""
+
+msgid "Failed to rotate the WebUI credentials."
+msgstr ""
+
+msgid "Generate a new username and password for the built-in WebUI? The current pair stops working immediately."
+msgstr ""
+
+msgid "Rotate credentials"
+msgstr ""
+
+msgid "These Basic Auth credentials protect the built-in OxiDNS WebUI and its management API. They are kept in a root-only file, never in UCI. The LuCI login password is managed by OpenWrt."
+msgstr ""
+
+msgid "WebUI credentials"
+msgstr ""
+
+msgid "WebUI credentials rotated."
 msgstr ""

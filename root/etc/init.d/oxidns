@@ -40,8 +40,8 @@ ensure_api_credentials() { return 0; }
 
 # S3: ONE locked, service-start-only migration for the shipped bad config
 # (fde42f8): `config prewarm 'main'` collided with `config settings 'main'`,
-# hiding api_pass. Read paths (rpcd status/prewarm_read) must never rewrite
-# configuration. uci cannot repair a shadowed section safely (a commit drops
+# hiding the settings options. Read paths (rpcd status/prewarm_read) must
+# never rewrite configuration. uci cannot repair a shadowed section safely (a commit drops
 # the hidden options), so a text-level rewrite is unavoidable here; it is done
 # through a temp file plus atomic rename, with symlink and lock checks.
 # The heal rewrites /etc/config/oxidns (text level) exactly like an rpcd UCI
@@ -115,11 +115,8 @@ load_oxidns_settings() {
 	config_get CONFIG_PATH main config_path "$DEFAULT_CONFIG_PATH"
 	config_get WORKING_DIR main working_dir "$DEFAULT_WORKING_DIR"
 	config_get_bool LOG_SYSLOG main log_syslog 1
-	config_get API_PASS main api_pass ""
-	# Credentials live in a root-only file. UCI remains as a temporary legacy
-	# fallback only when the file provides no credentials at all, so existing
-	# installs keep working until the UI migration is run.
-	LEGACY_API_PASS="$API_PASS"
+	# Built-in WebUI / management API credentials come ONLY from the root-only
+	# file. UCI never holds a password; no legacy fallback exists.
 	# Self-heal before the first procd env is built. A fresh sysupgrade, an
 	# interrupted first boot or a manual credential removal must never leave
 	# ${OXIDNS_API_USER}/${OXIDNS_API_PASS} unresolvable: generate a new pair
@@ -129,9 +126,6 @@ load_oxidns_settings() {
 			"could not auto-generate API credentials; OxiDNS will start without API auth" 2>/dev/null || true
 	fi
 	load_api_credentials
-	if [ -z "$API_USER" ] && [ -z "$API_PASS" ]; then
-		API_PASS="$LEGACY_API_PASS"
-	fi
 }
 
 load_prewarm_settings() {
@@ -377,10 +371,10 @@ start_service() {
 
 	procd_open_instance
 	procd_set_param command "$PROG" start -c "$CONFIG_PATH" -d "$WORKING_DIR"
-	# [API credentials] The config uses ${OXIDNS_API_USER}/${OXIDNS_API_PASS}.
-	# procd only passes explicitly declared env vars. Values come from the
-	# root-only credential file, with UCI as a legacy fallback. Empty values
-	# stay unset on purpose so oxidns fails closed.
+	# [WebUI credentials] The config uses ${OXIDNS_API_USER}/${OXIDNS_API_PASS}.
+	# procd only passes explicitly declared env vars. Values come exclusively
+	# from the root-only credential file. Empty values stay unset on purpose
+	# so oxidns fails closed instead of exposing an unauthenticated WebUI.
 	#
 	# ALL of them must go in ONE procd_set_param call: procd_set_param does not
 	# append, it re-creates the whole `env` table, so a second call silently

@@ -163,10 +163,13 @@ test -s htdocs/luci-static/resources/oxidns-codemirror/yaml.min.js
 test -s htdocs/luci-static/resources/oxidns-codemirror/codemirror.min.css
 test -s htdocs/luci-static/resources/oxidns-codemirror/cmtheme.css
 
-# [API credentials] UCI only keeps the legacy fallback; the root-only file is
-# the source of truth. Both callers of `oxidns check/start` must export the
+# [WebUI credentials] The root-only file is the ONLY source. UCI holds no
+# password at all. Both callers of `oxidns check/start` must export the
 # credentials: init.d for procd, rpcd for config validate/save and core install.
-grep -q "option api_pass" root/etc/config/oxidns
+if grep -rq 'api_pass' root/etc root/usr/libexec htdocs/luci-static/resources/view/oxidns/parts/settings.js; then
+	echo "legacy UCI api_pass must be gone (single root-only credential source)" >&2
+	exit 1
+fi
 test -s root/usr/libexec/oxidns-auth
 sh -n root/usr/libexec/oxidns-auth
 grep -q 'load_api_credentials' root/etc/init.d/oxidns
@@ -276,7 +279,12 @@ grep -q 'auth_random_secret()' root/usr/libexec/oxidns-auth
 grep -q 'auth_random_user()' root/usr/libexec/oxidns-auth
 grep -q 'auth_write_file()' root/usr/libexec/oxidns-auth
 grep -q 'ensure_api_credentials' root/etc/init.d/oxidns
-grep -q 'uci_delete_if_present "$UCI_PACKAGE.$UCI_SECTION.api_pass"' "$RPCD_SRC"
+grep -q '^emit_credentials_rotate()' "$RPCD_SRC"
+grep -q 'method: .credentials_rotate.' htdocs/luci-static/resources/view/oxidns/parts/settings.js
+if grep -q 'uci_get api_pass' "$RPCD_SRC"; then
+	echo "rpcd must not read legacy api_pass from UCI" >&2
+	exit 1
+fi
 grep -q 'api-credentials' htdocs/luci-static/resources/view/oxidns/parts/settings.js
 # [Credential UI] 生成弹窗里的密码框按 LuCI 自带控件渲染：cbi-input-password
 # 星号 + .control-group 里的显隐按钮。查看弹窗则是纯文本只读值 + 复制按钮，
@@ -327,7 +335,8 @@ grep -q "'class': 'oxidns-ui oxidns-cp-modal-backdrop'" \
 	{ echo "probe detail backdrop lost its .oxidns-ui scope" >&2; exit 1; }
 grep -q '"credentials_status"' root/usr/share/rpcd/acl.d/luci-app-oxidns.json
 grep -q '"credentials_set"' root/usr/share/rpcd/acl.d/luci-app-oxidns.json
-# The legacy "Migrate UCI password" flow is removed from both sides; keep it gone.
+# Legacy UCI credential migration and the incoherent "remove credentials"
+# flow are removed from both sides; keep them gone.
 if grep -rq --exclude='check.sh' 'credentials_migrate' root htdocs scripts po; then
 	echo "credentials_migrate RPC must stay removed (frontend + backend)" >&2; exit 1
 fi
@@ -980,6 +989,42 @@ printf '%s\n' "$loose" | grep -q '^safe=1$' || {
 	exit 1
 }
 rm -rf "$ENSURE_TMP"
+# [P3-7] Single credential source: resolve_api_credentials must use the
+# root-only file and NEVER a stale value from UCI. The stubbed uci_get returns
+# a plaintext password on every call, so any fallback would show up here.
+CRED_SRC_TMP="$(mktemp -d)"
+cat > "$CRED_SRC_TMP/harness.sh" <<'EOF'
+#!/bin/sh
+. "$AUTH_LIB"
+. "$COMMON_LIB"
+uci_get() { printf 'stale-uci-password\n'; }
+resolve_api_credentials
+printf 'user=%s\npass=%s\n' "$OXIDNS_API_USER" "$OXIDNS_API_PASS"
+EOF
+chmod 755 "$CRED_SRC_TMP/harness.sh"
+CRED_SRC_FILE="$CRED_SRC_TMP/api-auth.env"
+printf "OXIDNS_API_USER='op_fileuser'\nOXIDNS_API_PASS='filepassword123'\n" > "$CRED_SRC_FILE"
+chmod 600 "$CRED_SRC_FILE"
+CRED_RESOLVED="$(AUTH_LIB="$PWD/root/usr/libexec/oxidns-auth" \
+	COMMON_LIB="$PWD/root/usr/libexec/rpcd/oxidns-lib/00-common.sh" \
+	OXIDNS_AUTH_FILE="$CRED_SRC_FILE" sh "$CRED_SRC_TMP/harness.sh")"
+printf '%s\n' "$CRED_RESOLVED" | grep -q '^user=op_fileuser$' || {
+	echo "resolve_api_credentials ignored the credential file: $CRED_RESOLVED" >&2
+	rm -rf "$CRED_SRC_TMP"; exit 1
+}
+printf '%s\n' "$CRED_RESOLVED" | grep -q '^pass=filepassword123$' || {
+	echo "resolve_api_credentials ignored the credential password: $CRED_RESOLVED" >&2
+	rm -rf "$CRED_SRC_TMP"; exit 1
+}
+rm -f "$CRED_SRC_FILE"
+CRED_RESOLVED="$(AUTH_LIB="$PWD/root/usr/libexec/oxidns-auth" \
+	COMMON_LIB="$PWD/root/usr/libexec/rpcd/oxidns-lib/00-common.sh" \
+	OXIDNS_AUTH_FILE="$CRED_SRC_FILE" sh "$CRED_SRC_TMP/harness.sh")"
+printf '%s\n' "$CRED_RESOLVED" | grep -q '^pass=$' || {
+	echo "resolve_api_credentials fell back to the stale UCI password: $CRED_RESOLVED" >&2
+	rm -rf "$CRED_SRC_TMP"; exit 1
+}
+rm -rf "$CRED_SRC_TMP"
 # The boot helper's random generator must use the same busybox-only fallback
 # as the UI generator: stock 25.12 has no openssl/base64/od applet.
 AUTH_SECRET_FN="$(awk '/^auth_random_secret\(\) \{/{f=1} f{print} f&&/^\}/{exit}' \
@@ -1114,15 +1159,14 @@ grep -q '"prewarm_save"' root/usr/share/rpcd/acl.d/luci-app-oxidns.json
 grep -q '"prewarm_run"' root/usr/share/rpcd/acl.d/luci-app-oxidns.json
 grep -q 'config prewarm' root/etc/config/oxidns
 # Section IDs must be unique. `config prewarm 'main'` collides with the
-# `settings 'main'` section, so `uci get oxidns.main.api_pass` returns the
-# prewarm section and ${OXIDNS_API_PASS} expansion fails in the UI check.
+# `settings 'main'` section, so `uci get oxidns.prewarm.*` returns empty.
 grep -q "^config prewarm 'prewarm'" root/etc/config/oxidns
 if grep -q "^config prewarm 'main'" root/etc/config/oxidns; then
 	echo "prewarm section ID must not be 'main' (collides with settings main)" >&2
 	exit 1
 fi
 # Legacy releases shipped `config prewarm 'main'`, which collided with
-# `config settings 'main'` and hid api_pass. The shipped config uses a distinct
+# `config settings 'main'` and hid the settings options. The shipped config uses a distinct
 # section ID, and the init script migrates persisted bad configs on service
 # start -- the only path allowed to rewrite /etc/config/oxidns. rpcd read paths
 # must stay read-only, so rpcd no longer heals; it just reads the corrected
@@ -2857,9 +2901,9 @@ if grep -qF '_~!@#$%^&*+=:,./?;{}|<>@-' "$RPCD_SRC"; then
 	echo "rpcd must not duplicate auth_valid_pass character rules" >&2
 	exit 1
 fi
-# M3/M4/M5/M6/M7: credential clear, unified API base URL, repo slug, log path,
+# M3/M4/M5/M6/M7: credential rotation, unified API base URL, repo slug, log path,
 # hijack marker guard.
-grep -q 'credentials_clear_apply' "$RPCD_SRC"
+grep -q 'credentials_rotate' "$RPCD_SRC"
 grep -q '^core_api_base_url()' "$RPCD_SRC"
 grep -q '^valid_repo_slug()' "$RPCD_SRC"
 grep -q '/tmp/oxidns\*.log' "$RPCD_SRC"
@@ -2971,6 +3015,33 @@ open(prom, 'w').write('\n'.join([
  'cache_hit_total{plugin_tag="cache_warm",kind="stale"} 10',
  'cache_entry_count{plugin_tag="cache_warm"} 1024',
  'cache_lookup_total{plugin_tag="cache_other"} 200',
+ # O6: counters that used to be summed in the browser.
+ 'server_request_total 900',
+ 'query_total 850',
+ 'cache_expired_total 12',
+ 'cache_insert_total 34',
+ 'cache_entry_count 56',
+ 'cache_lazy_refresh_total{result="started"} 7',
+ 'cache_lazy_refresh_total{result="success"} 6',
+ 'hosts_hit_total 21',
+ 'hosts_miss_total 3',
+ 'reverse_lookup_cache_entries 4',
+ 'query_error_total 2',
+ 'server_failed_total 1',
+ 'forward_query_total 300',
+ 'forward_error_total 5',
+ 'forward_timeout_total 2',
+ 'forward_incomplete_alias_selected_total 4',
+ 'reload_provider_reload_error_total 1',
+ 'cron_executor_error_total 0',
+ 'query_inflight 3',
+ 'blackhole_block_total{plugin_tag="seq_security_blocked"} 7',
+ 'blackhole_block_total{plugin_tag="seq_blocked"} 5',
+ 'forward_upstream_query_total{upstream="223.5.5.5"} 200',
+ 'forward_upstream_success_total{upstream="223.5.5.5"} 190',
+ 'forward_upstream_error_total{upstream="223.5.5.5"} 4',
+ 'forward_upstream_latency_count{upstream="223.5.5.5"} 190',
+ 'forward_upstream_latency_sum_ms{upstream="223.5.5.5"} 3800',
 ]) + '\n')
 cfg_text = ('plugins:\n'
  '  - tag: cache_cn\n    type: cache\n    args:\n      size: 8192\n'
@@ -2983,7 +3054,8 @@ open(stats, 'w').write(json.dumps({'ok': True, 'query_total': 4321, 'stats': [
  {'tag': 'log_cache_cn', 'query_total': 1000, 'executed': 1000},
  {'tag': 'log_cache_abroad', 'query_total': 300, 'executed': 300},
  {'tag': 'log_abroad_req', 'query_total': 300, 'executed': 300},
- {'tag': 'log_blocked', 'query_total': 50, 'executed': 50}]}))
+ {'tag': 'log_blocked', 'query_total': 50, 'executed': 50},
+ {'tag': 'log_security', 'query_total': 7, 'executed': 7}]}))
 fns = os.path.join(t, 'fns.sh')
 src = open(os.path.join(lib, '40-observability.sh'), encoding='utf-8').read()
 def extract(name):
@@ -2993,7 +3065,7 @@ def extract(name):
         if on: out.append(ln)
         if on and ln.rstrip('\n') == '}': break
     return ''.join(out)
-open(fns, 'w').write(extract('stats_summary_tiers_json') + extract('stats_summary_region_json'))
+open(fns, 'w').write(extract('stats_summary_tiers_json') + extract('stats_summary_region_json') + extract('stats_summary_counters_json'))
 def call(fn, *args):
     return subprocess.check_output(['sh', '-c', '. "$1"; "$2" "$3" "$4"', 'sh', fns, fn, *args], text=True, timeout=20)
 tiers = json.loads(call('stats_summary_tiers_json', prom, cfg))
@@ -3006,6 +3078,15 @@ assert abs(warm['hitRate'] - 97.5) < 1e-6, tiers                  # 390/400
 region = json.loads(call('stats_summary_region_json', stats))
 assert region['total'] == 4321 and region['cn']['total'] == 2500, region
 assert region['abroad']['cache'] == 300 and region['abroad']['req'] == 300, region
+counters = json.loads(call('stats_summary_counters_json', prom, stats))
+tt = counters['totals']
+assert tt['queryTotal'] == 850 and tt['serverRequests'] == 900, tt
+assert tt['lookup'] >= 2200 and tt['hitFresh'] >= 1480, tt
+assert tt['lazyStarted'] == 7 and tt['lazySuccess'] == 6, tt
+assert tt['forwardQuery'] == 300 and tt['inflight'] == 3, tt
+assert counters['blocked'] == {'ads': 50, 'sec': 7, 'total': 57, 'recorded': 57, 'prom': 12}, counters['blocked']
+assert counters['upstreams'] == [{'name': '223.5.5.5', 'query': 200, 'success': 190,
+                                  'error': 4, 'latencyCount': 190, 'latencySumMs': 3800.0}], counters['upstreams']
 # emit_stats_summary must be read-only on the config path.
 os.makedirs(os.path.join(t, 'cache'), exist_ok=True)
 env = dict(os.environ, TMP_ROOT=os.path.join(t, 'cache'), CONFIG_PATH=cfg,
@@ -3016,6 +3097,7 @@ out = subprocess.check_output(['sh', '-c', '. "$1"; emit_stats_summary', 'sh',
 assert open(cfg).read() == cfg_text, 'emit_stats_summary truncated the config file'
 full = json.loads(out)
 assert full['ok'] and len(full['tiers']) == 4 and full['region']['total'] == 4321, full
+assert full['counters']['blocked']['total'] == 57 and full['counters']['upstreams'][0]['query'] == 200, full['counters']
 print('stats_summary aggregation: ok')
 PY
 SS_RC=$?
