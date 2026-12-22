@@ -4811,6 +4811,11 @@ emit_prewarm_run() {
 			*dependency_missing*)
 				json_error "dependency_missing" "${PREWARM_OUTPUT:-a prewarm dependency is missing}"
 				;;
+			*prewarm_lock_busy*)
+				# Single-flight lock held by the daemon loop or the keeper:
+				# a second manual pass would only double the upstream load.
+				json_error "prewarm_busy" "another prewarm pass is already running"
+				;;
 			*)
 				json_error "prewarm_run_failed" "${PREWARM_OUTPUT:-prewarm pass failed}"
 				;;

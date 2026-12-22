@@ -1239,6 +1239,33 @@ grep -q "option rebuild_cron '1'" root/etc/config/oxidns || {
 # stop_service must retire the job, and start_service must sync it.
 grep -q 'stop_service()' "$INITD" || { echo "rebuild cron: stop_service hook missing" >&2; exit 1; }
 grep -q 'sync_rebuild_cron' "$INITD" || { echo "rebuild cron: start sync call missing" >&2; exit 1; }
+# ---- Single-flight lock across all prewarm paths (audit fix P1-3) ----------
+LOCKLIB=root/usr/libexec/oxidns-prewarm-lock
+for pat in 'prewarm_lock_acquire()' 'prewarm_lock_release()' 'prewarm_lock_steal()' 'PREWARM_LOCK_DIR'; do
+	grep -q -- "$pat" "$LOCKLIB" || { echo "prewarm lock lib missing: $pat" >&2; exit 1; }
+done
+grep -q 'PREWARM_LOCK_LIB' root/usr/libexec/oxidns-prewarm || { echo "phase-1 must source the lock lib" >&2; exit 1; }
+grep -q 'prewarm_lock_acquire "warm-keeper-cycle"' root/usr/libexec/oxidns-warm-keeper || { echo "keeper cycle must hold the lock" >&2; exit 1; }
+grep -q 'prewarm_lock_acquire "warm-keeper-rebuild"' root/usr/libexec/oxidns-warm-keeper || { echo "rebuild must hold the lock" >&2; exit 1; }
+grep -q 'prewarm_lock_busy' root/usr/libexec/oxidns-prewarm || { echo "--once must report busy" >&2; exit 1; }
+grep -q 'prewarm_busy' root/usr/libexec/rpcd/luci.oxidns || { echo "rpcd must map busy to an error" >&2; exit 1; }
+# Offline functional test: acquire -> second acquire busy -> release -> re-acquire.
+LOCKT="$(mktemp -d 2>/dev/null)"
+LOCKT="${LOCKT:-/tmp/oxidns-lock-test.$$}"
+if LOCK_DIR_TEST="$LOCKT/lock" sh -c '
+	. root/usr/libexec/oxidns-prewarm-lock
+	PREWARM_LOCK_DIR="$LOCK_DIR_TEST"
+	prewarm_lock_acquire "a" || exit 1
+	prewarm_lock_acquire "b" && exit 1
+	prewarm_lock_release
+	prewarm_lock_acquire "c" || exit 1
+	prewarm_lock_release
+' 2>/dev/null; then
+	: # pass
+else
+	echo "prewarm lock: acquire/busy/release cycle broken" >&2; exit 1
+fi
+rm -rf "$LOCKT"
 if grep -qE 'missav|jable|my-home|corp\.example|2026-12-04' root/usr/share/oxidns/config.full.yaml; then
 	echo "config.full.yaml must not contain personal or revision-only content" >&2
 	exit 1

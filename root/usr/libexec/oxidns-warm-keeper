@@ -41,6 +41,13 @@ HEALTH_DETAIL_FILE="$STATE_DIR/health.detail"
 EXPIRY_STATE_FILE="$STATE_DIR/expiry.state"
 METRICS_FILE="$STATE_DIR/metrics.json"
 AUTH_LIB="${OXIDNS_AUTH_LIB:-/usr/libexec/oxidns-auth}"
+# Single-flight lock shared with phase-1 prewarm (audit fix P1-3). Fail-open
+# when the library is missing — an unavailable lock restores the historical
+# concurrency, it must never stop cycles from running.
+LOCK_LIB="${PREWARM_LOCK_LIB:-/usr/libexec/oxidns-prewarm-lock}"
+prewarm_lock_acquire() { return 0; }
+prewarm_lock_release() { return 0; }
+[ -r "$LOCK_LIB" ] && . "$LOCK_LIB"
 API_ADDR="${WK_API_ADDR:-}"  # empty = detect api.http.listen from config.yaml; fallback below
 FIXED_POOL_FILE="${WK_FIXED_POOL:-/etc/oxidns/prewarm.txt}"
 # Phase-1 prewarm falls back to the bundled default list when the user has
@@ -1276,8 +1283,24 @@ warm_active() {
 	return 0
 }
 
+# Single-flight wrapper (audit fix P1-3): a keeper cycle, a phase-1 pass and
+# the daily rebuild all warm the same listener; concurrent execution doubles
+# upstream queries and races on the state files. Busy -> skip this cycle and
+# leave a heartbeat so the status panel shows why.
 run_cycle() {
 	ensure_state_dir || { log "cannot init state dir"; return 1; }
+	if ! prewarm_lock_acquire "warm-keeper-cycle"; then
+		log "single-flight: another prewarm pass is running; skipping this cycle"
+		write_cycle_heartbeat "lock" "busy"
+		return 0
+	fi
+	run_cycle_locked
+	rc=$?
+	prewarm_lock_release
+	return $rc
+}
+
+run_cycle_locked() {
 	FAIL_REASON=""
 	trim_stamps
 	health_check || {
@@ -1313,21 +1336,41 @@ run_cycle() {
 # NOT called from the main loop.
 rebuild_warm_pool() {
 	ensure_state_dir || return 1
-	api_setup || { log "rebuild: api_setup failed"; return 1; }
+	# The rebuild flushes the whole pool: running it while another prewarm
+	# pass is mid-flight would have that pass re-fill entries the flush just
+	# removed, and double the upstream load for no gain. Abort cleanly — the
+	# next daily cron run retries.
+	if ! prewarm_lock_acquire "warm-keeper-rebuild"; then
+		log "rebuild: another prewarm pass is running; aborting"
+		return 1
+	fi
+	api_setup || { log "rebuild: api_setup failed"; prewarm_lock_release; return 1; }
 	if ! api_flush "$REBUILD_TAG"; then
 		log "rebuild: flush $REBUILD_TAG failed"
 		api_cleanup
+		prewarm_lock_release
 		return 1
 	fi
 	log "rebuild: flushed $REBUILD_TAG; starting full warm pass"
 	warm_active
 	rc=$?
 	api_cleanup
+	prewarm_lock_release
 	return $rc
 }
 
 case "${1:-}" in
-	--once)     ensure_state_dir && warm_active; exit $? ;;
+	--once)
+		ensure_state_dir || exit 1
+		# Manual keeper pass: same single-flight contract as the cycle.
+		if prewarm_lock_acquire "warm-keeper-once"; then
+			warm_active; rc=$?
+			prewarm_lock_release
+		else
+			log "single-flight: another prewarm pass is running; --once aborted"
+			rc=1
+		fi
+		exit $rc ;;
 	--rebuild)  rebuild_warm_pool; exit $? ;;
 	--discover) ensure_state_dir && discover; exit $? ;;
 	--health)   ensure_state_dir && health_check; exit $? ;;

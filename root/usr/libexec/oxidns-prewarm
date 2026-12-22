@@ -15,6 +15,14 @@ PREWARM_RETRIES="${PREWARM_RETRIES:-1}"
 TMP_ROOT="${TMPDIR:-/tmp}"
 CONFIG_PATH="${OXIDNS_CONFIG:-/etc/oxidns/config.yaml}"
 
+# Single-flight lock shared with warm-keeper (audit fix P1-3). Fail-open when
+# the library is missing: warming without a lock is the historical behaviour
+# and must never be blocked by a partial upgrade.
+PREWARM_LOCK_LIB="${PREWARM_LOCK_LIB:-/usr/libexec/oxidns-prewarm-lock}"
+prewarm_lock_acquire() { return 0; }
+prewarm_lock_release() { return 0; }
+[ -r "$PREWARM_LOCK_LIB" ] && . "$PREWARM_LOCK_LIB"
+
 case "$PREWARM_QUERY_TIMEOUT" in
 	''|*[!0-9]*) PREWARM_QUERY_TIMEOUT=2 ;;
 	*)
@@ -450,6 +458,27 @@ run_batch() {
 }
 
 run_pass() {
+	# Single-flight: the LuCI manual run, our own periodic passes and the
+	# warm-keeper cycle all warm the same listener. Concurrent passes double
+	# the upstream queries and race on the state files, so at most one may
+	# run at any time. --once reports busy as an error the RPC layer can map;
+	# the daemon just skips the round (the pass that holds the lock has the
+	# same effect as the one we would have run).
+	if ! prewarm_lock_acquire "phase1${PREWARM_ONCE:+-once}"; then
+		if [ "${PREWARM_ONCE:-0}" = "1" ]; then
+			printf 'prewarm_lock_busy: another prewarm pass is already running\n' >&2
+			return 1
+		fi
+		log "single-flight: another prewarm pass is running; skipping this round"
+		return 0
+	fi
+	run_pass_unlocked
+	rc=$?
+	prewarm_lock_release
+	return $rc
+}
+
+run_pass_unlocked() {
 	if ! seed_file; then
 		fail "domain list unavailable: $PREWARM_FILE" 1
 	fi
@@ -545,6 +574,7 @@ run_pass() {
 
 if [ "${1:-}" = "--once" ]; then
 	load_settings
+	PREWARM_ONCE=1
 	run_pass
 	exit $?
 fi
