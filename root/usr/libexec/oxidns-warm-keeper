@@ -56,7 +56,7 @@ FIXED_POOL_FILE="${WK_FIXED_POOL:-/etc/oxidns/prewarm.txt}"
 FIXED_POOL_DEFAULT="${WK_FIXED_POOL_DEFAULT:-/usr/share/oxidns/prewarm.default.txt}"
 
 HEAT_WINDOW="${WK_HEAT_WINDOW:-1800}"    # heat counts only the last 30 min
-DISCOVER_LIMIT="${WK_DISCOVER_LIMIT:-0}"  # 0 = no cap on dynamic pool size
+DISCOVER_LIMIT="${WK_DISCOVER_LIMIT:-500}"  # audit fix: bounded by default; 0 = no cap
 PROMOTE_HOT_DAYS="${WK_PROMOTE_HOT_DAYS:-3}"
 EXPIRE_COLD_DAYS="${WK_EXPIRE_COLD_DAYS:-15}"
 HEAT_MIN="${WK_HEAT_MIN:-3}"             # 0.5*n0 + 0.3*n1 + 0.2*n2 >= this
@@ -106,7 +106,7 @@ sanitize_wk_int() {  # $1 value, $2 default, $3 min, $4 max
 PROMOTE_HOT_DAYS="$(sanitize_wk_int "$PROMOTE_HOT_DAYS" 3 1 365)"
 EXPIRE_COLD_DAYS="$(sanitize_wk_int "$EXPIRE_COLD_DAYS" 15 1 365)"
 HEAT_WINDOW="$(sanitize_wk_int "$HEAT_WINDOW" 1800 60 86400)"
-DISCOVER_LIMIT="$(sanitize_wk_int "$DISCOVER_LIMIT" 0 0 100000)"
+DISCOVER_LIMIT="$(sanitize_wk_int "$DISCOVER_LIMIT" 500 0 100000)"
 HEAT_MIN="$(sanitize_wk_int "$HEAT_MIN" 3 1 100000)"
 QUERY_TIMEOUT="$(sanitize_wk_int "$QUERY_TIMEOUT" 2 1 30)"
 QUERY_RETRIES="$(sanitize_wk_int "$QUERY_RETRIES" 1 0 5)"
@@ -944,6 +944,8 @@ build_active() {
 	# Domestic filter (abroad-only policy). Promoted domains were classified
 	# before promotion, so re-checking them every cycle is wasted work AND
 	# self-pollutes the cold-expiry recorder window. Unknown = skip (fail-closed).
+	# One awk pass splits promoted (kept as-is) from to-classify candidates —
+	# replaces a grep fork per candidate (O(N*M) busybox forks on hot pools).
 	api_setup || {
 		FAIL_REASON="api_auth"
 		log "build_active: API auth unavailable, skipping this cycle (foreign-only policy)"
@@ -951,13 +953,16 @@ build_active() {
 		rm -f "$ACTIVE_FILE.tmp"
 		return 0
 	}
+	awk -v promo="$PROMOTED_FILE" '
+		FILENAME == promo { p[$0]=1; next }
+		($0 in p) { print }
+	' "$PROMOTED_FILE" "$ACTIVE_FILE.tmp" > "$ACTIVE_FILE" 2>/dev/null || : > "$ACTIVE_FILE"
+	awk -v promo="$PROMOTED_FILE" '
+		FILENAME == promo { p[$0]=1; next }
+		!($0 in p) { print }
+	' "$PROMOTED_FILE" "$ACTIVE_FILE.tmp" > "$ACTIVE_FILE.classify" 2>/dev/null || : > "$ACTIVE_FILE.classify"
 	while IFS= read -r d; do
 		[ -n "$d" ] || continue
-		# Already promoted: the verdict was recorded before promotion.
-		if grep -q -x -F -- "$d" "$PROMOTED_FILE" 2>/dev/null; then
-			printf '%s\n' "$d"
-			continue
-		fi
 		is_domestic "$d"
 		rc=$?
 		case "$rc" in
@@ -965,7 +970,8 @@ build_active() {
 			1) printf '%s\n' "$d" ;;
 			*) log "skip unclassified domain: $d"; continue ;;
 		esac
-	done < "$ACTIVE_FILE.tmp" > "$ACTIVE_FILE"
+	done < "$ACTIVE_FILE.classify" >> "$ACTIVE_FILE"
+	rm -f "$ACTIVE_FILE.classify"
 	api_cleanup
 	rm -f "$ACTIVE_FILE.tmp"
 	log "active set: $(wc -l < "$ACTIVE_FILE" | tr -d '[:space:]') domains (abroad only)"
@@ -1113,6 +1119,15 @@ ttl_tier() {
 # Hybrid policy: TTL < lazy_cache_ttl leaves a valid fresh cache untouched and
 # refreshes only after it turns stale; TTL >= lazy_cache_ttl has no stale phase
 # and needs the pre-expiry delete to avoid a cold gap.
+# Build the refresh plan. One line per query, five tab-separated fields:
+#   priority  qtype  domain  action  id
+# action = "dig" (stale/missing; no cache is deleted) | "preflush" (fresh AND
+# no stale window because TTL >= lazy_cache_ttl, so delete near expiry first).
+# Single-pass join (audit fix O(N^2) -> O(N)): heat, the per-instance lazy map
+# and the cache index load into awk hashes ONCE; every active domain|qtype
+# resolves by hash lookup instead of forking one awk scan per entry (3N forks
+# for a pool of N domains — a busybox fork storm on large pools). Priority
+# P = tier * heat is computed inline; one sort produces the final order.
 plan_refresh() {  # $1 = cache index file, $2 = plan output
 	cache_idx="$1"; plan_out="$2"
 	# Option B: one lazy per cache instance. Load a "tag<TAB>lazy" map and a
@@ -1125,58 +1140,72 @@ plan_refresh() {  # $1 = cache index file, $2 = plan output
 	case "$cache_lazy" in ''|*[!0-9]*) cache_lazy=900 ;; esac
 	[ "$cache_lazy" -gt 0 ] || cache_lazy=900
 	: > "$plan_out"
-	# Correlate H (heat) per domain from heat.tsv. Promoted domains may be absent
-	# there (A5 excludes pool domains), so give them a floor heat of 1.
-	while IFS= read -r name; do
-		[ -n "$name" ] || continue
-		for qt in A AAAA HTTPS; do
-			key="$(printf '%s|%s' "$name" "$qt")"
-			# Pull this domain|qtype row from the index if present.
-			row="$(awk -F'\t' -v k="$key" '$1==k {print; exit}' "$cache_idx")"
-			if [ -z "$row" ]; then
-				# No cache entry: cold, needs a plain dig. Tier-5 floor T.
-				printf '5\t%s\t%s\tdig\t\n' "$qt" "$name"
-				continue
-			fi
-			ttl="$(printf '%s' "$row" | cut -f2)"
-			rem="$(printf '%s' "$row" | cut -f3)"
-			fresh="$(printf '%s' "$row" | cut -f4)"
-			id="$(printf '%s' "$row" | cut -f6)"
-			ctag="$(printf '%s' "$row" | cut -f7)"
-			[ -n "$ctag" ] && [ "$ctag" != "cache_main" ] && id="$ctag:$id"
-			t="$(ttl_tier "$ttl")"
-			# Option B: pick this entry's own instance lazy (warm pool 86700 vs
-			# 900 elsewhere). Rows without ctag / no map keep the scalar fallback.
-			entry_lazy="$cache_lazy"
-			if [ -n "$ctag" ] && [ -s "$lazy_map_file" ]; then
-				mapped="$(awk -F'\t' -v k="$ctag" '$1==k{print $2; exit}' "$lazy_map_file")"
-				case "$mapped" in ''|*[!0-9]*) : ;; *) entry_lazy="$mapped" ;; esac
-			fi
-			if [ "$fresh" = 1 ]; then
-				# TTL below the lazy window still has a stale phase: never
-				# delete a valid cache in Fresh. The next stale dig refreshes it.
-				if [ "$ttl" -lt "$entry_lazy" ]; then
+	awk -F'\t' \
+		-v heatf="$HEAT_FILE" -v lazyf="$lazy_map_file" -v idxf="$cache_idx" \
+		-v flazy="$cache_lazy" -v frac="$PREFLUSH_TTL_FRAC" '
+		function tier(t) {
+			if (t <= 60) return 5
+			if (t <= 300) return 4
+			if (t <= 900) return 3
+			if (t <= 1800) return 2
+			return 1
+		}
+		function heatof(d) { return (d in h) ? h[d] : 1 }
+		FILENAME == heatf {
+			if ($1 != "") h[$1] = 0.5*$2 + 0.3*$3 + 0.2*$4
+			next
+		}
+		FILENAME == lazyf {
+			if ($1 != "") lmap[$1] = $2 + 0
+			next
+		}
+		FILENAME == idxf {
+			# First row wins, matching the previous one-scan-per-key lookup.
+			if ($1 != "" && !($1 in seen)) {
+				seen[$1]
+				ittl[$1] = $2 + 0; irem[$1] = $3 + 0; ifresh[$1] = $4 + 0
+				iidf[$1] = $6; ictag[$1] = $7
+			}
+			next
+		}
+		{
+			# ACTIVE_FILE: one domain per line.
+			name = $1
+			if (name == "") next
+			hf = heatof(name)
+			nq = split("A AAAA HTTPS", qts, " ")
+			for (qi = 1; qi <= nq; qi++) {
+				qt = qts[qi]
+				key = name "|" qt
+				if (!(key in seen)) {
+					# No cache entry: cold, needs a plain dig. Tier-5 floor T.
+					printf "%.2f\t%s\t%s\tdig\t\n", 5 * hf, qt, name
 					continue
-				fi
-				# No stale phase: refresh before full expiry. FRAC=80 means
-				# ~20% of TTL remains. Requires a valid id to delete.
-				thresh=$(( ttl * (100 - PREFLUSH_TTL_FRAC) / 100 ))
-				if [ "$rem" -le "$thresh" ] && [ -n "$id" ]; then
-					printf '%s\t%s\t%s\tpreflush\t%s\n' "$t" "$qt" "$name" "$id"
-				fi
-				# fresh and not near expiry -> single-flight skip
-			else
-				# stale: a dig lands in the stale window and triggers a refresh.
-				printf '%s\t%s\t%s\tdig\t\n' "$t" "$qt" "$name"
-			fi
-		done
-	done < "$ACTIVE_FILE" > "$plan_out.raw"
-	# Priority P = H x T. Heat H from heat.tsv; floor 1 for domains not in it.
-	awk -F'\t' -v heat="$HEAT_FILE" '
-		FILENAME == heat { split($0, f, "\t"); h[f[1]] = 0.5*f[2]+0.3*f[3]+0.2*f[4]; next }
-		{ t=$1+0; d=$3; hf=(d in h)?h[d]:1; printf "%.2f\t%s\t%s\t%s\t%s\n", t*hf, $2, $3, $4, $5 }
-	' "$HEAT_FILE" "$plan_out.raw" | sort -t"$(printf '\t')" -k1,1nr > "$plan_out"
-	rm -f "$plan_out.raw" "$lazy_map_file"
+				}
+				ttl = ittl[key]; rem = irem[key]; fresh = ifresh[key]
+				id = iidf[key]; ctag = ictag[key]
+				if (ctag != "" && ctag != "cache_main") id = ctag ":" id
+				t = tier(ttl)
+				entry_lazy = (ctag != "" && (ctag in lmap) && lmap[ctag] > 0) ? lmap[ctag] : flazy
+				if (fresh == 1) {
+					# TTL below the lazy window still has a stale phase: never
+					# delete a valid cache in Fresh. The next stale dig refreshes it.
+					if (ttl < entry_lazy) continue
+					# No stale phase: refresh before full expiry. FRAC=80 means
+					# ~20% of TTL remains. Requires a valid id to delete.
+					thresh = int(ttl * (100 - frac) / 100)
+					if (rem <= thresh && id != "")
+						printf "%.2f\t%s\t%s\tpreflush\t%s\n", t * hf, qt, name, id
+					# fresh and not near expiry -> single-flight skip
+				} else {
+					# stale: a dig lands in the stale window and triggers a refresh.
+					printf "%.2f\t%s\t%s\tdig\t\n", t * hf, qt, name
+				}
+			}
+		}
+	' "$HEAT_FILE" "$lazy_map_file" "$cache_idx" "$ACTIVE_FILE" 2>/dev/null \
+		| sort -t"$(printf '\t')" -k1,1nr > "$plan_out"
+	rm -f "$lazy_map_file"
 	return 0
 }
 

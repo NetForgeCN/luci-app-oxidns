@@ -1185,7 +1185,7 @@ for pat in \
 	'WK_CACHE_TAGS:-cache_cn cache_abroad cache_other cache_warm' \
 	'REBUILD_TAG=' \
 	'detect_lazy_ttls()' \
-	'entry_lazy="$cache_lazy"' \
+	'entry_lazy = (ctag != "" && (ctag in lmap) && lmap[ctag] > 0) ? lmap[ctag] : flazy' \
 	'api_flush()' \
 	'rebuild_warm_pool()' \
 	'--rebuild)' \
@@ -1390,7 +1390,9 @@ grep -q 'keeper_dig()' "$WK" || { echo "warm keeper: keeper_dig missing" >&2; ex
 grep -q 'stamp_self_query()' "$WK" || { echo "warm keeper: self-query stamp missing" >&2; exit 1; }
 grep -q 'HEAT_DAYS_FILE' "$WK" || { echo "warm keeper: distinct-day history missing" >&2; exit 1; }
 grep -qF 'keeper_dig A "$name" || return 2' "$WK" || { echo "warm keeper: classification must fail closed" >&2; exit 1; }
-grep -qF 'grep -q -x -F -- "$d" "$PROMOTED_FILE"' "$WK" || \
+# Promoted domains must never re-enter classification (verdict was recorded at
+# promotion); the single-pass split replaces the old per-candidate grep.
+grep -qF '!($0 in p) { print }' "$WK" || \
 	{ echo "warm keeper: promoted domains must not be re-classified" >&2; exit 1; }
 grep -qF 'partial recorder snapshot; retry next cycle' "$WK" || { echo "warm keeper: expiry day marker must wait for a complete fetch" >&2; exit 1; }
 # r53: an empty dynamic pool must still emit a heartbeat so the status panel
@@ -1564,7 +1566,7 @@ grep -qF 'FIXED_POOL_DEFAULT' "$WK" || { echo "warm keeper: fixed-pool fallback 
 # Threshold changes: promote 3 days, expire 15 days, no discover cap, preflush 80%.
 grep -qF 'PROMOTE_HOT_DAYS:-3' "$WK" || { echo "warm keeper: promote days should be 3" >&2; exit 1; }
 grep -qF 'EXPIRE_COLD_DAYS:-15' "$WK" || { echo "warm keeper: expire days should be 15" >&2; exit 1; }
-grep -qF 'WK_DISCOVER_LIMIT:-0' "$WK" || { echo "warm keeper: discover cap should be 0 (unlimited)" >&2; exit 1; }
+grep -qF 'WK_DISCOVER_LIMIT:-500' "$WK" || { echo "warm keeper: discover cap should default to 500 (bounded pools)" >&2; exit 1; }
 grep -qF 'qt != "A"' "$WK" || { echo "warm keeper: qtype filter missing (A/AAAA/HTTPS only)" >&2; exit 1; }
 
 # M4 plan test: cache with fresh-far / stale / fresh-near-expiry + a cold domain.
