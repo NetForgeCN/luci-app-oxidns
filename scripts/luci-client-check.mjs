@@ -671,7 +671,10 @@ check('metrics: overview shows per-instance cache hit rate cards',
 	mNode.textContent.includes('1,000') && mNode.textContent.includes('600 / 300') &&
 	mNode.textContent.includes('Cache hit rate'),
 	Array.from(mNode.querySelectorAll('.metric-grid .metric-panel-title')).map(n => n.textContent.trim()).join('|'));
-check('metrics: cache sub-badge points to the domain list', mNode.textContent.includes('See domains'));
+check('metrics: blocked-queries card states query-count basis, not a filter link',
+	mNode.textContent.includes('Blocked queries, not unique domains') &&
+	!mNode.textContent.includes('Filter ads / security blocks in the domain list') &&
+	!mNode.textContent.includes('See domains'));
 // Three-tier P1: the range selector must expose every core-legal window up to
 // 24h, and the data-scope note must state the per-panel time basis and the
 // 24h ceiling (so cumulative Prometheus counters are never read as windowed).
@@ -869,7 +872,7 @@ check('metrics: catalogue renders one card per family', catalogueCards.length >=
 const repeatCards = catalogueCards.filter(c => c.classList.contains('metric-card-repeat'));
 // The test host has no translation catalogues, so _() yields the msgid itself.
 check('metrics: catalogue highlights metrics already on other tabs', repeatCards.length > 0 &&
-	repeatCards.every(c => /Also on another tab/.test(c.textContent)),
+	repeatCards.every(c => /View on overview/.test(c.textContent)),
 	repeatCards.slice(0, 2).map(c => c.textContent));
 const serverCard = catalogueCards.find(c => /Total service requests/.test(c.textContent));
 check('metrics: server_request_total is flagged as shown elsewhere',

@@ -2729,13 +2729,19 @@ for REGION_STEP in 'function regionShares(stats, total)' \
 	"splitBlock(_('Abroad total'), '1', region.abroad, 3, 4)" \
 	"splitBlock(_('CN total'), '2', region.cn, 2, 1)" \
 	'Abroad total = abroad cache + abroad request' \
-	'CN total = CN cache + CN request (geosite hit + learned)' \
+	'CN total = CN cache + CN request (geosite hit + learned + Apple CN)' \
 	'Other total = block + security block + local answer + internal group + internal cache (explicit tags; subtraction fallback)'; do
 	grep -qF "$REGION_STEP" "$METRICS" || {
 		echo "metrics.js lost region-aggregation step: $REGION_STEP" >&2
 		exit 1
 	}
 done
+# Health cards render "A / B" counter pairs; the badge must inspect every
+# counter instead of parseFloat() on the formatted string (which saw only A).
+grep -qF 'var bad = values.some(function(v) { return Number(v) > 0; })' "$METRICS" || {
+	echo "metrics.js health badges lost multi-counter check" >&2
+	exit 1
+}
 # Donut stroke classes and layout must exist in the shared stylesheet, scoped
 # under the design-system root so the skin cannot leak into the LuCI theme.
 STYLES='htdocs/luci-static/resources/view/oxidns/styles.js'

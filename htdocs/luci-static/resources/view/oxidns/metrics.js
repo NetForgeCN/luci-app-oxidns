@@ -862,7 +862,7 @@ function buildRangeBar(rangeState, onRange) {
 
 /* Shortcut boards split out of the old combined range panel. */
 function buildInsightPanel(extra) {
-	function linkTable(title, rows, labelFn, valFn, onClick, emptyText) {
+	function linkTable(title, rows, labelFn, valFn, onClick, emptyText, actionLabel) {
 		var table = E('table', { 'class': 'table oxidns-link-table' });
 		if (!rows.length)
 			table.appendChild(E('tr', {}, [ E('td', { 'class': 'metric-note' }, emptyText || _('No data')) ]));
@@ -870,7 +870,7 @@ function buildInsightPanel(extra) {
 			table.appendChild(E('tr', { 'class': 'oxidns-clickable', 'click': function() { onClick(r); } }, [
 				E('td', { 'class': 'domain-name' }, labelFn(r)),
 				E('td', {}, valFn(r)),
-				E('td', { 'class': 'oxidns-hint' }, _('View path'))
+				E('td', { 'class': 'oxidns-hint' }, actionLabel || _('View path'))
 			]));
 		});
 		return E('div', { 'class': 'oxidns-link-box' }, [
@@ -903,7 +903,7 @@ function buildInsightPanel(extra) {
 				function(r) {
 					window.dispatchEvent(new CustomEvent('oxidns-record-filter', { 'detail': { 'client': r.key } }));
 					window.location.hash = '#records';
-				})
+				}, null, _('View records'))
 		]),
 		distRows.length ? E('div', { 'class': 'metric-note' }, _('Distribution:') + distRows.join(' · ')) : null
 	]);
@@ -990,12 +990,13 @@ function buildOverview(stats, metrics, system, latency, timeseries, extra) {
 
 	/* Six curated KPIs — the questions users actually ask first. */
 	var heroes = cardGrid([
-		card(_('Query total'), fmt(queryTotal), querySource + " " + _('· sample') + " " + fmt(total), _('Cumulative'), 'badge-info'),
+		card(_('Query total'), fmt(queryTotal), querySource + " " + _('· sample') + " " + fmt(total),
+			(promQueryTotal || serverRequests) ? _('Cumulative') : _('Sample'), 'badge-info'),
 		card(_('Cache hit'), pct(hitRate), fmt(hitFresh + hitStale) + ' / ' + fmt(lookup), 'fresh ' + fmt(hitFresh), 'badge-good'),
-		card(_('Avg response'), avg.toFixed(1) + ' ms', 'P95 ' + fmt(latency.p95_ms || 0) + ' · max ' + fmt(latency.max_ms || 0), _('Real-time'), 'badge-info'),
+		card(_('Avg response'), avg.toFixed(1) + ' ms', 'P95 ' + fmt(latency.p95_ms || 0) + ' · max ' + fmt(latency.max_ms || 0), _('Selected range'), 'badge-info'),
 		card(_('Total blocked'), fmt(blockAds + blockSec), _('Ads') + " " + fmt(blockAds) + " " + _('· Security') + " " + fmt(blockSec), _('Normal traffic'), 'badge-neutral'),
 		card(_('Failure rate'), pct(failureRate), fmt(tsFailed) + ' / ' + fmt(tsTotal) + "  " + _('time-bucket samples'), tsFailed ? _('Has failures') : _('Normal'), tsFailed ? 'badge-warn' : 'badge-good'),
-		card(_('Clients'), fmt((stats.top_clients || []).length), _('Deduplicated over 24h'), _('Observe'), 'badge-info')
+		card(_('Clients'), fmt((stats.top_clients || []).length), _('Deduplicated in selected range (up to 100)'), _('Observe'), 'badge-info')
 	]);
 
 	/* P3-4: prefer the backend's folded口径 when available. The server owns
@@ -1016,7 +1017,7 @@ function buildOverview(stats, metrics, system, latency, timeseries, extra) {
 	var observation = E('div', { 'class': 'ox-observed' }, [
 		card(_('Missing wanted answer'), fmt(noWanted), (total ? pct(noWanted / total * 100) : '0%') + ' · CNAME / NODATA', _('Non-failure'), 'badge-warn'),
 		card(_('Outbound-to-CN'), fmt(outbound), _('Abroad IP in geoip:cn, re-queried'), _('Extra observations'), 'badge-neutral'),
-		card(_('Blocked domains'), fmt(blockAds + blockSec), _('Filter ads / security blocks in the domain list'), _('See domains'), 'badge-neutral')
+		card(_('Blocked queries'), fmt(blockAds + blockSec), _('Blocked queries, not unique domains'), _('Normal traffic'), 'badge-neutral')
 	]);
 
 	var routingRows = ROUTING.map(function(r) {
@@ -1082,7 +1083,7 @@ function buildOverview(stats, metrics, system, latency, timeseries, extra) {
 	]);
 	var footnotes = E('div', { 'class': 'region-footnotes' }, [
 		E('div', {}, [E('sup', { 'class': 'region-sup' }, '1'), document.createTextNode(" " + _('Abroad total = abroad cache + abroad request'))]),
-		E('div', {}, [E('sup', { 'class': 'region-sup' }, '2'), document.createTextNode(" " + _('CN total = CN cache + CN request (geosite hit + learned)'))]),
+		E('div', {}, [E('sup', { 'class': 'region-sup' }, '2'), document.createTextNode(" " + _('CN total = CN cache + CN request (geosite hit + learned + Apple CN)'))]),
 		E('div', {}, [E('sup', { 'class': 'region-sup' }, '3'), document.createTextNode(" " + _('Other total = block + security block + local answer + internal group + internal cache (explicit tags; subtraction fallback)'))])
 	]);
 	var regionBox = E('div', { 'class': 'region-box' }, [
@@ -1176,12 +1177,12 @@ function buildUpstream(metrics, summary) {
 		metricSum(metrics, 'forward_incomplete_alias_selected_total'));
 	return E('div', {}, [
 		cardGrid([
-			card(_('Forwarded requests'), fmt(totalQ), _('Four instances combined'), 'consensus', 'badge-info'),
+			card(_('Forwarded requests'), fmt(totalQ), _('Cumulative since core start'), _('Cumulative'), 'badge-info'),
 			card(_('Incomplete CNAME selected'), fmt(incomplete), _('Still incomplete after consensus decision'), _('Observation'), 'badge-warn')
 		]),
 		E('div', {}, [
 			chartPanel(_('Upstream stats (Prometheus-driven)'), table,
-				_('Acceptance rate has no strict counterpart: consensus does not record which one was selected'))
+				_('Success rate = success / query per upstream (cumulative since core start)'))
 		])
 	]);
 }
@@ -1507,20 +1508,33 @@ function buildDataSourceNote() {
 }
 
 function buildHealth(metrics, summary) {
-	function cell(label, value, neutral) {
-		return card(label, value, '', neutral ? _('Normal traffic') : (parseFloat(value) === 0 ? _('Normal') : _('Non-zero')),
-			neutral ? 'badge-neutral' : (parseFloat(value) === 0 ? 'badge-good' : 'badge-warn'));
+	/* Every card shows two counters as "A / B". Judge health on all of them:
+	 * parseFloat("0 / 12") used to return 0 and wrongly show a green Normal
+	 * badge while the second counter was non-zero. */
+	function cell(label, counts, neutral) {
+		var values = Array.isArray(counts) ? counts : [ counts ];
+		var bad = values.some(function(v) { return Number(v) > 0; });
+		return card(label, values.map(fmt).join(' / '), '',
+			neutral ? _('Normal traffic') : (bad ? _('Non-zero') : _('Normal')),
+			neutral ? 'badge-neutral' : (bad ? 'badge-warn' : 'badge-good'));
 	}
 	return E('div', {}, [
 		E('div', { 'class': 'ox-observed' }, [
-			cell(_('Query error / no response'), fmt(counterValue(summary, 'queryError', metricSum(metrics, 'query_error_total'))) + ' / ' +
-				fmt(counterValue(summary, 'serverFailed', metricSum(metrics, 'server_failed_total')))),
-			cell(_('Upstream error / timeout'), fmt(counterValue(summary, 'forwardError', metricSum(metrics, 'forward_error_total'))) + ' / ' +
-				fmt(counterValue(summary, 'forwardTimeout', metricSum(metrics, 'forward_timeout_total')))),
-			cell(_('Block (normal traffic)'), fmt(counterValue(summary, 'blackhole', metricSum(metrics, 'blackhole_block_total'))), true),
-			cell(_('reload / cron errors'), fmt(counterValue(summary, 'reloadError', metricSum(metrics, 'reload_provider_reload_error_total'))) + ' / ' +
-				fmt(counterValue(summary, 'cronError', metricSum(metrics, 'cron_executor_error_total')))),
-			cell(_('In-flight requests'), fmt(counterValue(summary, 'inflight', metricSum(metrics, 'query_inflight'))))
+			cell(_('Query error / no response'), [
+				counterValue(summary, 'queryError', metricSum(metrics, 'query_error_total')),
+				counterValue(summary, 'serverFailed', metricSum(metrics, 'server_failed_total'))
+			]),
+			cell(_('Upstream error / timeout'), [
+				counterValue(summary, 'forwardError', metricSum(metrics, 'forward_error_total')),
+				counterValue(summary, 'forwardTimeout', metricSum(metrics, 'forward_timeout_total'))
+			]),
+			cell(_('Block (normal traffic)'),
+				counterValue(summary, 'blackhole', metricSum(metrics, 'blackhole_block_total')), true),
+			cell(_('reload / cron errors'), [
+				counterValue(summary, 'reloadError', metricSum(metrics, 'reload_provider_reload_error_total')),
+				counterValue(summary, 'cronError', metricSum(metrics, 'cron_executor_error_total'))
+			]),
+			cell(_('In-flight requests'), counterValue(summary, 'inflight', metricSum(metrics, 'query_inflight')))
 		]),
 		E('div', { 'class': 'metric-note' },
 			_('Blocks are normal traffic and are not highlighted; this area only alerts on non-zero upstream error/timeout and query errors.'))
@@ -1636,7 +1650,7 @@ function catalogueCard(metrics, spec) {
 		 * old "also on another tab" patch: it navigates to the curated
 		 * overview where this counter is presented with context. */
 		node.classList.add('metric-card-repeat');
-		var hint = E('span', { 'class': 'metric-origin' }, _('Also on another tab'));
+		var hint = E('span', { 'class': 'metric-origin' }, _('View on overview'));
 		hint.addEventListener('click', function(ev) {
 			ev.stopPropagation();
 			window.location.hash = '#overview';
