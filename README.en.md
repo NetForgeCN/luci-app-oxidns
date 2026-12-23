@@ -178,15 +178,15 @@ Released `.apk` files are OpenWrt 25.12 **native ADB packages** (`ADBd` header, 
 
 `.github/workflows/standalone-release.yml` depends only on this repository: it packages `luci-app-oxidns` and `luci-i18n-oxidns-zh-cn` (`.ipk` + native ADB `.apk`), fetches the core tarballs for all 5 architectures after verifying them against `root/usr/share/oxidns/runtime-pins.json`, and publishes them together with `sha256sums.txt` / `SHA256SUMS.core` (11 assets in total). The core is a prebuilt Rust binary; this repo does not compile Rust.
 
-One-command release (local validation → commit and push `rebuild/v3` → push the `vX.Y.Z` tag to trigger CI → wait for the result):
+One-command release (local validation → commit and push `main` → push the `vX.Y.Z` tag to trigger CI → wait for the result):
 
 ```sh
-./scripts/release-trigger.sh            # next patch version, e.g. 0.3.6 -> 0.3.7
+./scripts/release-trigger.sh            # next patch version, e.g. 0.3.7 -> 0.3.8
 ./scripts/release-trigger.sh 0.4.0      # or an explicit version
 ./scripts/release-trigger.sh --dry-run  # show the plan only
 ```
 
-You can also run the `Standalone release` workflow manually in Actions: choose the `rebuild/v3` branch and enter a version matching `PKG_VERSION` in the root `Makefile`. Published tags are immutable; historical tag mappings are in [CHANGELOG.md](CHANGELOG.md). To rehearse core verification locally:
+You can also run the `Standalone release` workflow manually in Actions: choose the `main` branch and enter a version matching `PKG_VERSION` in the root `Makefile`. Published tags are immutable; historical tag mappings are in [CHANGELOG.md](CHANGELOG.md). To rehearse core verification locally:
 
 ```sh
 sh scripts/fetch-core-assets.sh dist-core

@@ -178,15 +178,15 @@ Release 中的 `.apk` 是 OpenWrt 25.12 的原生 ADB 格式（文件头 `ADBd`�
 
 `.github/workflows/standalone-release.yml` 只依赖本仓库源码：打包 `luci-app-oxidns` 与 `luci-i18n-oxidns-zh-cn`（`.ipk` + 原生 ADB `.apk`），按 `root/usr/share/oxidns/runtime-pins.json` 校验并暂存 5 个架构的核心 tarball，连同 `sha256sums.txt` / `SHA256SUMS.core` 一起发布（共 11 个资产）。核心是上游预编译的 Rust 二进制，本仓库不编译 Rust。
 
-一键发版（本地校验 → 提交并推 `rebuild/v3` → 推 `vX.Y.Z` tag 触发 CI → 等待结果）：
+一键发版（本地校验 → 提交并推 `main` → 推 `vX.Y.Z` tag 触发 CI → 等待结果）：
 
 ```sh
-./scripts/release-trigger.sh            # 自动 patch+1，例如 0.3.6 -> 0.3.7
+./scripts/release-trigger.sh            # 自动 patch+1，例如 0.3.7 -> 0.3.8
 ./scripts/release-trigger.sh 0.4.0      # 或指定版本号
 ./scripts/release-trigger.sh --dry-run  # 只查看计划
 ```
 
-也可在 Actions 页面手动运行 `Standalone release`：分支选 `rebuild/v3`，输入与 `Makefile` 的 `PKG_VERSION` 一致的版本号。已发布 tag 不可覆盖；历史 tag 映射见 [CHANGELOG.md](CHANGELOG.md)。本地演练核心校验：
+也可在 Actions 页面手动运行 `Standalone release`：分支选 `main`，输入与 `Makefile` 的 `PKG_VERSION` 一致的版本号。已发布 tag 不可覆盖；历史 tag 映射见 [CHANGELOG.md](CHANGELOG.md)。本地演练核心校验：
 
 ```sh
 sh scripts/fetch-core-assets.sh dist-core

@@ -11,14 +11,14 @@
 #   1. Verifies branch, clean worktree, gh auth, remote sync and tag availability.
 #   2. Bumps PKG_VERSION, CHANGELOG.md, README.md and README.en.md consistently.
 #   3. Runs release-check.sh + service-check.sh locally (rolls back on failure).
-#   4. Commits, pushes rebuild/v3 and the annotated vX.Y.Z tag to the release repo.
+#   4. Commits, pushes main and the annotated vX.Y.Z tag to the release repo.
 #   5. Watches the standalone-release workflow and prints the release URL.
 
 set -euo pipefail
 
 REPO_URL="https://github.com/NetForgeCN/luci-app-oxidns.git"
 RELEASE_REPO="NetForgeCN/luci-app-oxidns"
-BRANCH="rebuild/v3"
+BRANCH="main"
 WF="Standalone release (build packages + fetch core)"
 GIT_AUTH=(-c 'credential.helper=!gh auth git-credential')
 
