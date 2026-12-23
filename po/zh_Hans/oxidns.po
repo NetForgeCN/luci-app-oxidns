@@ -2654,3 +2654,12 @@ msgstr "部分检查已通过，每 5 秒重试直到三项全过，随后自动
 
 msgid "This pool is discovered automatically from query history every 5 minutes; only foreign domains are warmed. After a restart the keeper polls local/TCP/UDP every 5s until all three pass, publishes prewarm_pool and starts the first warm pass automatically; this page polls the result until ready. Run now prewarms the fixed list only and does not update this pool. Cold-domain cleanup runs once a day automatically and needs no manual action."
 msgstr "此域名池每 5 分钟从查询历史自动发现高频国外域名并预热。重启后 keeper 每 5 秒轮询 local/TCP/UDP，三项全部通过后发布 prewarm_pool 并自动启动第一轮预热；本页会持续轮询直到就绪。「立即预热」仅预热固定列表，不更新此池。冷域名清理每天自动执行一次，无需手动操作。"
+
+msgid "Single-flight lock"
+msgstr "单飞锁"
+
+msgid "Waiting for another prewarm pass"
+msgstr "等待其他预热任务"
+
+msgid "Waiting for another prewarm pass to finish"
+msgstr "等待其他预热任务完成"

@@ -491,6 +491,25 @@ pwFlashNode.remove();
 // Remove only this panel; leave the settings panel DOM for the helpers below.
 pwNode.remove();
 
+// A single-flight busy heartbeat is a transient wait, not a completed cycle.
+{
+	WARM_HEALTH_OVERRIDE = { ok: true, enabled: true, running: true,
+		health: 'READY', health_local: 1, health_tcp: 1, health_udp: 1,
+		health_passes: 1, health_booting: 0, active: 0, promoted: 0,
+		heat_candidates: 0, last_warm_ok: 0, last_warm_total: 0,
+		last_preflush: 0, last_preflush_planned: 0, last_run: 1798023866,
+		last_stage: 'lock', last_reason: 'busy',
+		last_expiry_date: '', last_expiry_dropped: 0,
+		promoted_domains: [], top_heat: [] };
+	const busyNode = pwPanel.render(await pwPanel.load());
+	const busyText = busyNode.textContent;
+	check('prewarm: busy heartbeat reads as waiting, not completed',
+		/Waiting for another prewarm pass to finish/.test(busyText) &&
+		!/Completed normally/.test(busyText), busyText);
+	busyNode.remove();
+	WARM_HEALTH_OVERRIDE = null;
+}
+
 // Boot health polling: render with CHECKING, drive the poll callback until
 // READY, and assert polling stops permanently once all three probes pass.
 {

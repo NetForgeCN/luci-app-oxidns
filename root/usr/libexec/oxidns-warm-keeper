@@ -1044,7 +1044,8 @@ build_active() {
 		log "build_active: API auth unavailable, skipping this cycle (foreign-only policy)"
 		: > "$ACTIVE_FILE"
 		rm -f "$ACTIVE_FILE.tmp"
-		return 0
+		write_cycle_heartbeat "build" "api_auth"
+		return 1
 	}
 	awk -v promo="$PROMOTED_FILE" '
 		FILENAME == promo { p[$0]=1; next }
@@ -1416,13 +1417,14 @@ warm_active() {
 # Single-flight wrapper (audit fix P1-3): a keeper cycle, a phase-1 pass and
 # the daily rebuild all warm the same listener; concurrent execution doubles
 # upstream queries and races on the state files. Busy -> skip this cycle and
-# leave a heartbeat so the status panel shows why.
+# leave a heartbeat so the status panel shows why. Return codes:
+#   0 = a full cycle ran, 1 = cycle failed, 2 = single-flight lock busy
 run_cycle() {
 	ensure_state_dir || { log "cannot init state dir"; return 1; }
 	if ! prewarm_lock_acquire "warm-keeper-cycle"; then
 		log "single-flight: another prewarm pass is running; skipping this cycle"
 		write_cycle_heartbeat "lock" "busy"
-		return 0
+		return 2
 	fi
 	run_cycle_locked
 	rc=$?
@@ -1440,12 +1442,12 @@ run_cycle_locked() {
 	}
 	discover || {
 		log "discovery failed; skip"
-		write_cycle_heartbeat "discover" "${FAIL_REASON:-discover_failed}"; return 0;
+		write_cycle_heartbeat "discover" "${FAIL_REASON:-discover_failed}"; return 1;
 	}
 	observe_expiry || { log "expiry check failed; continue"; }
 	build_active || {
 		log "build active failed"
-		write_cycle_heartbeat "build" "${FAIL_REASON:-build_failed}"; return 0;
+		write_cycle_heartbeat "build" "${FAIL_REASON:-build_failed}"; return 1;
 	}
 	# Membership first, then warm: the digs of this cycle must already route
 	# through cache_warm, otherwise this cycle refreshes entries that land in
@@ -1558,6 +1560,7 @@ PREWARM_BIN="${OXIDNS_PREWARM_BIN:-/usr/libexec/oxidns-prewarm}"
 BOOTSTRAPPING=1
 FIRST_PASS_DONE=0
 BOOTSTRAP_RETRY=0
+BUSY_RETRIES=0
 HEALTH_NEXT=0
 NEXT_RUN=0
 while :; do
@@ -1581,6 +1584,11 @@ while :; do
 					api_cleanup
 				fi
 				BOOTSTRAPPING=0
+				# health_check wrote boot=1 while still in the boot loop;
+				# clear it now so a READY keeper never reports health_booting=1.
+				HEALTH_DETAIL="$(cat "$HEALTH_DETAIL_FILE" 2>/dev/null || true)"
+				write_state "$HEALTH_DETAIL_FILE" \
+					"$(printf '%s' "$HEALTH_DETAIL" | sed 's/boot=1/boot=0/')" || true
 				NEXT_RUN=0
 				log "boot health ready; starting first warm pass"
 			fi
@@ -1590,22 +1598,38 @@ while :; do
 		NOW="$(date +%s 2>/dev/null || printf '0')"
 		if [ "$NOW" -ge "$NEXT_RUN" ]; then
 			BOOTSTRAP_RETRY=0
-			run_cycle || true
+			run_cycle; cr=$?
 			if [ "$BOOTSTRAP_RETRY" = "1" ]; then
 				# Health dropped during a scheduled cycle: return to the fast
 				# boot polling loop instead of sleeping INTERVAL.
+				BUSY_RETRIES=0
 				BOOTSTRAPPING=1
 				HEALTH_NEXT=0
 				NEXT_RUN=0
+			elif [ "$cr" = "2" ]; then
+				# Single-flight lock held by phase-1 or a manual pass. Retry
+				# shortly (main loop sleeps 5s) so the first keeper cycle is
+				# not delayed by a full INTERVAL (5 min). Bound the fast
+				# retries so a long-held lock eventually falls back to
+				# INTERVAL instead of spinning forever.
+				BUSY_RETRIES=$((BUSY_RETRIES + 1))
+				if [ "$BUSY_RETRIES" -le 12 ]; then
+					NEXT_RUN=0
+				else
+					NEXT_RUN=$((NOW + INTERVAL))
+				fi
 			else
-				# First full cycle completed: trigger phase-1's fixed-list pass
-				# once (after run_cycle released the single-flight lock), so
-				# the boot warm-up is automatic rather than waiting for a UI
-				# click or the next INTERVAL tick.
-				if [ "$FIRST_PASS_DONE" = "0" ] && [ -x "$PREWARM_BIN" ]; then
-					FIRST_PASS_DONE=1
-					"$PREWARM_BIN" --once >/dev/null 2>&1 || \
-						log "boot: phase-1 first pass unavailable or busy"
+				BUSY_RETRIES=0
+				# Only a completed cycle may trigger phase-1's fixed-list
+				# one-shot pass; a busy/failed cycle must not consume it.
+				# If --once itself is busy, keep FIRST_PASS_DONE=0 so the
+				# next cycle retries rather than silently skipping boot warm-up.
+				if [ "$cr" = "0" ] && [ "$FIRST_PASS_DONE" = "0" ] && [ -x "$PREWARM_BIN" ]; then
+					if "$PREWARM_BIN" --once >/dev/null 2>&1; then
+						FIRST_PASS_DONE=1
+					else
+						log "boot: phase-1 first pass unavailable or busy; will retry next cycle"
+					fi
 				fi
 				NEXT_RUN=$((NOW + INTERVAL))
 			fi

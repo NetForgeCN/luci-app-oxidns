@@ -2652,3 +2652,12 @@ msgstr ""
 
 msgid "This pool is discovered automatically from query history every 5 minutes; only foreign domains are warmed. After a restart the keeper polls local/TCP/UDP every 5s until all three pass, publishes prewarm_pool and starts the first warm pass automatically; this page polls the result until ready. Run now prewarms the fixed list only and does not update this pool. Cold-domain cleanup runs once a day automatically and needs no manual action."
 msgstr ""
+
+msgid "Single-flight lock"
+msgstr ""
+
+msgid "Waiting for another prewarm pass"
+msgstr ""
+
+msgid "Waiting for another prewarm pass to finish"
+msgstr ""

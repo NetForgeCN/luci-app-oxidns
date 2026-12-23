@@ -30,6 +30,26 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 | `rules-v*` | Geo/rules data snapshots, not app versions | Data channel, not versioned here |
 | `backup/*`, `pre-*`, `ui-consolidation-baseline` | Internal checkpoints | Archive only |
 
+## [Unreleased]
+
+### Fixed
+
+- Warm keeper boot single-flight: when the shared prewarm lock is held by
+  phase-1 or a manual pass, `run_cycle` now returns a distinct busy code and
+  the main loop retries every 5s (up to 12 attempts) instead of sleeping a
+  full `INTERVAL` (5 min) with an empty active pool. The boot fixed-list
+  one-shot pass is only consumed by a completed cycle and retries if it
+  itself hits the lock, so boot warming is not silently skipped. `health.detail`
+  clears `boot=1` once `READY`.
+- Warm keeper `build_active`: an `api_setup` failure now writes a
+  `build/api_auth` heartbeat and fails the cycle instead of clearing
+  `active.txt` and reporting a normal completion; discovery/build failures
+  likewise return a failure code so the boot one-shot pass is not consumed.
+- Warm keeper status: `promoted` now counts the same validated domain lines
+  sampled by `promoted_domains`, removing the "48 promoted / none shown"
+  contradiction. The UI renders `lock/busy` as "Waiting for another prewarm
+  pass to finish" rather than "Completed normally".
+
 ## [0.3.11] - 2026-12-23
 
 ### Changed

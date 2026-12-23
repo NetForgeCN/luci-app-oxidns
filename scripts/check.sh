@@ -1901,6 +1901,14 @@ WK_S_JSON="$(printf '{}\n' | OXIDNS_WK_STATE_DIR="$WK_S" \
 	sh root/usr/libexec/rpcd/luci.oxidns call warm_keeper_status 2>/dev/null)"
 printf '%s' "$WK_S_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["enabled"]==1 and d["health"]=="READY" and d["health_local"]==1 and d["health_tcp"]==1 and d["health_udp"]==1 and d["health_passes"]==2 and d["health_booting"]==0 and d["last_expiry_date"]=="2026-12-17" and d["last_expiry_dropped"]==2 and d["last_expiry_state"]=="COMPLETE" and d["last_preflush"]==3 and d["last_preflush_planned"]==5 and d["active"]==1 and d["promoted"]==2 and d["last_warm_ok"]==42 and d["last_stage"]=="warm" and d["last_reason"]=="" and d["promoted_domains"][0]=="github.com" and d["top_heat"][0]["name"]=="chatgpt.com"' || \
 	{ echo "warm keeper status: unexpected snapshot: $WK_S_JSON" >&2; exit 1; }
+# promoted count must use the same validation as promoted_domains so a
+# malformed promoted.txt can never report "48 promoted / none shown".
+printf 'github.com\nchatgpt.com\nbad host\n# comment\n\n' > "$WK_S/promoted.txt"
+WK_PROMO_JSON="$(printf '{}\n' | OXIDNS_WK_STATE_DIR="$WK_S" \
+	sh root/usr/libexec/rpcd/luci.oxidns call warm_keeper_status 2>/dev/null)"
+printf '%s' "$WK_PROMO_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["promoted"]==2 and len(d["promoted_domains"])==2 and d["promoted"]==len(d["promoted_domains"]), d' || \
+	{ echo "warm keeper status: promoted count/sample diverged: $WK_PROMO_JSON" >&2; exit 1; }
+printf 'github.com\nchatgpt.com\n' > "$WK_S/promoted.txt"
 # A stuck keeper must expose stage/reason so the UI can say where it stopped.
 printf '{"ok":0,"total":0,"health":"READY","active":0,"stage":"discover","reason":"recorder_partial","ts":1797487300}\n' > "$WK_S/metrics.json"
 WK_STUCK_JSON="$(printf '{}\n' | OXIDNS_WK_STATE_DIR="$WK_S" \
@@ -1918,6 +1926,21 @@ WK_C_JSON="$(printf '{}\n' | OXIDNS_WK_STATE_DIR="$WK_EMPTY" \
 	sh root/usr/libexec/rpcd/luci.oxidns call warm_keeper_status 2>/dev/null)"
 printf '%s' "$WK_C_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["health"]=="CHECKING" and d["health_local"]==1 and d["health_tcp"]==1 and d["health_udp"]==0 and d["health_booting"]==1' || \
 	{ echo "warm keeper status: boot probing should be CHECKING/booting: $WK_C_JSON" >&2; exit 1; }
+# Boot single-flight busy must retry shortly, not sleep INTERVAL; the boot
+# fixed-list one-shot pass must only be consumed by a completed cycle, and
+# health.detail boot=1 must be cleared once READY.
+WK_KEEPER_SRC='root/usr/libexec/oxidns-warm-keeper'
+grep -Fq 'write_cycle_heartbeat "lock" "busy"' "$WK_KEEPER_SRC" || \
+	{ echo "warm keeper: busy heartbeat missing" >&2; exit 1; }
+awk '/^run_cycle\(\) \{/{f=1} f{print} f&&/^}/{exit}' "$WK_KEEPER_SRC" | \
+	grep -Fq 'return 2' || \
+	{ echo "warm keeper: busy must return a distinct code" >&2; exit 1; }
+grep -Fq 'elif [ "$cr" = "2" ]; then' "$WK_KEEPER_SRC" || \
+	{ echo "warm keeper: busy retry branch missing" >&2; exit 1; }
+grep -Fq 'if [ "$cr" = "0" ] && [ "$FIRST_PASS_DONE" = "0" ]' "$WK_KEEPER_SRC" || \
+	{ echo "warm keeper: boot one-shot pass must require a completed cycle" >&2; exit 1; }
+grep -Fq 's/boot=1/boot=0/' "$WK_KEEPER_SRC" || \
+	{ echo "warm keeper: boot flag must clear on READY" >&2; exit 1; }
 rm -rf "$WK_S" "$WK_EMPTY"
 
 rm -rf "$WK_T"

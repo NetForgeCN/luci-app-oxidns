@@ -421,6 +421,7 @@ function warmStageLabel(stage) {
 		case 'discover': return _('Discovery');
 		case 'build': return _('Pool build');
 		case 'warm': return _('Warming');
+		case 'lock': return _('Single-flight lock');
 		default: return _('Unknown');
 	}
 }
@@ -433,6 +434,7 @@ function warmReasonLabel(reason) {
 		case 'discover_failed': return _('Discovery failed');
 		case 'build_failed': return _('Pool build failed');
 		case 'warm_failed': return _('Warming failed');
+		case 'busy': return _('Waiting for another prewarm pass');
 		default: return _('Unknown error');
 	}
 }
@@ -445,6 +447,9 @@ function warmCycleText(status) {
 	var reason = (status && status.last_reason) || '';
 	if (stage === 'warm' && !reason)
 		return _('Completed normally');
+	/* A busy single-flight heartbeat is a transient wait, not a failure. */
+	if (stage === 'lock' && reason === 'busy')
+		return _('Waiting for another prewarm pass to finish');
 	return _('Stopped at %s: %s').format(warmStageLabel(stage), warmReasonLabel(reason));
 }
 

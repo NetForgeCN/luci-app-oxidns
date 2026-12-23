@@ -261,8 +261,14 @@ emit_warm_keeper_status() {
 	WKSD_ACTIVE=0; WKSD_PROMOTED=0; WKSD_HEAT=0
 	[ -f "$WKSD_STATE_DIR/active.txt" ] && \
 		WKSD_ACTIVE="$(wc -l < "$WKSD_STATE_DIR/active.txt" 2>/dev/null | awk '{print $1+0}')"
+	# Count the same validated domain lines that promoted_domains samples, so
+	# the numeric count can never disagree with the displayed domain list.
 	[ -f "$WKSD_STATE_DIR/promoted.txt" ] && \
-		WKSD_PROMOTED="$(wc -l < "$WKSD_STATE_DIR/promoted.txt" 2>/dev/null | awk '{print $1+0}')"
+		WKSD_PROMOTED="$(awk '
+			{ sub(/\r$/, ""); gsub(/^[[:space:]]+|[[:space:]]+$/, "")
+			  if ($0 == "" || substr($0,1,1) == "#") next
+			  if ($0 ~ /^[A-Za-z0-9._-]+$/) n++ }
+			END { print n+0 }' "$WKSD_STATE_DIR/promoted.txt")"
 	[ -f "$WKSD_STATE_DIR/heat.tsv" ] && \
 		WKSD_HEAT="$(wc -l < "$WKSD_STATE_DIR/heat.tsv" 2>/dev/null | awk '{print $1+0}')"
 
