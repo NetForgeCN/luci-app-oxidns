@@ -2,7 +2,7 @@
 # One-command release trigger for luci-app-oxidns.
 #
 # Usage:
-#   ./scripts/release-trigger.sh              # next patch version, e.g. 0.3.6 -> 0.3.7
+#   ./scripts/release-trigger.sh              # next patch version, e.g. 0.3.7 -> 0.3.8
 #   ./scripts/release-trigger.sh 0.4.0        # explicit semver (must be > current)
 #   ./scripts/release-trigger.sh --dry-run    # print the plan without changing anything
 #   ./scripts/release-trigger.sh --no-wait    # push tag and return without watching CI
@@ -197,8 +197,14 @@ if [ "$NO_WAIT" = 1 ]; then
 	exit 0
 fi
 
-RUN_ID="$(gh run list --repo "$RELEASE_REPO" --workflow "$WF" --limit 10 --json databaseId,headBranch \
-	--jq "map(select(.headBranch == \"v$TARGET\")) | .[0].databaseId // empty")"
+# GitHub Actions can take a few seconds to surface a newly pushed tag's run.
+RUN_ID=""
+for attempt in {1..10}; do
+	RUN_ID="$(gh run list --repo "$RELEASE_REPO" --workflow "$WF" --limit 10 --json databaseId,headBranch \
+		--jq "map(select(.headBranch == \"v$TARGET\")) | .[0].databaseId // empty" || true)"
+	[ -n "$RUN_ID" ] && break
+	[ "$attempt" -lt 10 ] && sleep 3
+done
 [ -n "$RUN_ID" ] || die "could not find the workflow run for v$TARGET (check https://github.com/$RELEASE_REPO/actions)"
 
 info "waiting for workflow run $RUN_ID"
