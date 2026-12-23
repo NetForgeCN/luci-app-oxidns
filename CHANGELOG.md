@@ -30,7 +30,7 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 | `rules-v*` | Geo/rules data snapshots, not app versions | Data channel, not versioned here |
 | `backup/*`, `pre-*`, `ui-consolidation-baseline` | Internal checkpoints | Archive only |
 
-## [Unreleased]
+## [0.3.13] - 2026-12-23
 
 ### Changed
 
