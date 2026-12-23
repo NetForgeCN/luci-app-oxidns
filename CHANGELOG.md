@@ -30,6 +30,30 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 | `rules-v*` | Geo/rules data snapshots, not app versions | Data channel, not versioned here |
 | `backup/*`, `pre-*`, `ui-consolidation-baseline` | Internal checkpoints | Archive only |
 
+## [Unreleased]
+
+### Changed
+
+- Warm keeper boot health: replaced the "probe once, sleep INTERVAL (5 min),
+  require two consecutive full passes" startup path with a 5s boot polling loop.
+  The keeper now retries local/TCP/UDP until all three pass once, publishes
+  `prewarm_pool` before marking `READY`, and immediately starts the first warm
+  pass plus a one-shot fixed-list pass. If health drops during a scheduled
+  cycle it returns to fast polling instead of sleeping a full interval.
+- Phase-1 prewarm: the first fixed-list pass of a daemon now waits for the
+  keeper's `READY` state (bounded by `GATE_TIMEOUT`) so `prewarm_pool` is
+  installed first and boot entries land in `cache_warm` rather than
+  `cache_abroad`. Disabled/timeout paths remain non-blocking.
+- UI: the dynamic warm keeper status shows `Checking` with per-probe pass/fail
+  chips and boot retry wording; the prewarm page polls `warm_keeper_status`
+  every 3s while booting and stops permanently once `READY`, refreshing the
+  coverage panel once after readiness.
+
+### Fixed
+
+- Warm keeper: create the state directory before the boot health loop writes
+  `health.state`, so a fresh `/var` after boot no longer loses the probe status.
+
 ## [0.3.10] - 2026-12-23
 
 ### Changed

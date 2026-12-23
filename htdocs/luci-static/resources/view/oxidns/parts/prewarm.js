@@ -353,6 +353,7 @@ function intervalWarning(interval, lazyTtl) {
 
 var WARM_HEALTH_LABELS = {
 	READY: _('Ready'),
+	CHECKING: _('Checking'),
 	DEGRADED: _('Degraded'),
 	DOWN: _('Not ready')
 };
@@ -360,7 +361,7 @@ var WARM_HEALTH_LABELS = {
 function warmHealthClass(health) {
 	if (health === 'READY')
 		return 'metric-badge badge-good';
-	if (health === 'DEGRADED')
+	if (health === 'CHECKING' || health === 'DEGRADED')
 		return 'metric-badge badge-warn';
 	return 'metric-badge badge-bad';
 }
@@ -375,28 +376,32 @@ function healthChip(name, ok) {
 	}, name + ' ' + (ok ? '\u2713' : '\u2717'));
 }
 
-/* Explain the health badge in words. The state machine is:
- *   - DOWN      local resolver probe failed (core not answering)
- *   - DEGRADED  first full pass, or only part of local/TCP/UDP is up
- *   - READY     two consecutive full passes
- * `passes` is the consecutive full-pass count from the keeper. */
+/* Explain the health badge in words. After a restart the keeper polls
+ * local/TCP/UDP every 5s and does NOT run a warm cycle until all three pass;
+ * the first full pass publishes prewarm_pool and starts the first warm pass.
+ *   - CHECKING  boot polling in progress; the UI polls until READY
+ *   - DOWN      local resolver probe failed (core not answering yet)
+ *   - DEGRADED  only part of local/TCP/UDP is up
+ *   - READY     all three checks passed, warming active */
 function warmHealthReason(status) {
 	function flag(v) { return v === true || v === 1; }
 	var health = (status && status.health) || 'DOWN';
 	var local = flag(status && status.health_local);
 	var tcp = flag(status && status.health_tcp);
 	var udp = flag(status && status.health_udp);
-	var passes = parseInt(status && status.health_passes, 10) || 0;
+	var booting = flag(status && status.health_booting) || health === 'CHECKING';
 
 	if (health === 'READY')
-		return _('Three checks passed in two consecutive rounds; current status is healthy');
+		return _('All three checks passed; warm pool published and first warm pass started');
 	if (!local)
-		return _('Local resolver probe failed; warming is paused');
+		return booting
+			? _('Local resolver not answering yet; retrying every 5s, warming starts once all checks pass')
+			: _('Local resolver probe failed; warming is paused');
 	if (local && !tcp && !udp)
-		return _('Neither external probe passed; waiting for TCP or UDP');
-	if (passes >= 1 && tcp && udp)
-		return _('First round fully passed (%s of 2); waiting for the second round').format(passes);
-	return _('One or more checks failed; two consecutive full rounds are required for healthy');
+		return _('Neither external probe passed; retrying until TCP or UDP answers');
+	return booting
+		? _('Some checks passed; retrying every 5s until all three pass, then the first warm pass starts automatically')
+		: _('One or more checks failed; all three must pass to start warming');
 }
 
 function lastRunText(ts) {
@@ -478,7 +483,7 @@ function warmKeeperStatusPanel(status) {
 		}).join(', ')
 		: _('none yet');
 
-	return E('div', { 'class': 'oxidns-warm-status cbi-section' }, [
+	return E('div', { 'id': 'oxidns-warm-status-panel', 'class': 'oxidns-warm-status cbi-section' }, [
 		E('h3', {}, _('Dynamic warm keeper status')),
 		E('div', { 'class': 'table cbi-section-table' }, [
 			row(_('Switch / process'),
@@ -514,7 +519,7 @@ function warmKeeperStatusPanel(status) {
 			row(_('Hottest candidates'), E('span', { 'class': 'oxidns-mono-input' }, heatText))
 		]),
 		description('oxidns-warm-status-description',
-			_('This pool is discovered automatically from query history every 5 minutes; only foreign domains are warmed. Run now prewarms the fixed list only and does not update this pool. Cold-domain cleanup runs once a day automatically and needs no manual action. Health: a failed local probe is not ready; a partial pass is degraded; two consecutive full passes are healthy.'))
+			_('This pool is discovered automatically from query history every 5 minutes; only foreign domains are warmed. After a restart the keeper polls local/TCP/UDP every 5s until all three pass, publishes prewarm_pool and starts the first warm pass automatically; this page polls the result until ready. Run now prewarms the fixed list only and does not update this pool. Cold-domain cleanup runs once a day automatically and needs no manual action.'))
 	]);
 }
 
@@ -555,7 +560,70 @@ function prewarmCoveragePanel(coverage) {
 			_('Some cache instances could not be read; counts are partial.')));
 	children.push(description('oxidns-coverage-description',
 		_('Counts domains from the fixed list and active warm pool across all cache instances, not only cache_warm. cache_warm is the foreign prewarm slice and is included in the Abroad cache totals.')));
-	return E('div', { 'class': 'oxidns-warm-status cbi-section' }, children);
+	return E('div', { 'id': 'oxidns-prewarm-coverage-panel', 'class': 'oxidns-warm-status cbi-section' }, children);
+}
+
+/* After a restart, poll warm_keeper_status until all three health probes pass
+ * (READY), then stop permanently. Only the status panel is swapped in place so
+ * the user's edits in the prewarm list are never overwritten. */
+var HEALTH_POLL_MS = 3000;
+var healthPollTimer = null;
+var healthPollBusy = false;
+
+function stopHealthPolling() {
+	if (healthPollTimer !== null) {
+		clearInterval(healthPollTimer);
+		healthPollTimer = null;
+	}
+}
+
+function replacePanel(id, node) {
+	var old = document.getElementById(id);
+	if (old && old.parentNode && node)
+		old.parentNode.replaceChild(node, old);
+}
+
+function refreshCoverageOnce() {
+	return Promise.resolve(callPrewarmCoverage()).then(function(coverage) {
+		replacePanel('oxidns-prewarm-coverage-panel', prewarmCoveragePanel(coverage));
+	}).catch(function() {
+		return null;
+	});
+}
+
+function pollHealthUntilReady() {
+	if (healthPollBusy)
+		return;
+	healthPollBusy = true;
+	Promise.resolve(callWarmKeeperStatus()).then(function(status) {
+		if (!status)
+			return;
+		replacePanel('oxidns-warm-status-panel', warmKeeperStatusPanel(status));
+		if (status.health === 'READY') {
+			stopHealthPolling();
+			setStatus(_('Health checks all passed; the first warm pass has started.'), false);
+			/* The first warm pass is still filling cache_warm; refresh the
+			 * coverage table once shortly after readiness (not a poll). */
+			setTimeout(refreshCoverageOnce, 8000);
+		}
+		else if (status.enabled === 0 || status.running === 0)
+			stopHealthPolling();
+	}, function() {
+		/* Transient ubus/RPC failure: keep polling until READY. */
+	}).then(function() {
+		healthPollBusy = false;
+	});
+}
+
+function maybeStartHealthPolling(status) {
+	stopHealthPolling();
+	if (!status)
+		return;
+	var on = status.enabled === true || status.enabled === 1;
+	var running = status.running === true || status.running === 1;
+	if (on && running && status.health !== 'READY') {
+		healthPollTimer = setInterval(pollHealthUntilReady, HEALTH_POLL_MS);
+	}
 }
 
 return baseclass.extend({
@@ -721,6 +789,7 @@ return baseclass.extend({
 			])
 		]));
 		viewHandle.root = viewRoot;
+		maybeStartHealthPolling(settings.warm_status);
 		return viewRoot;
 	},
 

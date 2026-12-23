@@ -141,6 +141,8 @@ let RECORDER_TOP_FAIL = false;
 // mock returns {ok:true} and the frontend must fall back to local parsing.
 let SUMMARY_FIXTURE = null;
 
+let WARM_HEALTH_OVERRIDE = null;
+
 function ubusReply(obj, method, params) {
 	switch (`${obj}.${method}`) {
 	case 'session.access': return { access: true };
@@ -253,8 +255,8 @@ function ubusReply(obj, method, params) {
 		protocol: 'auto', server: '127.0.0.1', port: '5335', interval: '300',
 		listener_port: '5335', listener_server: '127.0.0.1', lazy_cache_ttl: '900',
 		content: 'github.com\n' };
-	case 'luci.oxidns.warm_keeper_status': return { ok: true, enabled: true, running: true,
-		health: 'READY', health_local: 1, health_tcp: 1, health_udp: 1, health_passes: 2,
+	case 'luci.oxidns.warm_keeper_status': return WARM_HEALTH_OVERRIDE || { ok: true, enabled: true, running: true,
+		health: 'READY', health_local: 1, health_tcp: 1, health_udp: 1, health_passes: 2, health_booting: 0,
 		active: 3, promoted: 2, heat_candidates: 5, last_warm_ok: 8, last_warm_total: 9,
 		last_preflush: 1, last_preflush_planned: 2, last_run: 1760000000,
 		last_stage: 'warm', last_reason: '',
@@ -458,8 +460,8 @@ check('prewarm: dynamic pool status rendered', /Dynamic warm keeper status/.test
 check('prewarm: switch and process state rendered', /Enabled \/ Running/.test(pwText), pwText);
 check('prewarm: health sub-checks rendered as pass/fail chips',
 	/local \u2713[\s\S]*TCP \u2713[\s\S]*UDP \u2713/.test(pwText), pwText);
-check('prewarm: healthy reason explains two consecutive rounds',
-	/consecutive rounds; current status is healthy/.test(pwText), pwText);
+check('prewarm: healthy reason explains boot-ready state',
+	/All three checks passed; warm pool published and first warm pass started/.test(pwText), pwText);
 check('prewarm: last cycle completed normally', /Completed normally/.test(pwText), pwText);
 check('prewarm: last cold-domain check rendered', /2026-12-17 \/ 2/.test(pwText), pwText);
 check('prewarm: promoted domains shown in status', /chatgpt\.com/.test(pwText));
@@ -488,6 +490,67 @@ check('prewarm: flash notice rendered from load result',
 pwFlashNode.remove();
 // Remove only this panel; leave the settings panel DOM for the helpers below.
 pwNode.remove();
+
+// Boot health polling: render with CHECKING, drive the poll callback until
+// READY, and assert polling stops permanently once all three probes pass.
+{
+	const bootStatus = { ok: true, enabled: true, running: true,
+		health: 'CHECKING', health_local: 1, health_tcp: 1, health_udp: 0,
+		health_passes: 0, health_booting: 1, active: 0, promoted: 0,
+		heat_candidates: 0, last_warm_ok: 0, last_warm_total: 0,
+		last_preflush: 0, last_preflush_planned: 0, last_run: 0,
+		last_stage: 'health', last_reason: 'gate_down',
+		last_expiry_date: '', last_expiry_dropped: 0,
+		promoted_domains: [], top_heat: [] };
+	WARM_HEALTH_OVERRIDE = bootStatus;
+	const realSetInterval = window.setInterval;
+	const realClearInterval = window.clearInterval;
+	const realSetTimeout = window.setTimeout;
+	let pollFn = null, pollId = 0, stopped = 0, deferred = [];
+	window.setInterval = (fn) => { pollFn = fn; return ++pollId; };
+	window.clearInterval = (id) => { if (id === pollId) { stopped++; pollFn = null; } };
+	window.setTimeout = (fn) => { deferred.push(fn); return 1; };
+	try {
+		const beforePoll = calls.length;
+		const bootData = await pwPanel.load();
+		const bootNode = pwPanel.render(bootData);
+		document.getElementById('view').appendChild(bootNode);
+		check('prewarm: checking state starts health polling',
+			!!pollFn && /Checking/.test(bootNode.textContent), bootNode.textContent);
+		await pollFn();
+		await sleep(20);
+		check('prewarm: polling continues while health is not ready',
+			!!pollFn && stopped === 0, `stopped=${stopped}`);
+		WARM_HEALTH_OVERRIDE = Object.assign({}, bootStatus, {
+			health: 'READY', health_udp: 1, health_passes: 1, health_booting: 0,
+			last_stage: 'warm', last_reason: ''
+		});
+		await pollFn();
+		await sleep(20);
+		check('prewarm: READY stops health polling', stopped === 1 && pollFn === null,
+			`stopped=${stopped} timer=${!!pollFn}`);
+		const panel = document.getElementById('oxidns-warm-status-panel');
+		check('prewarm: status panel updated in place to READY',
+			!!panel && /Ready/.test(panel.textContent) &&
+			/All three checks passed/.test(panel.textContent),
+			panel && panel.textContent);
+		const pollCalls = calls.slice(beforePoll).filter(c => c[1] === 'warm_keeper_status');
+		check('prewarm: warm_keeper_status polled exactly once per tick',
+			pollCalls.length === 3, String(pollCalls.length));
+		for (const fn of deferred) fn();
+		await sleep(20);
+		const covCalls = calls.slice(beforePoll).filter(c => c[1] === 'prewarm_coverage');
+		check('prewarm: coverage refreshed once after readiness',
+			covCalls.length === 2, String(covCalls.length));
+		bootNode.remove();
+	}
+	finally {
+		window.setInterval = realSetInterval;
+		window.clearInterval = realClearInterval;
+		window.setTimeout = realSetTimeout;
+		WARM_HEALTH_OVERRIDE = null;
+	}
+}
 
 // ------------------------------------------------------------ helpers
 function revealOf(input) {

@@ -210,7 +210,7 @@ emit_warm_keeper_status() {
 	WKSD_STATE_DIR="${OXIDNS_WK_STATE_DIR:-/var/lib/oxidns/warm-keeper}"
 	WKSD_HEALTH="$(cat "$WKSD_STATE_DIR/health.state" 2>/dev/null || printf 'DOWN')"
 	case "$WKSD_HEALTH" in
-		READY|DEGRADED|DOWN) ;;
+		READY|DEGRADED|DOWN|CHECKING) ;;
 		*) WKSD_HEALTH=DOWN ;;
 	esac
 	# UCI switch and procd instance state are shown separately: a process may be
@@ -235,14 +235,15 @@ emit_warm_keeper_status() {
 			WKSD_RUNNING=1; break
 		fi
 	done
-	# Health sub-checks are written by the keeper on every cycle.
-	WKSD_LOCAL=0; WKSD_TCP=0; WKSD_UDP=0; WKSD_PASSES=0
+	# Health sub-checks are written by the keeper on every probe/cycle.
+	WKSD_LOCAL=0; WKSD_TCP=0; WKSD_UDP=0; WKSD_PASSES=0; WKSD_BOOTING=0
 	if [ -r "$WKSD_STATE_DIR/health.detail" ]; then
 		WKSD_HD="$(cat "$WKSD_STATE_DIR/health.detail" 2>/dev/null)"
 		case "$WKSD_HD" in *local=1*) WKSD_LOCAL=1 ;; esac
 		case "$WKSD_HD" in *tcp=1*) WKSD_TCP=1 ;; esac
 		case "$WKSD_HD" in *udp=1*) WKSD_UDP=1 ;; esac
 		WKSD_PASSES="$(printf '%s' "$WKSD_HD" | sed -n 's/.*passes=\([0-9][0-9]*\).*/\1/p' | head -1)"
+		case "$WKSD_HD" in *boot=1*) WKSD_BOOTING=1 ;; esac
 	fi
 	case "$WKSD_PASSES" in ''|*[!0-9]*) WKSD_PASSES=0 ;; esac
 	# Last cold-expiry run: date<TAB>dropped<TAB>ok.
@@ -314,8 +315,8 @@ emit_warm_keeper_status() {
 	printf '"enabled":%s,"running":%s' "$WKSD_ENABLED" "$WKSD_RUNNING"
 	printf ',"health":'
 	json_string "$WKSD_HEALTH"
-	printf ',"health_local":%s,"health_tcp":%s,"health_udp":%s,"health_passes":%s' \
-		"$WKSD_LOCAL" "$WKSD_TCP" "$WKSD_UDP" "$WKSD_PASSES"
+	printf ',"health_local":%s,"health_tcp":%s,"health_udp":%s,"health_passes":%s,"health_booting":%s' \
+		"$WKSD_LOCAL" "$WKSD_TCP" "$WKSD_UDP" "$WKSD_PASSES" "$WKSD_BOOTING"
 	printf ',"active":%s,"promoted":%s,"heat_candidates":%s' \
 		"${WKSD_ACTIVE:-0}" "${WKSD_PROMOTED:-0}" "${WKSD_HEAT:-0}"
 	printf ',"last_warm_ok":%s,"last_warm_total":%s,"last_preflush":%s,"last_preflush_planned":%s,"last_run":%s' \

@@ -881,9 +881,6 @@ msgstr ""
 msgid "Firmware pinned release"
 msgstr ""
 
-msgid "First round fully passed (%s of 2); waiting for the second round"
-msgstr ""
-
 msgid "Flush all cache entries?"
 msgstr ""
 
@@ -1115,9 +1112,6 @@ msgstr ""
 msgid "Negative cache"
 msgstr ""
 
-msgid "Neither external probe passed; waiting for TCP or UDP"
-msgstr ""
-
 msgid "Never"
 msgstr ""
 
@@ -1209,9 +1203,6 @@ msgid "Observation"
 msgstr ""
 
 msgid "Observe"
-msgstr ""
-
-msgid "One or more checks failed; two consecutive full rounds are required for healthy"
 msgstr ""
 
 msgid "One rule per line, e.g. example.com or full:foo.bar"
@@ -1958,16 +1949,10 @@ msgstr ""
 msgid "This plugin has no manually runnable jobs"
 msgstr ""
 
-msgid "This pool is discovered automatically from query history every 5 minutes; only foreign domains are warmed. Run now prewarms the fixed list only and does not update this pool. Cold-domain cleanup runs once a day automatically and needs no manual action. Health: a failed local probe is not ready; a partial pass is degraded; two consecutive full passes are healthy."
-msgstr ""
-
 msgid "This port differs from the OxiDNS listener (%s). Queries here reach nothing, so prewarming has no effect."
 msgstr ""
 
 msgid "This record has no execution path"
-msgstr ""
-
-msgid "Three checks passed in two consecutive rounds; current status is healthy"
 msgstr ""
 
 msgid "Time"
@@ -2642,4 +2627,28 @@ msgid "not cached"
 msgstr ""
 
 msgid "stale only"
+msgstr ""
+
+msgid "All three checks passed; warm pool published and first warm pass started"
+msgstr ""
+
+msgid "Checking"
+msgstr ""
+
+msgid "Health checks all passed; the first warm pass has started."
+msgstr ""
+
+msgid "Local resolver not answering yet; retrying every 5s, warming starts once all checks pass"
+msgstr ""
+
+msgid "Neither external probe passed; retrying until TCP or UDP answers"
+msgstr ""
+
+msgid "One or more checks failed; all three must pass to start warming"
+msgstr ""
+
+msgid "Some checks passed; retrying every 5s until all three pass, then the first warm pass starts automatically"
+msgstr ""
+
+msgid "This pool is discovered automatically from query history every 5 minutes; only foreign domains are warmed. After a restart the keeper polls local/TCP/UDP every 5s until all three pass, publishes prewarm_pool and starts the first warm pass automatically; this page polls the result until ready. Run now prewarms the fixed list only and does not update this pool. Cold-domain cleanup runs once a day automatically and needs no manual action."
 msgstr ""

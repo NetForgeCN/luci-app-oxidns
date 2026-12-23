@@ -1707,16 +1707,38 @@ done
 # Health gate is path-based, not process-based.
 grep -qF 'health_local' "$RPCD_SRC" || \
 	{ echo "warm keeper status: health_local missing" >&2; exit 1; }
-# r54: READY must be a two-consecutive-full-pass counter, not a prev==READY latch.
+# Boot health loop: READY on the FIRST full pass (no two-round latch), reached
+# by polling every HEALTH_POLL_INTERVAL after a restart instead of sleeping
+# INTERVAL (5 min) on the first race with core boot.
 grep -qF 'passes=$((prev_passes + 1))' "$WK" || \
 	{ echo "warm keeper: consecutive full-pass counter missing" >&2; exit 1; }
-grep -qF '"$passes" -ge 2' "$WK" || \
-	{ echo "warm keeper: READY must need two full passes" >&2; exit 1; }
+grep -qF '"$passes" -ge 1' "$WK" || \
+	{ echo "warm keeper: READY must need only one full pass" >&2; exit 1; }
+if grep -qF '"$passes" -ge 2' "$WK"; then
+	echo "warm keeper: two-round health latch must be removed" >&2; exit 1
+fi
 if grep -qF 'prev != "READY"' "$WK"; then
 	echo "warm keeper: prev==READY latch must be removed" >&2; exit 1
 fi
+grep -qF 'HEALTH_POLL_INTERVAL="${WK_HEALTH_POLL:-5}"' "$WK" || \
+	{ echo "warm keeper: boot health poll interval missing" >&2; exit 1; }
+grep -qF 'BOOTSTRAPPING=1' "$WK" || \
+	{ echo "warm keeper: boot probing state missing" >&2; exit 1; }
+grep -qF 'BOOTSTRAP_RETRY=1' "$WK" || \
+	{ echo "warm keeper: health-drop fast retry missing" >&2; exit 1; }
+awk '/BOOTSTRAPPING=1$/{f=1} f{print} f&&/^done$/{exit}' "$WK" | \
+	grep -qF 'publish_pool' || \
+	{ echo "warm keeper: boot must publish the pool before READY warming" >&2; exit 1; }
+grep -qF 'wait_for_warm_pool' root/usr/libexec/oxidns-prewarm || \
+	{ echo "phase 1: must wait for keeper health before the first pass" >&2; exit 1; }
 grep -qF 'health_passes' "$RPCD_SRC" || \
 	{ echo "warm keeper status: health_passes missing" >&2; exit 1; }
+grep -qF 'health_booting' "$RPCD_SRC" || \
+	{ echo "warm keeper status: health_booting missing" >&2; exit 1; }
+grep -qF 'pollHealthUntilReady' "$PW_JS" || \
+	{ echo "prewarm: frontend health polling missing" >&2; exit 1; }
+grep -qF 'stopHealthPolling' "$PW_JS" || \
+	{ echo "prewarm: frontend polling stop missing" >&2; exit 1; }
 # Frontend: health reason + explicit per-probe pass/fail chips.
 PW_JS=htdocs/luci-static/resources/view/oxidns/parts/prewarm.js
 grep -qF 'function warmHealthReason' "$PW_JS" || \
@@ -1729,25 +1751,28 @@ fi
 if grep -q 'dae_ok' "$WK"; then
 	echo "warm keeper: DAE process health gate must be removed" >&2; exit 1
 fi
-# Behaviour test: health state must reach READY on the second consecutive full
-# pass (the old prev==READY latch never could), reset on a partial pass, and
-# report DOWN when the local resolver fails.
+# Behaviour test: health state must reach READY on the FIRST full pass, reset
+# on a partial pass, report DOWN when the local resolver fails, and mark
+# CHECKING while boot polling is still in progress.
 WK_HS=$(mktemp -d "${TMPDIR:-/tmp}/wk-health.XXXXXX") || exit 1
 wk_health() {
-	WK_STATE_DIR="$WK_HS" WK_HEALTH_RESULT="$1" sh "$WK" --health >/dev/null 2>&1 || true
+	WK_STATE_DIR="$WK_HS" BOOTSTRAPPING="${2:-0}" WK_HEALTH_RESULT="$1" \
+		sh "$WK" --health >/dev/null 2>&1 || true
 	printf '%s/%s' "$(cat "$WK_HS/health.state" 2>/dev/null)" \
 		"$(sed -n 's/.*passes=\([0-9]*\).*/\1/p' "$WK_HS/health.detail" 2>/dev/null)"
 }
+[ "$(wk_health '0 0 0' 1)" = 'CHECKING/0' ] || \
+	{ echo "warm keeper health: boot local failure must be CHECKING/0" >&2; exit 1; }
 [ "$(wk_health '0 0 0')" = 'DOWN/0' ] || \
 	{ echo "warm keeper health: local failure must be DOWN/0, got $(wk_health '0 0 0')" >&2; exit 1; }
 [ "$(wk_health '1 1 0')" = 'DEGRADED/0' ] || \
 	{ echo "warm keeper health: partial pass must be DEGRADED/0" >&2; exit 1; }
-[ "$(wk_health '1 1 1')" = 'DEGRADED/1' ] || \
-	{ echo "warm keeper health: first full pass must be DEGRADED/1" >&2; exit 1; }
-[ "$(wk_health '1 1 1')" = 'READY/2' ] || \
-	{ echo "warm keeper health: second full pass must be READY/2" >&2; exit 1; }
-[ "$(wk_health '1 0 1')" = 'DEGRADED/0' ] || \
+[ "$(wk_health '1 1 1')" = 'READY/1' ] || \
+	{ echo "warm keeper health: first full pass must be READY/1" >&2; exit 1; }
+[ "$(wk_health '1 0 1' 1)" = 'CHECKING/0' ] || \
 	{ echo "warm keeper health: any failed probe must reset the counter" >&2; exit 1; }
+[ "$(wk_health '1 1 1')" = 'READY/1' ] || \
+	{ echo "warm keeper health: recovery after a failed probe must be READY/1" >&2; exit 1; }
 rm -rf "$WK_HS"
 if grep -q 'gate_dae_running' root/usr/libexec/oxidns-prewarm; then
 	echo "phase 1: DAE process readiness gate must be removed" >&2; exit 1
@@ -1866,7 +1891,7 @@ rm -rf "$WK_I"
 # on-disk state, and must degrade to a zero/DOWN snapshot on a fresh install.
 WK_S=$(mktemp -d "${TMPDIR:-/tmp}/wk-status.XXXXXX") || exit 1
 printf 'READY\n' > "$WK_S/health.state"
-printf 'local=1 tcp=1 udp=1 passes=2\n' > "$WK_S/health.detail"
+printf 'local=1 tcp=1 udp=1 passes=2 boot=0\n' > "$WK_S/health.detail"
 printf '2026-12-17\t2\t1\tCOMPLETE\n' > "$WK_S/expiry.state"
 printf 'github.com\nchatgpt.com\n' > "$WK_S/promoted.txt"
 printf 'github.com\n' > "$WK_S/active.txt"
@@ -1874,7 +1899,7 @@ printf 'chatgpt.com\t10\t3\t1\t4\t2026-12-17\n' > "$WK_S/heat.tsv"
 printf '{"ok":42,"total":45,"health":"READY","active":1,"preflush":3,"preflush_planned":5,"stage":"warm","reason":"","ts":1797487200}\n' > "$WK_S/metrics.json"
 WK_S_JSON="$(printf '{}\n' | OXIDNS_WK_STATE_DIR="$WK_S" \
 	sh root/usr/libexec/rpcd/luci.oxidns call warm_keeper_status 2>/dev/null)"
-printf '%s' "$WK_S_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["enabled"]==1 and d["health"]=="READY" and d["health_local"]==1 and d["health_tcp"]==1 and d["health_udp"]==1 and d["health_passes"]==2 and d["last_expiry_date"]=="2026-12-17" and d["last_expiry_dropped"]==2 and d["last_expiry_state"]=="COMPLETE" and d["last_preflush"]==3 and d["last_preflush_planned"]==5 and d["active"]==1 and d["promoted"]==2 and d["last_warm_ok"]==42 and d["last_stage"]=="warm" and d["last_reason"]=="" and d["promoted_domains"][0]=="github.com" and d["top_heat"][0]["name"]=="chatgpt.com"' || \
+printf '%s' "$WK_S_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["enabled"]==1 and d["health"]=="READY" and d["health_local"]==1 and d["health_tcp"]==1 and d["health_udp"]==1 and d["health_passes"]==2 and d["health_booting"]==0 and d["last_expiry_date"]=="2026-12-17" and d["last_expiry_dropped"]==2 and d["last_expiry_state"]=="COMPLETE" and d["last_preflush"]==3 and d["last_preflush_planned"]==5 and d["active"]==1 and d["promoted"]==2 and d["last_warm_ok"]==42 and d["last_stage"]=="warm" and d["last_reason"]=="" and d["promoted_domains"][0]=="github.com" and d["top_heat"][0]["name"]=="chatgpt.com"' || \
 	{ echo "warm keeper status: unexpected snapshot: $WK_S_JSON" >&2; exit 1; }
 # A stuck keeper must expose stage/reason so the UI can say where it stopped.
 printf '{"ok":0,"total":0,"health":"READY","active":0,"stage":"discover","reason":"recorder_partial","ts":1797487300}\n' > "$WK_S/metrics.json"
@@ -1885,8 +1910,14 @@ printf '%s' "$WK_STUCK_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdi
 WK_EMPTY=$(mktemp -d "${TMPDIR:-/tmp}/wk-status-empty.XXXXXX") || exit 1
 WK_E_JSON="$(printf '{}\n' | OXIDNS_WK_STATE_DIR="$WK_EMPTY" \
 	sh root/usr/libexec/rpcd/luci.oxidns call warm_keeper_status 2>/dev/null)"
-printf '%s' "$WK_E_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["health"]=="DOWN" and d["active"]==0 and d["promoted_domains"]==[]' || \
+printf '%s' "$WK_E_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["health"]=="DOWN" and d["health_booting"]==0 and d["active"]==0 and d["promoted_domains"]==[]' || \
 	{ echo "warm keeper status: fresh install should be DOWN/zero: $WK_E_JSON" >&2; exit 1; }
+printf 'CHECKING\n' > "$WK_EMPTY/health.state"
+printf 'local=1 tcp=1 udp=0 passes=0 boot=1\n' > "$WK_EMPTY/health.detail"
+WK_C_JSON="$(printf '{}\n' | OXIDNS_WK_STATE_DIR="$WK_EMPTY" \
+	sh root/usr/libexec/rpcd/luci.oxidns call warm_keeper_status 2>/dev/null)"
+printf '%s' "$WK_C_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["health"]=="CHECKING" and d["health_local"]==1 and d["health_tcp"]==1 and d["health_udp"]==0 and d["health_booting"]==1' || \
+	{ echo "warm keeper status: boot probing should be CHECKING/booting: $WK_C_JSON" >&2; exit 1; }
 rm -rf "$WK_S" "$WK_EMPTY"
 
 rm -rf "$WK_T"
