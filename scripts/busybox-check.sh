@@ -24,7 +24,7 @@ FNS="$WORK/fns.sh"
 RPCD="$REPO/root/usr/libexec/rpcd/luci.oxidns"
 AUTH="$REPO/root/usr/libexec/oxidns-auth"
 awk '/^metrics_query_build\(\) \{/,/^\}/' "$RPCD" > "$FNS"
-awk '/^validate_uploaded_binary\(\) \{/,/^\}/' "$RPCD" >> "$FNS"
+awk '/^validate_uploaded_binary\(\) \{/,/^\}/' "$RPCD" "$REPO/root/usr/libexec/rpcd/oxidns-lib/20-core.sh" >> "$FNS"
 awk '/^auth_random_secret\(\) \{/,/^\}/' "$AUTH" >> "$FNS"
 awk '/^credentials_random_secret\(\) \{/,/^\}/' "$RPCD" >> "$FNS"
 [ -s "$FNS" ] || { echo "busybox-check: could not extract functions" >&2; exit 1; }
