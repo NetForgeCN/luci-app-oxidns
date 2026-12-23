@@ -12,10 +12,10 @@ PKG_VERSION:=0.3.6
 # have been removed as well.
 PKG_RELEASE:=1
 
-# CodeMirror (htdocs/luci-static/resources/oxidns-codemirror) is MIT licensed;
+# Ace Editor (htdocs/luci-static/resources/oxidns-ace) is BSD-3-Clause licensed;
 # both license texts are shipped in the package metadata.
-PKG_LICENSE:=GPL-3.0-or-later AND MIT
-PKG_LICENSE_FILES:=LICENSE htdocs/luci-static/resources/oxidns-codemirror/LICENSE
+PKG_LICENSE:=GPL-3.0-or-later AND BSD-3-Clause
+PKG_LICENSE_FILES:=LICENSE htdocs/luci-static/resources/oxidns-ace/LICENSE
 PKG_MAINTAINER:=NetForgeCN
 
 LUCI_TITLE:=LuCI support for OxiDNS

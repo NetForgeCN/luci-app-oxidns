@@ -29,7 +29,7 @@ The UI has four workspaces, with navigation in the LuCI sidebar:
 | `Metrics` | Plugins | Scheduled tasks, cache state, matchers, dynamic rules and reload |
 | `Metrics` | Raw metrics | All collected metrics, category navigation and search |
 | `Diagnostics` | — | Full core probe (serial baseline + pipeline, dial_addr / bootstrap / outbound), dig upstream probe, log filtering |
-| `Configuration` | Config File | CodeMirror YAML editor, validate and save `config.yaml` |
+| `Configuration` | Config File | Ace YAML editor (syntax diagnostics, folding, search & replace), validate and save `config.yaml` |
 | `Configuration` | Settings | Repository, bundle, proxy, paths, logging and API credential management |
 | `Configuration` | DNS Hijack | LAN port 53 redirect switch, target port source, firewall section status |
 | `Configuration` | Prewarm | Enable switch, domain list, target endpoint, interval and manual run |

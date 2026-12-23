@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const RES = '/luci-static/resources';
 const VIEWS = path.join(HERE, '..', 'htdocs', 'luci-static', 'resources', 'view', 'oxidns');
+const ACE_DIR = path.join(HERE, '..', 'htdocs', 'luci-static', 'resources', 'oxidns-ace');
 
 function skip(msg) {
 	console.error(`SKIP ${msg}`);
@@ -55,6 +56,8 @@ for (const f of fs.readdirSync(LUCI_RES)) {
 }
 fs.cpSync(VIEWS, path.join(resDir, 'view', 'oxidns'), { recursive: true });
 fs.mkdirSync(path.join(resDir, 'view', 'oxidns'), { recursive: true });
+if (fs.existsSync(ACE_DIR))
+	fs.cpSync(ACE_DIR, path.join(resDir, 'oxidns-ace'), { recursive: true });
 
 // ------------------------------------------------------------- fake ubus
 const calls = [];
@@ -360,6 +363,27 @@ const dom = new JSDOM(`<!DOCTYPE html><html><head>
 
 const { window } = dom;
 const { document } = window;
+
+// jsdom does not fetch external <script src> by itself; evaluate the vendored
+// Ace scripts from the staged webroot so cmeditor.load() is exercised for real.
+const headAppend = document.head.appendChild.bind(document.head);
+document.head.appendChild = function(node) {
+	const r = headAppend(node);
+	if (node && node.tagName === 'SCRIPT' && node.src && node.src.includes(RES + '/oxidns-ace/')) {
+		Promise.resolve().then(() => {
+			const reply = route(node.src, '');
+			if (reply.status === 200) {
+				try {
+					window.eval(reply.text);
+					node.onload?.({ type: 'load', target: node });
+				}
+				catch (e) { node.onerror?.({ type: 'error', target: node }); }
+			}
+			else node.onerror?.({ type: 'error', target: node });
+		});
+	}
+	return r;
+};
 window.eval(fs.readFileSync(path.join(resDir, 'luci.js'), 'utf8'));
 window.eval(fs.readFileSync(path.join(resDir, 'cbi.js'), 'utf8'));
 
@@ -1209,6 +1233,39 @@ const sDonut = Array.from(sHost.querySelectorAll('.metric-panel'))
 check('stats_summary: donut centre uses the backend region denominator',
 	!!sDonut && sDonut.textContent.trim() === '4,242', sDonut && sDonut.textContent);
 SUMMARY_FIXTURE = null;
+
+// ------------------------------------------------------------- Ace YAML editor
+const cfgPanel = await L.require('view.oxidns.parts.config');
+const cfgData = await cfgPanel.load();
+const cfgNode = cfgPanel.render(cfgData);
+document.getElementById('view').appendChild(cfgNode);
+await sleep(400);
+const cfgTa = document.getElementById('oxidns-config-content');
+const aceHost = cfgTa?.nextElementSibling;
+const aceEd = cfgTa?._cmeditor;
+const aceScripts = Array.from(document.head.querySelectorAll('script[crossorigin="anonymous"]'))
+	.map(s => s.src.split('/').pop().split('?')[0]);
+check('config: vendored Ace mounts in YAML mode with crossorigin scripts',
+	!!aceHost && aceHost.classList.contains('oxidns-ace-host') &&
+	cfgTa.style.display === 'none' &&
+	aceEd?.session?.getMode()?.$id === 'ace/mode/yaml' &&
+	[ 'ace.js', 'mode-yaml.js', 'theme-clouds.js', 'theme-clouds_midnight.js' ]
+		.every(f => aceScripts.includes(f)),
+	`host=${aceHost?.className} mode=${aceEd?.session?.getMode()?.$id} scripts=${aceScripts.join(',')}`);
+check('config: Ace YAML worker URL is versioned',
+	!!window.ace?.config?.moduleUrl('ace/mode/yaml_worker', 'worker')?.includes('worker-yaml.js?v='),
+	window.ace?.config?.moduleUrl('ace/mode/yaml_worker', 'worker'));
+if (aceEd) {
+	aceEd.session.insert({ row: 0, column: 0 }, '# edited\n');
+	check('config: Ace edits sync back to textarea', cfgTa.value.startsWith('# edited\n'),
+		JSON.stringify(cfgTa.value.slice(0, 30)));
+	document.documentElement.setAttribute('data-darkmode', 'true');
+	await sleep(60);
+	check('config: Ace theme follows LuCI dark mode',
+		aceEd.getTheme() === 'ace/theme/clouds_midnight' &&
+		aceEd.container.classList.contains('oxidns-ace-dark'), aceEd.getTheme());
+	document.documentElement.removeAttribute('data-darkmode');
+}
 
 const failed = results.filter(r => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} checks passed`);

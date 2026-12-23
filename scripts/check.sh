@@ -172,16 +172,35 @@ fi
 for _rpcd_f in root/usr/libexec/rpcd/luci.oxidns root/usr/libexec/rpcd/oxidns-lib/*.sh; do sh -n "$_rpcd_f"; done
 unset _rpcd_f
 sh -n root/etc/init.d/oxidns
-# [CodeMirror] the YAML config panel must use the cmeditor wrapper and the
-# assets must ship. The panel now lives under parts/ so the consolidated
-# Configuration tab can embed it.
+# [Ace] the YAML config panel must use the cmeditor wrapper and the vendored
+# prebuilt assets must ship with intact sha384 SRI hashes. The panel lives under
+# parts/ so the consolidated Configuration tab can embed it.
 grep -q 'view.oxidns.cmeditor' htdocs/luci-static/resources/view/oxidns/parts/config.js
 grep -q 'cmeditor.defer' htdocs/luci-static/resources/view/oxidns/parts/config.js
 test -s htdocs/luci-static/resources/view/oxidns/cmeditor.js
-test -s htdocs/luci-static/resources/oxidns-codemirror/codemirror.min.js
-test -s htdocs/luci-static/resources/oxidns-codemirror/yaml.min.js
-test -s htdocs/luci-static/resources/oxidns-codemirror/codemirror.min.css
-test -s htdocs/luci-static/resources/oxidns-codemirror/cmtheme.css
+ACE_DIR=htdocs/luci-static/resources/oxidns-ace
+for _ace_f in ace.js mode-yaml.js worker-yaml.js theme-clouds.js theme-clouds_midnight.js oxidns-ace.css LICENSE manifest.json; do
+	test -s "$ACE_DIR/$_ace_f" || { echo "missing vendored Ace asset: $_ace_f" >&2; exit 1; }
+done
+unset _ace_f
+python3 - <<'PY' || { echo "Ace asset version / SRI hash drift" >&2; exit 1; }
+import base64, hashlib, json, re
+d = 'htdocs/luci-static/resources/oxidns-ace'
+m = json.load(open(d + '/manifest.json'))
+src = open('htdocs/luci-static/resources/view/oxidns/cmeditor.js').read()
+ver = re.search(r"ASSET_VERSION\s*=\s*'([^']+)'", src).group(1)
+assert m['version'] == ver, (m['version'], ver)
+embedded = dict(re.findall(r"'([^']+\.js|[^']+\.css)':\s*'sha384-([^']+)'", src))
+# worker-yaml.js is loaded as a Worker (no SRI attribute support), so it is
+# hashed in manifest.json only; the other assets carry integrity attributes.
+assert set(embedded) == set(m['files']) - { 'worker-yaml.js' }, (set(embedded), set(m['files']))
+for name, value in m['files'].items():
+	hash_b64 = value.split('-', 1)[1]
+	if name in embedded:
+		assert embedded[name] == hash_b64, name
+	actual = base64.b64encode(hashlib.sha384(open(d + '/' + name, 'rb').read()).digest()).decode()
+	assert actual == hash_b64, name
+PY
 
 # [WebUI credentials] The root-only file is the ONLY source. UCI holds no
 # password at all. Both callers of `oxidns check/start` must export the
@@ -2162,7 +2181,7 @@ grep -q '/etc/init.d/oxidns.apk-new' Makefile || {
 	exit 1
 }
 
-# [r17] DNS hijack and the CodeMirror editor must stay wired: consolidated
+# [r17] DNS hijack and the Ace editor must stay wired: consolidated
 # tabs + ACL methods + rpcd emitters + frontend panels. A missing piece leaves
 # a dead tab or a page whose buttons all fail. DNS hijack belongs under
 # Configuration now; Runtime stays read-only status.
@@ -2254,13 +2273,17 @@ else
 fi
 
 # [licenses] core carries the upstream license, rules use a valid SPDX
-# expression, and the vendored CodeMirror MIT license ships in metadata.
+# expression, and the vendored Ace BSD-3-Clause license ships in metadata.
 grep -q '^PKG_LICENSE_FILES:=LICENSE' oxidns-core/Makefile || {
 	echo "oxidns-core/Makefile must declare PKG_LICENSE_FILES for upstream LICENSE" >&2
 	exit 1
 }
-grep -q 'oxidns-codemirror/LICENSE' Makefile || {
-	echo "root Makefile must declare the vendored CodeMirror MIT license" >&2
+grep -q 'oxidns-ace/LICENSE' Makefile || {
+	echo "root Makefile must declare the vendored Ace BSD-3-Clause license" >&2
+	exit 1
+}
+grep -q 'BSD-3-Clause' Makefile || {
+	echo "root Makefile must declare BSD-3-Clause for vendored Ace" >&2
 	exit 1
 }
 

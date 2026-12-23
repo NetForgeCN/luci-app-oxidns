@@ -30,6 +30,18 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 | `rules-v*` | Geo/rules data snapshots, not app versions | Data channel, not versioned here |
 | `backup/*`, `pre-*`, `ui-consolidation-baseline` | Internal checkpoints | Archive only |
 
+## [Unreleased]
+
+### Changed
+
+- Configuration editor: replaced the vendored CodeMirror 5 (MIT) assets with
+  Ace Editor 1.45.2 prebuilt `src-min-noconflict` assets (BSD-3-Clause), with
+  no build step or CDN dependency. The YAML mode runs an in-browser YAML
+  parser worker for line/column syntax diagnostics, plus code folding,
+  find/replace, indent guides and automatic indentation.
+- Kept the `cmeditor.js` wrapper contract, SRI hashing, LuCI dark-mode
+  following and textarea fallback; `parts/config.js` is unchanged.
+
 ## [0.3.6] - 2026-12-23
 
 ### Changed

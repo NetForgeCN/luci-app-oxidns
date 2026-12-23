@@ -29,7 +29,7 @@ OpenWrt 上的 OxiDNS 管理插件。安装后 `服务 -> OxiDNS` 提供内核�
 | `Metrics` 指标 | 插件 | 定时任务、缓存状态、匹配器、动态规则与重载 |
 | `Metrics` 指标 | 全部指标 | 全部采集指标、分类导航与搜索 |
 | `Diagnostics` 诊断 | — | 内核完整探测（串行基线 + 管线、dial_addr / bootstrap / outbound）、dig 上游探测、日志过滤 |
-| `Configuration` 配置 | 配置文件 | CodeMirror 高亮编辑、校验、保存 `config.yaml` |
+| `Configuration` 配置 | 配置文件 | Ace YAML 编辑器（语法诊断、折叠、查找替换）、校验、保存 `config.yaml` |
 | `Configuration` 配置 | 设置 | 仓库、bundle、代理、路径、日志与 API 凭据管理 |
 | `Configuration` 配置 | DNS 劫持 | LAN 53 端口重定向开关、目标端口来源、防火墙段状态 |
 | `Configuration` 配置 | 预热 | 预热开关、域名清单、目标地址与周期、手动执行 |
