@@ -41,6 +41,10 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
   find/replace, indent guides and automatic indentation.
 - Kept the `cmeditor.js` wrapper contract, SRI hashing, LuCI dark-mode
   following and textarea fallback; `parts/config.js` is unchanged.
+- Diagnostics: flattened the Core probe (full) and Upstream probe panels into
+  single-card two-column forms with a shared action bar and scrollable result
+  tables, removing the double-card border and empty side column. Pressing
+  Enter in any field now runs that block's probe (IME composition ignored).
 
 ## [0.3.6] - 2026-12-23
 

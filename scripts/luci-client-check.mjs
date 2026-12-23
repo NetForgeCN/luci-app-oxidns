@@ -236,6 +236,17 @@ function ubusReply(obj, method, params) {
 		{ timestamp: '2026-01-01T00:00:00Z', message: 'query_summary plugin=log_security title=安全拦截 qname=api.miwifi.com qtype=A' }
 	] }) };
 	case 'luci.oxidns.logs_recent': return { ok: true, source: 'logread', lines: [] };
+	case 'luci.oxidns.core_probe': return { ok: true,
+		qname: Array.isArray(params) ? params[0] : params.qname,
+		qtype: Array.isArray(params) ? params[1] : params.qtype,
+		upstreams: [{ tag: 'tls.quad9', addr: 'dns.quad9.net', protocol: 'dot',
+			serial_verdict: 'reachable', pipeline_verdict: 'reachable', rcode: 'NOERROR',
+			answer_count: 1, answer_ips: ['9.9.9.9'], latency_ms: 12 }] };
+	case 'luci.oxidns.upstream_probe': return { ok: true,
+		qname: Array.isArray(params) ? params[0] : params.qname,
+		qtype: Array.isArray(params) ? params[1] : params.qtype,
+		upstreams: [{ tag: 'tls.quad9', addr: 'dns.quad9.net', status: 'ok',
+			rcode: 'NOERROR', answer: '9.9.9.9', ttl: 300, latency_ms: 12 }] };
 	case 'luci.oxidns.status': return { ok: true, core: { installed: true, version: '1.7.1' },
 		process: { pid: 42, uptime_ms: 3600000, cpu_percent: 1.5, memory_mb: 42.5 } };
 	case 'luci.oxidns.prewarm_read': return { ok: true, enabled: true, warm_keeper: true,
@@ -1266,6 +1277,47 @@ if (aceEd) {
 		aceEd.container.classList.contains('oxidns-ace-dark'), aceEd.getTheme());
 	document.documentElement.removeAttribute('data-darkmode');
 }
+
+// -------------------------------------------------------- diagnostics probes
+const logsView = await L.require('view.oxidns.logs');
+const logsData = await logsView.load();
+const logsNode = logsView.render(logsData);
+const logsHost = document.createElement('div'); logsHost.appendChild(logsNode); document.body.appendChild(logsHost);
+await sleep(50);
+
+check('probes: flat two-column form + action bar replaces double-card split',
+	!!document.getElementById('core-probe')?.classList.contains('oxidns-cp__heading') &&
+	!!document.getElementById('upstream-probe')?.classList.contains('oxidns-cp__heading') &&
+	logsHost.querySelectorAll('.oxidns-cp__grid, .oxidns-cp__panel--side').length === 0 &&
+	logsHost.querySelectorAll('.oxidns-cp__form > .oxidns-cp__group > .oxidns-cp__fields').length === 5 &&
+	logsHost.querySelectorAll('.oxidns-cp__actions .oxidns-cp__meta').length === 2 &&
+	logsHost.querySelectorAll('.oxidns-cp__results').length === 2,
+	`groups=${logsHost.querySelectorAll('.oxidns-cp__form > .oxidns-cp__group > .oxidns-cp__fields').length}`);
+
+calls.length = 0;
+const coreQname = document.getElementById('oxidns-core-qname');
+coreQname.value = 'core-enter.test';
+coreQname.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+await sleep(80);
+check('probes: Enter in core probe fields runs core probe',
+	calls.some(c => c[0] === 'luci.oxidns' && c[1] === 'core_probe' && c[2].qname === 'core-enter.test'),
+	JSON.stringify(calls.filter(c => c[1] === 'core_probe')));
+
+calls.length = 0;
+const upQname = document.getElementById('oxidns-upstream-qname');
+upQname.value = 'up-enter.test';
+upQname.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+await sleep(80);
+check('probes: Enter in upstream probe fields runs upstream probe',
+	calls.some(c => c[0] === 'luci.oxidns' && c[1] === 'upstream_probe' && c[2].qname === 'up-enter.test'),
+	JSON.stringify(calls.filter(c => c[1] === 'upstream_probe')));
+
+calls.length = 0;
+const composing = new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+Object.defineProperty(composing, 'isComposing', { value: true });
+upQname.dispatchEvent(composing);
+await sleep(30);
+check('probes: composing Enter does not trigger probe', !calls.some(c => c[1] === 'upstream_probe'));
 
 const failed = results.filter(r => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} checks passed`);

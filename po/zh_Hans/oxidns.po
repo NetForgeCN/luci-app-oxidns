@@ -2585,3 +2585,6 @@ msgstr "计数器为内核启动以来累计值（在途请求为实时值）；
 
 msgid "Cumulative blocks (not in window share)"
 msgstr "累计拦截（不计入窗口占比）"
+
+msgid "Press Enter in any field to run."
+msgstr "在任意输入框按回车即可开始探测。"
