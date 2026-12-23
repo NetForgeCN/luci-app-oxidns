@@ -30,6 +30,24 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 | `rules-v*` | Geo/rules data snapshots, not app versions | Data channel, not versioned here |
 | `backup/*`, `pre-*`, `ui-consolidation-baseline` | Internal checkpoints | Archive only |
 
+## [Unreleased]
+
+### Changed
+
+- Repository: consolidated the verified `rebuild/v3` line onto `main` as the
+  sole default branch; pre-v3 history is preserved in the `backup/main-pre-v3`
+  archive tag and a local git bundle. Release docs and
+  `scripts/release-trigger.sh` now target `main`.
+
+### Fixed
+
+- CI: `scripts/busybox-check.sh` now extracts its functions from the C8 split
+  rpcd libraries (`oxidns-lib/40-observability.sh`, `oxidns-lib/20-core.sh`)
+  and `oxidns-auth`, so the BusyBox compatibility job passes on the
+  consolidated `main` branch.
+- Release tooling: `scripts/release-trigger.sh` now polls for the tag's
+  workflow run instead of failing on an immediate Actions listing race.
+
 ## [0.3.7] - 2026-12-23
 
 ### Changed
