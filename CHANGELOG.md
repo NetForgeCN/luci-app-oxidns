@@ -32,6 +32,15 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- UI: unified every card-like surface in the Metrics overview (KPI cards,
+  observation cards, status strip, chart panels, region splits, link boxes,
+  details box and form sections) onto a single LuCI-native flat surface —
+  theme background, 1px theme border, 4px radius, 14px/16px padding, no custom
+  drop shadows or coloured edge stripes. Badges and segmented controls follow
+  the same theme-bound tokens, including LuCI dark mode.
+
 ### Fixed
 
 - YAML editor: vendored `ace/ext/searchbox.js` so `Ctrl+F` / `Ctrl+H` search
