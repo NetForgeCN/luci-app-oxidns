@@ -262,6 +262,13 @@ function ubusReply(obj, method, params) {
 		last_expiry_state: 'COMPLETE',
 		promoted_domains: [ 'chatgpt.com', 'cloudflare.com' ],
 		top_heat: [ { name: 'chatgpt.com', heat: 6.1 } ] };
+	case 'luci.oxidns.prewarm_coverage': return { ok: true,
+		total: 5, covered: 3, stale_only: 1, missing: 1, partial: false,
+		by_instance: { cache_abroad: 0, cache_cn: 1, cache_other: 1, cache_warm: 2 },
+		domains: [
+			{ name: 'github.com', instances: 'cache_warm', types: 'A', entries: 1, stale_only: false },
+			{ name: 'npmjs.com', instances: 'cache_warm', types: 'A', entries: 1, stale_only: true }
+		] };
 	default: return { ok: true };
 	}
 }
@@ -458,6 +465,16 @@ check('prewarm: last cold-domain check rendered', /2026-12-17 \/ 2/.test(pwText)
 check('prewarm: promoted domains shown in status', /chatgpt\.com/.test(pwText));
 const pwStatusCalls = calls.filter(c => c[0] === 'luci.oxidns' && c[1] === 'warm_keeper_status');
 check('prewarm: warm_keeper_status RPC issued once', pwStatusCalls.length === 1, String(pwStatusCalls.length));
+check('prewarm: load carries coverage', pwData && pwData.coverage && pwData.coverage.total === 5,
+	JSON.stringify(pwData && pwData.coverage));
+check('prewarm: coverage panel renders actual cache state',
+	/Prewarm coverage \(actual cache state\)/.test(pwText) &&
+	/Fresh in cache[\s\S]*3/.test(pwText) && /cache_warm[\s\S]*2/.test(pwText), pwText);
+check('prewarm: CN/local pruning action rendered',
+	/Check & remove CN\/local domains/.test(pwText) &&
+	/CN \/ local domains are excluded automatically/.test(pwText), pwText);
+const pwCovCalls = calls.filter(c => c[0] === 'luci.oxidns' && c[1] === 'prewarm_coverage');
+check('prewarm: prewarm_coverage RPC issued once', pwCovCalls.length === 1, String(pwCovCalls.length));
 // The old sessionStorage notice path was dead code (nothing ever wrote the
 // key) and was removed. In-place reload now passes flash_notice directly into
 // render via reloadView(); verify that path still surfaces the notice.
@@ -1198,6 +1215,9 @@ const fourText = fourHost.textContent;
 check('prewarm: dedicated prewarm cache card renders with its own numbers',
 	/Prewarm cache/.test(fourText) && fourText.includes('400') && /97\.5%/.test(fourText),
 	fourText.slice(fourText.indexOf('Prewarm'), fourText.indexOf('Prewarm') + 220));
+check('prewarm: prewarm card states its Abroad-tier inclusion',
+	/counted inside the Abroad tier/.test(fourText),
+	fourText.slice(fourText.indexOf('Foreign prewarm pool'), fourText.indexOf('Foreign prewarm pool') + 180));
 check('prewarm: abroad numbers stay identical to the pre-split total (600+400=1000)',
 	fourText.includes('1,000') && /68\.0%|69\.0%/.test(fourText),
 	fourText.slice(fourText.indexOf('Abroad'), fourText.indexOf('Abroad') + 260));

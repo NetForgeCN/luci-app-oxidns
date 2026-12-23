@@ -227,7 +227,7 @@ api_setup() {
 		API_ADDR="http://127.0.0.1:9199"
 	fi
 	# Any fixture mode short-circuits credential loading so offline tests run.
-	{ [ -n "${WK_FIXTURE_RECORDS:-}" ] || [ -n "${WK_FIXTURE_CACHE:-}" ] || [ -n "${WK_FIXTURE_DETAIL:-}" ]; } && return 0
+	{ [ -n "${WK_FIXTURE_RECORDS:-}" ] || [ -n "${WK_FIXTURE_CACHE:-}" ] || [ -n "${WK_FIXTURE_DETAIL:-}" ] || [ -n "${WK_FIXTURE_VERDICTS:-}" ]; } && return 0
 	[ -n "$CURL_AUTH_FILE" ] && return 0  # reuse the same auth context within a cycle
 	[ -r "$AUTH_LIB" ] || return 1
 	. "$AUTH_LIB" 2>/dev/null || return 1
@@ -310,22 +310,61 @@ api_flush() {  # $1 = cache tag
 
 api_cleanup() { [ -n "$CURL_AUTH_FILE" ] && rm -f "$CURL_AUTH_FILE" 2>/dev/null; CURL_AUTH_FILE=""; }
 
+# Keep only fixed-list domains that seq_resolve would route to the abroad
+# branch (i.e. NOT local_domains / cn_all / blocked / internal). Domestic names
+# in prewarm.txt are already answered from cache_cn/cache_other because seq_resolve
+# checks cn_all BEFORE prewarm_pool; publishing them only wastes pool slots and
+# makes the cache_warm ("Prewarm") metrics card disagree with the actual warming.
+# Uses classify_recent() (recorder verdict, no extra dig, cached in verdict.cache):
+#   0 = domestic/blocked/internal -> exclude
+#   1 = explicit abroad           -> include
+#   2 = unknown                   -> include, because seq_resolve's fallback for
+#       an unclassified name is cache_abroad, so keeping it matches the core.
+fixed_pool_routable() {
+	src="$1"
+	[ -s "$src" ] || return 0
+	# Offline verdict fixture: name<TAB>0(domestic)|1(abroad)|2(unknown).
+	if [ -z "${WK_FIXTURE_VERDICTS:-}" ] || [ ! -r "$WK_FIXTURE_VERDICTS" ]; then
+		api_setup || { cat "$src"; return 0; }
+	fi
+	awk '{ sub(/\r$/, ""); gsub(/^[[:space:]]+|[[:space:]]+$/, "", $0)
+		if ($0 == "" || substr($0, 1, 1) == "#") next
+		if ($0 ~ /^[A-Za-z0-9._-]+$/) print tolower($0) }' "$src" | sort -u | while IFS= read -r name; do
+		[ -n "$name" ] || continue
+		if [ -n "${WK_FIXTURE_VERDICTS:-}" ] && [ -r "$WK_FIXTURE_VERDICTS" ]; then
+			fv="$(awk -F'\t' -v n="$name" '$1 == n { print $2; exit }' "$WK_FIXTURE_VERDICTS")"
+			case "$fv" in
+				0) continue ;;
+				1|2) printf '%s\n' "$name"; continue ;;
+			esac
+		fi
+		classify_recent "$name"
+		rc=$?
+		[ "$rc" -eq 0 ] && continue
+		printf '%s\n' "$name"
+	done
+	verdict_cache_commit
+}
+
 # Publish the warm pool membership to the prewarm_pool dynamic_domain_set
 # provider (POST /api/plugins/<tag>/rules, the same endpoint the LuCI plugins
-# page uses). The union of the fixed phase-1 list and this cycle's active set
-# is exactly the set of domains the warmers keep re-resolving; seq_resolve
-# routes those to the isolated cache_warm instance. In fixture mode this is a
-# no-op (recorded to WK_POOL_LOG) so offline tests can assert the payload.
+# page uses). The union of the fixed phase-1 list (filtered to routable foreign
+# domains) and this cycle's active set is exactly the set of domains the warmers
+# keep re-resolving; seq_resolve routes those to the isolated cache_warm instance.
+# In fixture mode this is a no-op (recorded to WK_POOL_LOG) so offline tests can
+# assert the payload.
 publish_pool() {
 	[ -n "${WK_POOL_LOG:-}" ] && {
 		cat "$ACTIVE_FILE" "$FIXED_POOL_FILE" 2>/dev/null | sort -u >> "$WK_POOL_LOG"
 		return 0
 	}
-	[ -n "$CURL_AUTH_FILE" ] || return 1
+	[ -n "$CURL_AUTH_FILE" ] || [ -n "${WK_POOL_OUT:-}" ] || return 1
 	pool_file="$(mktemp "$TMP_ROOT/wk-pool.XXXXXX" 2>/dev/null)" || return 1
+	fixed_src="$FIXED_POOL_FILE"
+	[ -s "$fixed_src" ] || fixed_src="$FIXED_POOL_DEFAULT"
 	{
-		cat "$FIXED_POOL_FILE" "$ACTIVE_FILE" 2>/dev/null || true
-		[ -s "$FIXED_POOL_FILE" ] || cat "$FIXED_POOL_DEFAULT" 2>/dev/null || true
+		fixed_pool_routable "$fixed_src"
+		cat "$ACTIVE_FILE" 2>/dev/null || true
 	} | sort -u | grep -E '^[A-Za-z0-9._-]+$' | head -n "${POOL_PUBLISH_LIMIT:-4096}" > "$pool_file"
 	# No members (fresh install before the first cycle) still clears the set:
 	# a stale pool from a previous run must not keep routing to cache_warm.
@@ -338,6 +377,12 @@ publish_pool() {
 		body="$body\"$name\""
 	done < "$pool_file"
 	body="$body]}"
+	# Offline hook: dump the exact published payload without touching the core.
+	if [ -n "${WK_POOL_OUT:-}" ]; then
+		cp "$pool_file" "$WK_POOL_OUT" 2>/dev/null || { rm -f "$pool_file"; return 1; }
+		rm -f "$pool_file"
+		return 0
+	fi
 	rm -f "$pool_file"
 	out="$(curl -sS -X POST -K "$CURL_AUTH_FILE" --connect-timeout 2 --max-time 8 \
 		-H 'Content-Type: application/json' --data-binary "$body" \
@@ -711,14 +756,15 @@ detail_verdict() {
 	if printf '%s' "$dv" | grep -q '"tag"[[:space:]]*:[[:space:]]*"log_blocked"\|"tag"[[:space:]]*:[[:space:]]*"log_security"\|"tag"[[:space:]]*:[[:space:]]*"log_no_wanted"\|"tag"[[:space:]]*:[[:space:]]*"log_internal"\|"tag"[[:space:]]*:[[:space:]]*"log_local"\|"tag"[[:space:]]*:[[:space:]]*"log_cache_internal"'; then
 		return 0
 	fi
-	# Domestic verdicts.
-	if printf '%s' "$dv" | grep -q '"tag"[[:space:]]*:[[:space:]]*"log_cn_geo_req"\|"tag"[[:space:]]*:[[:space:]]*"log_cn_learned_req"\|"tag"[[:space:]]*:[[:space:]]*"log_cache_cn"\|"tag"[[:space:]]*:[[:space:]]*"log_outbound2cn"'; then
+	# Domestic verdicts. Mirror every CN/local tag the current seq_resolve can
+	# emit, including the direct-CN Apple branch and the per-reason CN caches.
+	if printf '%s' "$dv" | grep -q '"tag"[[:space:]]*:[[:space:]]*"log_cn_geo_req"\|"tag"[[:space:]]*:[[:space:]]*"log_cn_learned_req"\|"tag"[[:space:]]*:[[:space:]]*"log_cn_apple_req"\|"tag"[[:space:]]*:[[:space:]]*"log_cache_cn"\|"tag"[[:space:]]*:[[:space:]]*"log_cache_cn_all"\|"tag"[[:space:]]*:[[:space:]]*"log_cache_cn_learned"\|"tag"[[:space:]]*:[[:space:]]*"log_outbound2cn"'; then
 		return 0
 	fi
 	# Only an explicit abroad verdict makes a domain warmable. The old rule
 	# (anything without a cn tag == abroad) let ads-blocked and untagged names
 	# through; fail closed instead.
-	if printf '%s' "$dv" | grep -q '"tag"[[:space:]]*:[[:space:]]*"log_abroad_req"\|"tag"[[:space:]]*:[[:space:]]*"log_cache_abroad"'; then
+	if printf '%s' "$dv" | grep -q '"tag"[[:space:]]*:[[:space:]]*"log_abroad_req"\|"tag"[[:space:]]*:[[:space:]]*"log_cache_abroad"\|"tag"[[:space:]]*:[[:space:]]*"log_cache_abroad_req"'; then
 		return 1
 	fi
 	return 2
@@ -1444,6 +1490,20 @@ case "${1:-}" in
 			rc=1
 		fi
 		exit $rc ;;
+	--publish)  # Sync prewarm_pool from the fixed list + active pool without
+	            # running a warm cycle. Used by LuCI's Run now so a manual pass
+	            # lands foreign domains in cache_warm even if the keeper daemon
+	            # is disabled or has not completed its first cycle yet.
+	            ensure_state_dir || exit 1
+	            if ! api_setup; then
+		            log "publish: api_setup failed"
+		            api_cleanup
+		            exit 1
+	            fi
+	            publish_pool; rc=$?
+	            verdict_cache_commit
+	            api_cleanup
+	            exit $rc ;;
 	--rebuild)  rebuild_warm_pool; exit $? ;;
 	--discover) ensure_state_dir && discover; exit $? ;;
 	--health)   ensure_state_dir && health_check; exit $? ;;

@@ -30,6 +30,29 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 | `rules-v*` | Geo/rules data snapshots, not app versions | Data channel, not versioned here |
 | `backup/*`, `pre-*`, `ui-consolidation-baseline` | Internal checkpoints | Archive only |
 
+## [Unreleased]
+
+### Changed
+
+- Prewarm: the fixed prewarm list is now pruned to foreign-only domains.
+  `prewarm_save` filters out CN / local_domains entries using the core's own
+  routing verdict, and a new "Check & remove CN/local domains" action audits
+  the existing list (one classification dig for unknown names) and removes
+  confirmed CN/local entries. `publish_pool()` applies the same filter before
+  publishing `prewarm_pool`, and `Run now` syncs the pool first so a manual
+  pass lands foreign domains in `cache_warm` even when the warm keeper is
+  disabled. `cache_warm` remains a slice of the Abroad tier totals.
+- UI: the "Prewarm" cache card now states that it counts `cache_warm` inside
+  the Abroad tier; the prewarm page adds a "Prewarm coverage (actual cache
+  state)" panel reporting the fixed list + active pool across all cache
+  instances (fresh / stale-only / missing, per-instance domain counts).
+
+### Added
+
+- RPC: `prewarm_audit` (read-only classification check), `prewarm_prune`
+  (atomic list pruning with backup/rollback), `prewarm_coverage` (live cache
+  coverage across all cache instances).
+
 ## [0.3.9] - 2026-12-23
 
 ### Changed

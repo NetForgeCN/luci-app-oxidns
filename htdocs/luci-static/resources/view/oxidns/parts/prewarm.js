@@ -25,6 +25,24 @@ var callWarmKeeperStatus = rpc.declare({
 	expect: {}
 });
 
+var callPrewarmCoverage = rpc.declare({
+	object: 'luci.oxidns',
+	method: 'prewarm_coverage',
+	expect: {}
+});
+
+var callPrewarmAudit = rpc.declare({
+	object: 'luci.oxidns',
+	method: 'prewarm_audit',
+	expect: {}
+});
+
+var callPrewarmPrune = rpc.declare({
+	object: 'luci.oxidns',
+	method: 'prewarm_prune',
+	expect: {}
+});
+
 var PREWARM_RUN_RPC = { object: 'luci.oxidns', method: 'prewarm_run' };
 /* A full --once pass is synchronous in rpcd: up to 200 list entries x 3
  * record types, 4 workers, 2s query timeout and a UDP->TCP retry can take
@@ -45,6 +63,8 @@ var BACKEND_ERRORS = {
 	prewarm_save_failed: _('The prewarm settings cannot be committed.'),
 	uci_unavailable: _('The UCI command is not available.'),
 	prewarm_failed: _('The prewarm operation failed.'),
+	api_unavailable: _('The OxiDNS core API is unavailable; classification could not be verified.'),
+	curl_missing: _('curl is not installed on this device.'),
 	rpc_unavailable: _('The LuCI backend is unavailable.')
 };
 
@@ -207,9 +227,16 @@ function savePrewarm() {
 			setStatus(backendMessage(result, _('Failed to save prewarm settings')), true);
 			return;
 		}
+		var notice = _('Prewarm settings saved.');
+		var pruned = (result && typeof result.pruned === 'number') ? result.pruned : 0;
+		var prunedDomains = (result && Array.isArray(result.pruned_domains)) ? result.pruned_domains : [];
+		if (pruned > 0) {
+			notice += ' ' + _('Removed %s CN/local domain(s) that do not need prewarming: %s.')
+				.format(pruned, prunedDomains.join(', '));
+		}
 		/* 保存已完成（RPC 是同步提交 UCI + 清单）。原地重载面板以反映刚写入的值；
 		 * 成功提示由 reloadView 经 flash_notice 传入，无需跨页面存储。 */
-		reloadView(_('Prewarm settings saved.'));
+		reloadView(notice);
 	}).catch(function(err) {
 		modal.hide();
 		setStatus(backendMessage(err, _('Failed to save prewarm settings')), true);
@@ -272,6 +299,36 @@ function runPrewarm() {
 			text += ' ' + _('The request timed out in the browser; the pass may still be running on the router. Check the system log before retrying.');
 		}
 		setStatus(text, true);
+	});
+}
+
+/* One-off classification: cn_all / local_domains are evaluated ahead of
+ * prewarm_pool in seq_resolve and resolve instantaneously, so they never need
+ * warming. Audit first using the core's own routing verdict (one dig per
+ * unknown name), then remove the confirmed CN/local entries. */
+function auditAndPrune() {
+	modal.busy(_('OxiDNS'), _('Checking prewarm list against CN/local routing...'));
+	return Promise.resolve(callPrewarmAudit()).then(function(audit) {
+		if (!audit || audit.ok === false)
+			throw audit || new Error('prewarm audit failed');
+		if (!audit.removed || audit.removed <= 0) {
+			modal.hide();
+			setStatus(_('Prewarm list is clean: no CN/local domains found.'), false);
+			return;
+		}
+		return Promise.resolve(callPrewarmPrune()).then(function(result) {
+			modal.hide();
+			if (!result || result.ok === false) {
+				setStatus(backendMessage(result, _('Failed to prune the prewarm list')), true);
+				return;
+			}
+			var names = (result.removed_domains || audit.removed_domains || []).join(', ');
+			reloadView(_('Removed %s CN/local domain(s) from the prewarm list: %s.')
+				.format(result.removed, names));
+		});
+	}).catch(function(err) {
+		modal.hide();
+		setStatus(backendMessage(err, _('Failed to check the prewarm list')), true);
 	});
 }
 
@@ -461,6 +518,46 @@ function warmKeeperStatusPanel(status) {
 	]);
 }
 
+/* Coverage of the prewarm domain set across ALL cache instances. Unlike the
+ * "Prewarm" metrics card (cache_warm only), this reflects actual cached state
+ * even for domains that a custom config routes elsewhere; cache_warm is a
+ * foreign slice and still counts inside the Abroad tier totals. */
+function prewarmCoveragePanel(coverage) {
+	if (!coverage || coverage.ok === false)
+		return null;
+	var total = parseInt(coverage.total, 10) || 0;
+	var covered = parseInt(coverage.covered, 10) || 0;
+	var staleOnly = parseInt(coverage.stale_only, 10) || 0;
+	var missing = parseInt(coverage.missing, 10) || 0;
+	var byInstance = coverage.by_instance || {};
+	var domains = Array.isArray(coverage.domains) ? coverage.domains : [];
+	var instanceRows = Object.keys(byInstance).sort().map(function(tag) {
+		return row(tag, E('span', { 'class': 'oxidns-mono-input' }, String(byInstance[tag])));
+	});
+	var samples = domains.slice(0, 10).map(function(d) {
+		return row(d.name, E('span', { 'class': 'oxidns-mono-input' },
+			(d.instances || _('not cached')) + (d.stale_only ? ' · ' + _('stale only') : '') +
+			(d.entries ? ' · ' + d.entries + ' ' + _('entries') : '')));
+	});
+	var children = [
+		E('h3', {}, _('Prewarm coverage (actual cache state)')),
+		E('div', { 'class': 'table cbi-section-table' }, [
+			row(_('Prewarm domains'), String(total)),
+			row(_('Fresh in cache'), String(covered)),
+			row(_('Stale only'), String(staleOnly)),
+			row(_('Not cached'), String(missing))
+		].concat(instanceRows))
+	];
+	if (samples.length)
+		children.push(E('div', { 'class': 'table cbi-section-table' }, samples));
+	if (coverage.partial)
+		children.push(E('div', { 'class': 'alert-message info' },
+			_('Some cache instances could not be read; counts are partial.')));
+	children.push(description('oxidns-coverage-description',
+		_('Counts domains from the fixed list and active warm pool across all cache instances, not only cache_warm. cache_warm is the foreign prewarm slice and is included in the Abroad cache totals.')));
+	return E('div', { 'class': 'oxidns-warm-status cbi-section' }, children);
+}
+
 return baseclass.extend({
 	load: function() {
 		/* Status is informational: a failure must not blank the config form. */
@@ -471,10 +568,14 @@ return baseclass.extend({
 			}),
 			Promise.resolve(callWarmKeeperStatus()).catch(function() {
 				return null;
+			}),
+			Promise.resolve(callPrewarmCoverage()).catch(function() {
+				return null;
 			})
 		]).then(function(results) {
 			var settings = results[0] || {};
 			settings.warm_status = results[1];
+			settings.coverage = results[2];
 			return settings;
 		});
 	},
@@ -536,7 +637,7 @@ return baseclass.extend({
 					row(_('Prewarm list'), E('div', {}, [
 						listTextarea(settings.content),
 						description('oxidns-prewarm-content-description',
-							_('One domain per line. Blank lines and lines starting with # are ignored. Changes apply on the next pass; use Run now to apply immediately.'))
+							_('One domain per line. Blank lines and lines starting with # are ignored. CN / local domains are excluded automatically (they resolve instantly and need no warming), so this list stays foreign-only. Changes apply on the next pass; use Run now to apply immediately.'))
 					])),
 					row(_('Current target'), E('div', {}, [
 						E('strong', {}, _('Target: %s → %s:%s').format(
@@ -583,6 +684,7 @@ return baseclass.extend({
 					])
 				]),
 				warmKeeperStatusPanel(settings.warm_status),
+				prewarmCoveragePanel(settings.coverage),
 				E('div', { 'class': 'cbi-button-row' }, [
 					E('button', {
 						'type': 'button',
@@ -600,7 +702,16 @@ return baseclass.extend({
 							ev.preventDefault();
 							return runPrewarm();
 						}
-					}, _('Run now'))
+					}, _('Run now')),
+					' ',
+					E('button', {
+						'type': 'button',
+						'class': 'btn cbi-button cbi-button-neutral',
+						'click': function(ev) {
+							ev.preventDefault();
+							return auditAndPrune();
+						}
+					}, _('Check & remove CN/local domains'))
 				]),
 				E('div', {
 					'id': 'oxidns-prewarm-status',

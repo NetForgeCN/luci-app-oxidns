@@ -1593,7 +1593,10 @@ wk_verdict() { printf '%s' "$1" | sh "$WK" --verdict 2>/dev/null; }
 	{ echo "verdict: explicit abroad must be warmable" >&2; exit 1; }
 [ "$(wk_verdict '{"steps":[{"tag":"log_cache_abroad"}]}')" = warm ] || \
 	{ echo "verdict: abroad cache hit must be warmable" >&2; exit 1; }
-for wv_tag in log_cn_geo_req log_cn_learned_req log_cache_cn log_outbound2cn \
+[ "$(wk_verdict '{"steps":[{"tag":"log_cache_abroad_req"}]}')" = warm ] || \
+	{ echo "verdict: abroad cache request must be warmable" >&2; exit 1; }
+for wv_tag in log_cn_geo_req log_cn_learned_req log_cn_apple_req log_cache_cn \
+              log_cache_cn_all log_cache_cn_learned log_outbound2cn \
               log_blocked log_security log_no_wanted log_internal log_local log_cache_internal; do
 	[ "$(wk_verdict "{\"steps\":[{\"tag\":\"$wv_tag\"}]}")" = skip ] || \
 		{ echo "verdict: $wv_tag must NOT be warmable" >&2; exit 1; }
@@ -1602,6 +1605,53 @@ done
 	{ echo "verdict: a block tag must outrank an abroad tag" >&2; exit 1; }
 [ "$(wk_verdict '{"steps":[]}')" = unknown ] || \
 	{ echo "verdict: untagged record must be unknown/fail-closed" >&2; exit 1; }
+# Fixed-list routing: a CN-classified name in prewarm.txt must NOT be published
+# to prewarm_pool (seq_resolve checks cn_all first, so it belongs to cache_cn);
+# explicit-abroad and unknown names are kept (unknown falls back to cache_abroad).
+printf 'github.com\nnpmjs.com\nappleid.apple.com\n' > "$WK_T/fixed-pool.txt"
+printf 'github.com\t1\nnpmjs.com\t2\nappleid.apple.com\t0\n' > "$WK_T/verdicts.tsv"
+: > "$WK_T/active.txt"
+WK_STATE_DIR="$WK_T/state" WK_FIXED_POOL="$WK_T/fixed-pool.txt" \
+	WK_FIXTURE_VERDICTS="$WK_T/verdicts.tsv" WK_POOL_OUT="$WK_T/published.txt" \
+	CURL_AUTH_FILE=/dev/null sh "$WK" --publish >/dev/null 2>&1 || \
+	{ echo "warm keeper --publish failed" >&2; exit 1; }
+printf 'github.com\nnpmjs.com\n' | diff -u - "$WK_T/published.txt" >/dev/null || \
+	{ echo "publish_pool: expected foreign+unknown only, got:" >&2; cat "$WK_T/published.txt" >&2; exit 1; }
+
+# --- rpcd-side prewarm verdict + RPC registration ---------------------------
+# Mirrors every CN/local tag seq_resolve emits so the fixed list is pruned to
+# foreign-only domains before warming.
+sh -c '
+set -eu
+LIB="$1"
+DEFAULT_CONFIG_PATH=/etc/oxidns/config.yaml
+DEFAULT_WORKING_DIR=/var/lib/oxidns
+DEFAULT_SERVICE_NAME=oxidns
+DEFAULT_CORE_REPOSITORY=svenshi/oxidns
+DEFAULT_CORE_BUNDLE=full
+TMP_ROOT="${TMPDIR:-/tmp}"
+CORE_PROGRESS_DIR="$TMP_ROOT/luci-oxidns"
+for f in 00-common 10-config 20-core 30-prewarm 40-observability; do
+	. "$LIB/$f.sh"
+done
+pw_verdict() {
+	if prewarm_verdict_from_detail "$1"; then printf "0\n"
+	else printf "%s\n" "$?"; fi
+}
+for t in log_abroad_req log_cache_abroad log_cache_abroad_req; do
+	[ "$(pw_verdict "{\"steps\":[{\"tag\":\"$t\"}]}")" = 1 ] || exit 1
+done
+for t in log_cn_geo_req log_cn_learned_req log_cn_apple_req log_cache_cn \
+         log_cache_cn_all log_cache_cn_learned log_outbound2cn \
+         log_local log_cache_internal log_internal log_blocked log_security log_no_wanted; do
+	[ "$(pw_verdict "{\"steps\":[{\"tag\":\"$t\"}]}")" = 0 ] || exit 1
+done
+[ "$(pw_verdict "{\"steps\":[]}")" = 2 ] || exit 1
+' sh "$RPCD_LIB_DIR" || { echo "rpcd prewarm verdict mismatch" >&2; exit 1; }
+for m in prewarm_audit prewarm_prune prewarm_coverage; do
+	grep -q "\"$m\":{}" "$RPCD_MAIN" || { echo "rpcd list missing $m" >&2; exit 1; }
+	grep -q "^[[:space:]]*$m)" "$RPCD_MAIN" || { echo "rpcd dispatch missing $m" >&2; exit 1; }
+done
 # A domestic verdict in discover must empty the foreign candidate pool, even
 # though the same fixture produced heat in the abroad case above. The verdict
 # cache must be cleared first: in production a flipped verdict is respected
