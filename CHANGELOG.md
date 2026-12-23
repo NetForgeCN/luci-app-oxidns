@@ -30,6 +30,16 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 | `rules-v*` | Geo/rules data snapshots, not app versions | Data channel, not versioned here |
 | `backup/*`, `pre-*`, `ui-consolidation-baseline` | Internal checkpoints | Archive only |
 
+## [Unreleased]
+
+### Fixed
+
+- YAML editor: vendored `ace/ext/searchbox.js` so `Ctrl+F` / `Ctrl+H` search
+  and replace the entire YAML document instead of falling back to the browser's
+  native find, which could only match Ace's currently rendered viewport lines.
+  Added dark-theme search bar styling, an editor hint, SRI/manifest hashes and
+  regression assertions.
+
 ## [0.3.8] - 2026-12-23
 
 ### Changed

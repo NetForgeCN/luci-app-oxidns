@@ -1260,13 +1260,29 @@ check('config: vendored Ace mounts in YAML mode with crossorigin scripts',
 	!!aceHost && aceHost.classList.contains('oxidns-ace-host') &&
 	cfgTa.style.display === 'none' &&
 	aceEd?.session?.getMode()?.$id === 'ace/mode/yaml' &&
-	[ 'ace.js', 'mode-yaml.js', 'theme-clouds.js', 'theme-clouds_midnight.js' ]
+	[ 'ace.js', 'mode-yaml.js', 'theme-clouds.js', 'theme-clouds_midnight.js', 'ext-searchbox.js' ]
 		.every(f => aceScripts.includes(f)),
 	`host=${aceHost?.className} mode=${aceEd?.session?.getMode()?.$id} scripts=${aceScripts.join(',')}`);
 check('config: Ace YAML worker URL is versioned',
 	!!window.ace?.config?.moduleUrl('ace/mode/yaml_worker', 'worker')?.includes('worker-yaml.js?v='),
 	window.ace?.config?.moduleUrl('ace/mode/yaml_worker', 'worker'));
+check('config: Ace full-document search box is mounted for Ctrl+F / Ctrl+H',
+	!!aceEd?._oxidnsSearchBox && typeof window.ace?.require === 'function' &&
+	!!window.ace.require('ace/ext/searchbox'),
+	`searchBox=${!!aceEd?._oxidnsSearchBox} ext=${typeof window.ace?.require === 'function' ? !!window.ace.require('ace/ext/searchbox') : false}`);
 if (aceEd) {
+	const lines = aceEd.getValue().split('\n');
+	const tailNeedle = (lines[lines.length - 3] || '').trim();
+	aceEd.moveCursorTo(0, 0);
+	aceEd.clearSelection();
+	aceEd.renderer.scrollToRow(0);
+	const found = tailNeedle ? aceEd.find(tailNeedle, { wrap: true, skipCurrent: false }) : null;
+	check('config: Ace finds text outside the visible viewport',
+		!!found && found.row >= Math.floor(lines.length / 2),
+		`rows=${lines.length} needle=${JSON.stringify(tailNeedle)} found=${JSON.stringify(found)}`);
+	aceEd.clearSelection();
+	aceEd.moveCursorTo(0, 0);
+
 	aceEd.session.insert({ row: 0, column: 0 }, '# edited\n');
 	check('config: Ace edits sync back to textarea', cfgTa.value.startsWith('# edited\n'),
 		JSON.stringify(cfgTa.value.slice(0, 30)));
