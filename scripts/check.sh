@@ -1747,10 +1747,18 @@ grep -qF 'function healthChip' "$PW_JS" || \
 	{ echo "prewarm: per-probe health chip missing" >&2; exit 1; }
 grep -qF "healthChip('Upstream', upstreamOk)" "$PW_JS" || \
 	{ echo "prewarm: upstream health chip missing" >&2; exit 1; }
-grep -qF 'var(--ox-good)' htdocs/luci-static/resources/view/oxidns/styles.js || \
-	{ echo "prewarm: health pass chip must be green" >&2; exit 1; }
-grep -qF '.health-chip-fail{' htdocs/luci-static/resources/view/oxidns/styles.js || \
-	{ echo "prewarm: health fail chip missing" >&2; exit 1; }
+grep -qF '.oxidns-ui .health-chip.health-chip-ok{' htdocs/luci-static/resources/view/oxidns/styles.js || \
+	{ echo "prewarm: health pass chip must use higher-specificity green rule" >&2; exit 1; }
+grep -qF '.oxidns-ui .health-chip.health-chip-fail{' htdocs/luci-static/resources/view/oxidns/styles.js || \
+	{ echo "prewarm: health fail chip must use higher-specificity red rule" >&2; exit 1; }
+python3 - <<'PY' || { echo "prewarm: neutral health-chip base rule must precede green/red variants" >&2; exit 1; }
+s = open('htdocs/luci-static/resources/view/oxidns/styles.js').read()
+base = s.index('.oxidns-ui .health-chip{')
+ok = s.index('.oxidns-ui .health-chip.health-chip-ok{')
+fail = s.index('.oxidns-ui .health-chip.health-chip-fail{')
+assert base < ok and base < fail
+assert 'var(--ox-good)' in s[ok:ok+160] and 'var(--ox-alert)' in s[fail:fail+160]
+PY
 if grep -qF 'localOk ? '\''local'\'' : '\''-'\''' "$PW_JS"; then
 	echo "prewarm: health checks must show pass/fail chips, not dash placeholders" >&2; exit 1
 fi

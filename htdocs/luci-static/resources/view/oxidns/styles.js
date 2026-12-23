@@ -109,18 +109,20 @@ var STYLES_CSS = [
 		'font-size:10px;font-weight:600;letter-spacing:.02em;line-height:1.4;' +
 		'padding:2px 7px;border-radius:var(--ox-radius-sm);margin-top:9px;' +
 		'border:1px solid var(--ox-line);background:var(--ox-surface-2);color:var(--ox-mute)}',
-	'.oxidns-ui .badge-info,.oxidns-ui .badge-good{' +
-		'color:var(--ox-oxy);border-color:var(--ox-oxy);background:var(--ox-surface)}',
-	'.oxidns-ui .health-chip-ok{' +
-		'color:var(--ox-good);border-color:var(--ox-good);background:var(--ox-surface)}',
-	'.oxidns-ui .badge-warn{color:var(--ox-warm);border-color:var(--ox-warm);background:var(--ox-surface)}',
-	'.oxidns-ui .badge-bad,.oxidns-ui .health-chip-fail{' +
-		'color:var(--ox-alert);border-color:var(--ox-alert);background:var(--ox-surface)}',
-	'.oxidns-ui .badge-neutral{color:var(--ox-quiet);border-color:var(--ox-line);background:var(--ox-surface)}',
-	'.oxidns-ui .badge-repeat{color:var(--ox-accent);border-color:var(--ox-accent);background:var(--ox-surface)}',
+	/* Base chip rule MUST precede the pass/fail variants: identical specificity
+	 * would otherwise let the neutral grey base override green/red colours. */
 	'.oxidns-ui .health-chip{display:inline-flex;align-items:center;font-family:var(--ox-mono);' +
 		'font-size:10px;padding:1px 5px;border-radius:var(--ox-radius-sm);' +
 		'border:1px solid var(--ox-line);background:var(--ox-surface);color:var(--ox-mute)}',
+	'.oxidns-ui .badge-info,.oxidns-ui .badge-good{' +
+		'color:var(--ox-oxy);border-color:var(--ox-oxy);background:var(--ox-surface)}',
+	'.oxidns-ui .health-chip.health-chip-ok{' +
+		'color:var(--ox-good);border-color:var(--ox-good);background:var(--ox-surface)}',
+	'.oxidns-ui .badge-warn{color:var(--ox-warm);border-color:var(--ox-warm);background:var(--ox-surface)}',
+	'.oxidns-ui .badge-bad,.oxidns-ui .health-chip.health-chip-fail{' +
+		'color:var(--ox-alert);border-color:var(--ox-alert);background:var(--ox-surface)}',
+	'.oxidns-ui .badge-neutral{color:var(--ox-quiet);border-color:var(--ox-line);background:var(--ox-surface)}',
+	'.oxidns-ui .badge-repeat{color:var(--ox-accent);border-color:var(--ox-accent);background:var(--ox-surface)}',
 	'.oxidns-ui .health-reason{font-size:10.5px;color:var(--ox-mute);margin-left:8px}',
 	'.oxidns-ui .route-badge{display:inline-flex;align-items:center;font-family:var(--ox-mono);' +
 		'font-size:10px;letter-spacing:.02em;padding:2px 7px;border-radius:var(--ox-radius-sm);' +

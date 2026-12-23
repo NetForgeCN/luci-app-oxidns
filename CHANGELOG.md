@@ -30,6 +30,17 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 | `rules-v*` | Geo/rules data snapshots, not app versions | Data channel, not versioned here |
 | `backup/*`, `pre-*`, `ui-consolidation-baseline` | Internal checkpoints | Archive only |
 
+## [Unreleased]
+
+### Fixed
+
+- Warm keeper health chips now actually render green when passing and red when
+  failing. The neutral `.health-chip` base rule (grey text and border) was
+  declared after the `.health-chip-ok` / `.health-chip-fail` variants with equal
+  specificity, overriding both colours and making every check appear grey. The
+  base rule now precedes the variants and the pass/fail rules use a compound
+  class selector; added static and computed-style regression assertions.
+
 ## [0.3.13] - 2026-12-23
 
 ### Changed

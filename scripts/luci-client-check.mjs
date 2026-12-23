@@ -464,6 +464,22 @@ check('prewarm: health sub-checks rendered as pass/fail chips',
 check('prewarm: passed health chips use green class',
 	document.querySelectorAll('#oxidns-warm-status-panel .health-chip-ok').length === 4,
 	String(document.querySelectorAll('#oxidns-warm-status-panel .health-chip-ok').length));
+{
+	const okChip = document.querySelector('#oxidns-warm-status-panel .health-chip-ok');
+	const chipCss = okChip ? window.getComputedStyle(okChip) : null;
+	const chipColor = chipCss ? chipCss.color : '';
+	const chipBorder = chipCss ? chipCss.borderTopColor : '';
+	const css = document.getElementById('oxidns-view-styles')?.textContent || '';
+	const baseIdx = css.indexOf('.oxidns-ui .health-chip{');
+	const okIdx = css.indexOf('.oxidns-ui .health-chip.health-chip-ok{');
+	const failIdx = css.indexOf('.oxidns-ui .health-chip.health-chip-fail{');
+	check('prewarm: health chip pass/fail rules beat the neutral base rule',
+		baseIdx >= 0 && okIdx > baseIdx && failIdx > baseIdx &&
+		/var\(--ox-good\)/.test(css.slice(okIdx, okIdx + 160)) &&
+		/var\(--ox-alert\)/.test(css.slice(failIdx, failIdx + 160)) &&
+		!!chipColor && !/ox-mute/.test(chipColor) && !/ox-line/.test(chipBorder),
+		`color=${chipColor} border=${chipBorder} base=${baseIdx} ok=${okIdx} fail=${failIdx}`);
+}
 check('prewarm: healthy reason explains boot-ready state',
 	/All four checks passed; warm pool published and first warm pass started/.test(pwText), pwText);
 check('prewarm: last cycle completed normally', /Completed normally/.test(pwText), pwText);
