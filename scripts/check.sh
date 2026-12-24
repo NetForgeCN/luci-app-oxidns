@@ -1400,6 +1400,12 @@ grep -q 'prewarm_lock_acquire "warm-keeper-cycle"' root/usr/libexec/oxidns-warm-
 grep -q 'prewarm_lock_acquire "warm-keeper-rebuild"' root/usr/libexec/oxidns-warm-keeper || { echo "rebuild must hold the lock" >&2; exit 1; }
 grep -q 'prewarm_lock_busy' root/usr/libexec/oxidns-prewarm || { echo "--once must report busy" >&2; exit 1; }
 grep -q 'prewarm_busy' "$RPCD_SRC" || { echo "rpcd must map busy to an error" >&2; exit 1; }
+grep -q 'prewarm_busy:' htdocs/luci-static/resources/view/oxidns/parts/prewarm.js || \
+	{ echo "prewarm UI must map prewarm_busy to a readable message" >&2; exit 1; }
+grep -q 'callLongRpc(PREWARM_PRUNE_RPC' htdocs/luci-static/resources/view/oxidns/parts/prewarm.js || \
+	{ echo "check & prune must use the long-timeout RPC" >&2; exit 1; }
+grep -q 'resolveCacheTags(data.configTags' htdocs/luci-static/resources/view/oxidns/metrics.js || \
+	{ echo "Live refresh must re-derive cache tags from config, not accumulate them" >&2; exit 1; }
 # Offline functional test: acquire -> second acquire busy -> release -> re-acquire.
 LOCKT="$(mktemp -d 2>/dev/null)"
 LOCKT="${LOCKT:-/tmp/oxidns-lock-test.$$}"
@@ -1417,6 +1423,25 @@ if LOCK_DIR_TEST="$LOCKT/lock" sh -c '
 	: # pass
 else
 	echo "prewarm lock: acquire/busy/release cycle broken" >&2; exit 1
+fi
+# A recycled live PID must not block warming forever once the lock epoch is
+# far older than PREWARM_LOCK_STALE_AGE.
+if LOCK_DIR_TEST="$LOCKT/stale" sh -c '
+	. root/usr/libexec/oxidns-prewarm-lock
+	PREWARM_LOCK_DIR="$LOCK_DIR_TEST"
+	(sleep 30) & live=$!
+	mkdir -p "$PREWARM_LOCK_DIR"
+	printf "%s\nwarm-keeper-cycle\n%s\n" "$live" "$(date +%s)" > "$PREWARM_LOCK_DIR/pid"
+	PREWARM_LOCK_STALE_AGE=3600 prewarm_lock_acquire "rescuer" && exit 1
+	PREWARM_LOCK_STALE_AGE=0 prewarm_lock_acquire "rescuer" || exit 1
+	[ "$(prewarm_lock_read_field 1)" = "$$" ] || exit 1
+	prewarm_lock_release
+	kill "$live" 2>/dev/null || true
+	wait "$live" 2>/dev/null || true
+' 2>/dev/null; then
+	: # pass
+else
+	echo "prewarm lock: stale live pid reclamation broken" >&2; exit 1
 fi
 # Dead-pid reclamation (blocker): valid pid + kill -0 failure must be stolen
 # immediately even when PREWARM_LOCK_MAX_AGE is set to the legacy 1800s.
@@ -2177,6 +2202,13 @@ WK_STUCK_JSON="$(printf '{}\n' | OXIDNS_WK_STATE_DIR="$WK_S" \
 	sh root/usr/libexec/rpcd/luci.oxidns call warm_keeper_status 2>/dev/null)"
 printf '%s' "$WK_STUCK_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["last_stage"]=="discover" and d["last_reason"]=="recorder_partial" and d["last_run"]==1797487300' || \
 	{ echo "warm keeper status: stuck stage not exposed: $WK_STUCK_JSON" >&2; exit 1; }
+# A single-flight busy heartbeat must survive the status whitelist so the UI
+# shows "Waiting for another prewarm pass to finish", not "Completed normally".
+printf '{"ok":0,"total":0,"health":"READY","active":1,"stage":"lock","reason":"busy","ts":1797487400}\n' > "$WK_S/metrics.json"
+WK_BUSY_JSON="$(printf '{}\n' | OXIDNS_WK_STATE_DIR="$WK_S" \
+	sh root/usr/libexec/rpcd/luci.oxidns call warm_keeper_status 2>/dev/null)"
+printf '%s' "$WK_BUSY_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["last_stage"]=="lock" and d["last_reason"]=="busy" and d["last_run"]==1797487400' || \
+	{ echo "warm keeper status: lock/busy heartbeat was filtered out: $WK_BUSY_JSON" >&2; exit 1; }
 WK_EMPTY=$(mktemp -d "${TMPDIR:-/tmp}/wk-status-empty.XXXXXX") || exit 1
 WK_E_JSON="$(printf '{}\n' | OXIDNS_WK_STATE_DIR="$WK_EMPTY" \
 	sh root/usr/libexec/rpcd/luci.oxidns call warm_keeper_status 2>/dev/null)"
@@ -2334,8 +2366,9 @@ dns_port_listening_tcp() { return 0; }
 hijack_port_of_listen() { printf '%s' "$1"; }
 nft() {
 	case "$FAKE_NFT_RC" in
-		0) printf 'table inet fw4 { chain dstnat { comment "oxidns-dns-hijack" } }\n' ;;
+		0) printf 'table inet fw4 { chain dstnat { comment "oxidns-dns-hijack" dnat to :5353 } }\n' ;;
 		2) printf 'table inet fw4 { chain dstnat { } }\n' ;;
+		3) printf 'table inet fw4 { chain dstnat { comment "oxidns-dns-hijack" dnat to :5354 } }\n' ;;
 		*) return 1 ;;
 	esac
 }
@@ -2370,7 +2403,13 @@ printf '%s\n' "$HJ_GET_PENDING" | grep -Fq '"warn":"firewall_reload_failed"' || 
 }
 HJ_GET_APPLIED="$(hj_call 0 0 emit_hijack_get)" || { echo "hijack_get: failed" >&2; rm -rf "$HJ_T"; exit 1; }
 printf '%s\n' "$HJ_GET_APPLIED" | grep -Fq '"warn":null' || {
-	echo "hijack_get must not warn when live nft rules include the hijack mark" >&2
+	echo "hijack_get must not warn when live nft rules include the hijack mark and target port" >&2
+	rm -rf "$HJ_T"
+	exit 1
+}
+HJ_GET_STALE="$(hj_call 0 3 emit_hijack_get)" || { echo "hijack_get: stale port check failed" >&2; rm -rf "$HJ_T"; exit 1; }
+printf '%s\n' "$HJ_GET_STALE" | grep -Fq '"warn":"firewall_reload_failed"' || {
+	echo "hijack_get must warn when live nft rules carry the mark but an old target port" >&2
 	rm -rf "$HJ_T"
 	exit 1
 }
@@ -3767,7 +3806,7 @@ unset _dlib _dup
 # during development and would wipe /etc/oxidns/config.yaml on a real box).
 SS_T="$(mktemp -d)"
 python3 - "$SS_T" "$RPCD_LIB_DIR" <<'PY' || { echo "stats_summary: aggregation口径 regression" >&2; rm -rf "$SS_T"; exit 1; }
-import sys, os, json, subprocess
+import sys, os, json, subprocess, re
 t, lib = sys.argv[1:]
 prom = os.path.join(t, 'prom.txt'); cfg = os.path.join(t, 'cfg.yaml'); stats = os.path.join(t, 'stats.json')
 open(prom, 'w').write('\n'.join([
@@ -3938,7 +3977,65 @@ for bad in ({'since_ms': win_since}, {'since_ms': win_until, 'until_ms': win_sin
                        capture_output=True, timeout=20)
     assert p.returncode != 0 and json.loads(p.stdout).get('code') == 'invalid_range', (bad, p.stdout)
 assert len([u for u in open(urls).read().splitlines() if u.strip()]) == 4
+# One rolling cache file, invalidated by a window change (no /tmp leak).
+roll_dir = os.path.join(t, 'rollcache')
+os.makedirs(roll_dir, exist_ok=True)
+roll_env = dict(live_env, TMPDIR=roll_dir, OXIDNS_NO_SUMMARY_CACHE='0',
+                OXIDNS_FIXTURE_METRICS=prom, OXIDNS_FIXTURE_STATS=stats,
+                OXIDNS_FIXTURE_CONFIG=cfg)
+w1 = (1797480000000, 1797483600000)
+w2 = (1797400000000, 1797403600000)
+json.loads(subprocess.check_output(loader, input=json.dumps({'since_ms': w1[0], 'until_ms': w1[1]}),
+                                   text=True, env=roll_env, timeout=20))
+files = os.listdir(roll_dir)
+assert files == ['oxidns-stats-summary.json'], files
+first = json.loads(open(os.path.join(roll_dir, files[0])).read())
+assert first['window'] == f'{w1[0]//60000}:{w1[1]//60000}', first
+json.loads(subprocess.check_output(loader, input=json.dumps({'since_ms': w2[0], 'until_ms': w2[1]}),
+                                   text=True, env=roll_env, timeout=20))
+assert os.listdir(roll_dir) == ['oxidns-stats-summary.json'], os.listdir(roll_dir)
+second = json.loads(open(os.path.join(roll_dir, 'oxidns-stats-summary.json')).read())
+assert second['window'] != first['window'], (first, second)
 print('stats_summary aggregation: ok')
+
+# prewarm_save: an absent `content` key must preserve the existing domain
+# list, while an explicit empty string clears it.
+def _extract(fn, src):
+    m = re.search(r'^' + re.escape(fn) + r'\(\) \{.*?^\}', src, re.M | re.S)
+    assert m, 'missing function ' + fn
+    return m.group(0)
+pw_dir = os.path.join(t, 'pw-preserve')
+os.makedirs(pw_dir, exist_ok=True)
+pw_file = os.path.join(pw_dir, 'prewarm.txt')
+open(pw_file, 'w').write('example.com\ngithub.com\n')
+pw_script = '\n'.join(
+    [open(os.path.join(lib, '00-common.sh')).read()] +
+    [_extract(fn, open(os.path.join(lib, '10-config.sh')).read())
+     for fn in ('decode_json_escapes', 'input_value', 'input_has_key')] +
+    ['config_detect_listener_port(){ return 1; }',
+     'config_detect_listener_server(){ return 1; }',
+     'config_detect_lazy_cache_ttl(){ return 1; }'] +
+    [_extract(fn, open(os.path.join(lib, '30-prewarm.sh')).read())
+     for fn in ('load_prewarm_settings', 'prewarm_input_number', 'prewarm_input_content',
+                'prewarm_content_path', 'prewarm_save_apply', 'sync_prewarm_rebuild_cron',
+                'emit_prewarm_save')] +
+    ['load_settings(){ :; }', 'uci_transaction(){ return 0; }', 'is_private_ipv4(){ return 0; }',
+     'prewarm_scan_list(){ printf "0 0 0 0\\n"; }', 'emit_prewarm_save'])
+pw_sh = os.path.join(t, 'pw-save.sh')
+open(pw_sh, 'w').write(pw_script)
+pw_bin = os.path.join(t, 'pw-bin')
+os.makedirs(pw_bin, exist_ok=True)
+open(os.path.join(pw_bin, 'uci'), 'w').write('#!/bin/sh\nexit 0\n')
+os.chmod(os.path.join(pw_bin, 'uci'), 0o755)
+pw_env = dict(os.environ, PATH=pw_bin + ':' + os.environ['PATH'], TMP_ROOT=t,
+              PREWARM_DIR=pw_dir, PREWARM_DEFAULT_FILE=os.path.join(t, 'none.txt'))
+r1 = json.loads(subprocess.check_output(['sh', pw_sh], input='{}',
+                                        text=True, env=pw_env, timeout=20))
+assert r1['ok'] and open(pw_file).read() == 'example.com\ngithub.com\n', open(pw_file).read()
+r2 = json.loads(subprocess.check_output(['sh', pw_sh], input='{"content":""}',
+                                        text=True, env=pw_env, timeout=20))
+assert r2['ok'] and open(pw_file).read() == '', open(pw_file).read()
+print('prewarm_save content preservation: ok')
 PY
 SS_RC=$?
 rm -rf "$SS_T"

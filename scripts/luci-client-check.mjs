@@ -145,6 +145,7 @@ let WARM_HEALTH_OVERRIDE = null;
 let SETTINGS_RESTART_REQUIRED = false;
 let HIJACK_GET_FIXTURE = null;
 let HIJACK_SAVE_FIXTURE = null;
+let HIJACK_SAVE_CALLS = [];
 
 function ubusReply(obj, method, params) {
 	switch (`${obj}.${method}`) {
@@ -165,7 +166,9 @@ function ubusReply(obj, method, params) {
 		enabled: true, port_mode: 'auto', udp_port: 5353, tcp_port: 5353,
 		manual_port: null, sections: ['oxidns_hijack_both'], reloaded: null, warn: null,
 		listening: { udp: true, tcp: true, state: 'listening' } };
-	case 'luci.oxidns.hijack_save': return HIJACK_SAVE_FIXTURE || HIJACK_GET_FIXTURE || { ok: true,
+	case 'luci.oxidns.hijack_save':
+		HIJACK_SAVE_CALLS.push(params);
+		return HIJACK_SAVE_FIXTURE || HIJACK_GET_FIXTURE || { ok: true,
 		enabled: true, port_mode: 'auto', udp_port: 5353, tcp_port: 5353,
 		manual_port: null, sections: ['oxidns_hijack_both'], reloaded: 1, warn: null,
 		listening: { udp: true, tcp: true, state: 'listening' } };
@@ -1750,6 +1753,45 @@ check('hijack: retry clears the reload warning once fw4 succeeds',
 	document.getElementById('oxidns-hijack-reload-warning')?.style.display === 'none' &&
 	/Enabled/.test(document.getElementById('oxidns-hijack-status-badge')?.textContent || ''),
 	`banner=${document.getElementById('oxidns-hijack-reload-warning')?.style.display} badge=${document.getElementById('oxidns-hijack-status-badge')?.textContent}`);
+
+// A saved-but-stopped listener must not present a green "Enabled" headline
+// badge after a page refresh, and retrying a reload must replay the saved UCI
+// state rather than silently applying unsaved form edits.
+hijackHost.remove();
+HIJACK_GET_FIXTURE = Object.assign({}, hijackPending, {
+	ok: true, reloaded: 1, warn: null, code: undefined, enabled: true,
+	listening: { udp: false, tcp: false, state: 'not_listening' }
+});
+HIJACK_SAVE_FIXTURE = HIJACK_GET_FIXTURE;
+const notListenData = await hijackPanel.load();
+const notListenHost = document.createElement('div');
+notListenHost.appendChild(hijackPanel.render(notListenData));
+document.body.appendChild(notListenHost);
+await sleep(50);
+const notListenBadge = document.getElementById('oxidns-hijack-status-badge');
+check('hijack: headline badge reflects not_listening instead of green Enabled',
+	!!notListenBadge && !notListenBadge.classList.contains('label-success') &&
+	/Not listening/i.test(notListenBadge.textContent || ''),
+	notListenBadge && `${notListenBadge.className} ${notListenBadge.textContent}`);
+const enabledBox = document.getElementById('oxidns-hijack-enabled');
+enabledBox.checked = false;
+enabledBox.dispatchEvent(new window.Event('change', { bubbles: true }));
+HIJACK_SAVE_CALLS.length = 0;
+document.getElementById('oxidns-hijack-reload-retry')
+	.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+await sleep(50);
+const lastSave = HIJACK_SAVE_CALLS[HIJACK_SAVE_CALLS.length - 1];
+check('hijack: retry replays saved state instead of unsaved form edits',
+	!!lastSave && lastSave.enabled === true && enabledBox.checked === true,
+	lastSave && JSON.stringify(lastSave));
+enabledBox.checked = false;
+enabledBox.dispatchEvent(new window.Event('change', { bubbles: true }));
+document.getElementById('oxidns-hijack-cancel')
+	.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+await sleep(20);
+check('hijack: cancel restores saved checkbox state', enabledBox.checked === true,
+	`checked=${enabledBox.checked}`);
+notListenHost.remove();
 HIJACK_GET_FIXTURE = null;
 HIJACK_SAVE_FIXTURE = null;
 

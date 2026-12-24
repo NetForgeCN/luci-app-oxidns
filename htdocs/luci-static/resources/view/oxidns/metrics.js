@@ -1863,7 +1863,7 @@ function buildDomainPanel(rangeState, initialView, cacheTags) {
 			E('th', {}, _('Domain')),
 			allTags.length > 1 ? E('th', {}, _('Cache instance')) : null,
 			E('th', {}, _('Type')), E('th', {}, _('Status')), E('th', {}, 'RCODE'),
-			E('th', {}, _('Answer')), E('th', {}, _('Freshness')), E('th', {}, _('Remaining TTL')),
+			E('th', {}, _('Answer count')), E('th', {}, _('Freshness')), E('th', {}, _('Remaining TTL')),
 			E('th', {}, _('Last access')), E('th', {}, '')
 		].filter(Boolean)));
 		visibleEntries().forEach(function(e) {
@@ -2167,9 +2167,7 @@ function buildDomainPanel(rangeState, initialView, cacheTags) {
 			if (!groups[t]) groups[t] = [];
 			groups[t].push(e.id);
 		});
-		var ids = visible.map(function(e) { return e.id; })
-			.filter(function(id) { return id != null; }).join(',');
-		if (clientFiltered && !ids) {
+		if (clientFiltered && !visible.length) {
 			summary.textContent = _('The current filter matches nothing; no entries to delete');
 			return;
 		}
@@ -2512,7 +2510,7 @@ return view.extend({
 		var range = data.rangeState.get();
 		return Promise.all([
 			fetchRange(data, range, errors),
-			settled(callSnapshot({}), 'metrics', errors),
+			settled(callSnapshot(), 'metrics', errors),
 			settled(callStatus(), 'status', errors),
 			settled(callConfigRead(), 'config', errors),
 			settled(callSummary(range.since, range.until), 'stats_summary', errors)
@@ -2530,7 +2528,10 @@ return view.extend({
 				data.cacheSizes = parseCacheSizes(cfg.content);
 			}
 			/* Merge config and live Prometheus tags: if config_read failed or
-			 * the deployed file uses a new tag name, instances still show up. */
+			 * the deployed file uses a new tag name, instances still show up.
+			 * Keep the config-derived tags so Live refreshes drop instances
+			 * removed from config.yaml instead of accumulating stale ones. */
+			data.configTags = configTags;
 			data.cacheTags = resolveCacheTags(configTags, data.metrics);
 			data.cacheTag = data.cacheTags[0];
 			data.rangeState.cacheTag = data.cacheTag;
@@ -2575,13 +2576,13 @@ return view.extend({
 			var range = data.rangeState.get();
 			Promise.all([
 				fetchRange(data, range, errors),
-				settled(callSnapshot({}), 'metrics', errors),
+				settled(callSnapshot(), 'metrics', errors),
 				settled(callSummary(range.since, range.until), 'stats_summary', errors)
 			]).then(function(r) {
 				if (token !== rangeSeq) return; /* a newer range superseded this one */
 				if (r[1]) data.metrics = parsePrometheusReply(r[1]);
 				data.summary = summaryFromReply(r[2]);
-				data.cacheTags = resolveCacheTags(data.cacheTags, data.metrics);
+				data.cacheTags = resolveCacheTags(data.configTags || [], data.metrics);
 				data.rangeState.cacheTags = data.cacheTags;
 				data.errors = errors;
 				DOM.content(bannerHost, errorBanner(data.errors || []) || '');

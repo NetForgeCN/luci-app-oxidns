@@ -32,18 +32,7 @@ var callPrewarmCoverage = rpc.declare({
 	expect: {}
 });
 
-var callPrewarmAudit = rpc.declare({
-	object: 'luci.oxidns',
-	method: 'prewarm_audit',
-	expect: {}
-});
-
-var callPrewarmPrune = rpc.declare({
-	object: 'luci.oxidns',
-	method: 'prewarm_prune',
-	expect: {}
-});
-
+var PREWARM_PRUNE_RPC = { object: 'luci.oxidns', method: 'prewarm_prune' };
 var PREWARM_RUN_RPC = { object: 'luci.oxidns', method: 'prewarm_run' };
 /* A full --once pass is synchronous in rpcd: up to 200 list entries x 3
  * record types, 4 workers, 2s query timeout and a UDP->TCP retry can take
@@ -63,6 +52,11 @@ var BACKEND_ERRORS = {
 	prewarm_write_failed: _('The prewarm list cannot be written.'),
 	prewarm_save_failed: _('The prewarm settings cannot be committed.'),
 	uci_unavailable: _('The UCI command is not available.'),
+	invalid_prewarm_enabled: _('The prewarm enabled flag must be true or false.'),
+	invalid_warm_keeper: _('The dynamic warm keeper flag must be true or false.'),
+	prewarm_busy: _('Another prewarm pass is already running; try again after it finishes.'),
+	prewarm_run_failed: _('The prewarm pass failed.'),
+	prewarm_unavailable: _('The prewarm helper is not installed on this device.'),
 	prewarm_failed: _('The prewarm operation failed.'),
 	api_unavailable: _('The OxiDNS core API is unavailable; classification could not be verified.'),
 	curl_missing: _('curl is not installed on this device.'),
@@ -305,28 +299,25 @@ function runPrewarm() {
 
 /* One-off classification: cn_all / local_domains are evaluated ahead of
  * prewarm_pool in seq_resolve and resolve instantaneously, so they never need
- * warming. Audit first using the core's own routing verdict (one dig per
- * unknown name), then remove the confirmed CN/local entries. */
+ * warming. `prewarm_prune` already performs the core-verdict classification
+ * with one dig per unknown name and commits the survivors; doing a separate
+ * `prewarm_audit` pass first doubled the dig work and could exceed the default
+ * RPC timeout. Use the long-timeout RPC for the single prune pass. */
 function auditAndPrune() {
 	modal.busy(_('OxiDNS'), _('Checking prewarm list against CN/local routing...'));
-	return Promise.resolve(callPrewarmAudit()).then(function(audit) {
-		if (!audit || audit.ok === false)
-			throw audit || new Error('prewarm audit failed');
-		if (!audit.removed || audit.removed <= 0) {
-			modal.hide();
+	return callLongRpc(PREWARM_PRUNE_RPC, PREWARM_RUN_TIMEOUT_SECONDS).then(function(result) {
+		modal.hide();
+		if (!result || result.ok === false) {
+			setStatus(backendMessage(result, _('Failed to prune the prewarm list')), true);
+			return;
+		}
+		if (!result.removed || result.removed <= 0) {
 			setStatus(_('Prewarm list is clean: no CN/local domains found.'), false);
 			return;
 		}
-		return Promise.resolve(callPrewarmPrune()).then(function(result) {
-			modal.hide();
-			if (!result || result.ok === false) {
-				setStatus(backendMessage(result, _('Failed to prune the prewarm list')), true);
-				return;
-			}
-			var names = (result.removed_domains || audit.removed_domains || []).join(', ');
-			reloadView(_('Removed %s CN/local domain(s) from the prewarm list: %s.')
-				.format(result.removed, names));
-		});
+		var names = (result.removed_domains || []).join(', ');
+		reloadView(_('Removed %s CN/local domain(s) from the prewarm list: %s.')
+			.format(result.removed, names));
 	}).catch(function(err) {
 		modal.hide();
 		setStatus(backendMessage(err, _('Failed to check the prewarm list')), true);

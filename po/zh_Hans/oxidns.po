@@ -19,17 +19,35 @@ msgstr "%s / %s 个查询"
 msgid "- running"
 msgstr "· 运行中"
 
+msgid "Another prewarm pass is already running; try again after it finishes."
+msgstr "另一个预热任务正在运行，请待其结束后重试。"
+
 msgid "Cache entries refilled before expiry"
 msgstr "到期前回填的缓存条目"
 
 msgid "DNS replies (answered)"
 msgstr "DNS 应答数（answered）"
 
+msgid "Hijack rules are active, but OxiDNS is listening on only one protocol on the target port. LAN DNS on the other protocol may fail."
+msgstr "劫持规则已生效，但 OxiDNS 仅在目标端口监听一个协议，另一协议的局域网 DNS 可能失败。"
+
 msgid "Last warm pass time"
 msgstr "上次预热时间"
 
 msgid "Prewarm completed: answered %s/%s queries via %s (DNS replies counted; cache refill is not guaranteed)."
 msgstr "预热完成：应答 %s/%s 个查询（协议 %s；仅统计 DNS 应答，不保证缓存已回填）。"
+
+msgid "The dynamic warm keeper flag must be true or false."
+msgstr "动态热域名开关必须为 true 或 false。"
+
+msgid "The prewarm enabled flag must be true or false."
+msgstr "预热开关必须为 true 或 false。"
+
+msgid "The prewarm helper is not installed on this device."
+msgstr "此设备未安装预热辅助程序。"
+
+msgid "The prewarm pass failed."
+msgstr "预热执行失败。"
 
 msgid "domains - sampled"
 msgstr "个域名 · 采样"
@@ -2286,6 +2304,9 @@ msgstr "恒真：所有引用都被强制为真，于是任何应答都不会被
 
 msgid "Answer completeness matcher"
 msgstr "应答完整性匹配器"
+
+msgid "Answer count"
+msgstr "应答条数"
 
 msgid "Checks whether the reply actually contains a record of the requested type (A / AAAA). A CNAME-only reply, NODATA or SERVFAIL counts as \"no wanted answer\". It is observation-only: it never changes the reply; when it misses, the config logs \"Missing wanted answer\"."
 msgstr "检查应答里是否真的含有请求类型（A / AAAA）的记录。仅有 CNAME、NODATA 或 SERVFAIL 都算「没有目标记录」。它只做观测，从不改动应答；一旦落空，配置会记录一条「应答缺目标记录」日志。"

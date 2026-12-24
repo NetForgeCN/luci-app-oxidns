@@ -219,7 +219,17 @@ function reloadFailed(hijack) {
 function hijackStatusBadge(hijack) {
 	if (reloadFailed(hijack))
 		return statusBadge(_('Rules not applied - firewall reload failed'), false);
-	return hijack && hijack.enabled ? statusBadge(_('Enabled'), true) : statusBadge(_('Disabled'), false);
+	if (hijack && hijack.enabled) {
+		/* A green "Enabled" badge contradicts a stopped/partial listener row
+		 * after a page refresh; reflect the live listener in the headline too. */
+		var state = hijack.listening && hijack.listening.state;
+		if (state === 'not_listening')
+			return statusBadge(_('Enabled') + ' · ' + _('Not listening - LAN DNS may fail'), false);
+		if (state === 'partial')
+			return statusBadge(_('Enabled') + ' · ' + _('Partial (one protocol)'), false);
+		return statusBadge(_('Enabled'), true);
+	}
+	return statusBadge(_('Disabled'), false);
 }
 
 /* Live listener status reads /proc/net on the backend, so a saved-but-not-
@@ -329,6 +339,12 @@ function showReloadWarning(active) {
 }
 
 function retryFirewallReload() {
+	/* Retry only the last saved UCI state: if the operator has unsaved edits,
+	 * re-committing the live form here would silently apply them too. */
+	if (dirty) {
+		clearDirty();
+		applyHijackState(hijackState, true);
+	}
 	return saveHijack();
 }
 
@@ -339,7 +355,9 @@ function retryFirewallReload() {
 function applyHijackState(hijack, force) {
 	hijack = hijack || {};
 
-	if (!force && !dirty) {
+	/* Polling passes force=false so unsaved edits are never clobbered;
+	 * Apply / Cancel / retry pass force=true to restore the saved state. */
+	if (force || !dirty) {
 		var box = document.getElementById('oxidns-hijack-enabled');
 		if (box)
 			box.checked = !!hijack.enabled;
@@ -481,8 +499,13 @@ function saveHijack() {
 			setHijackStatus(BACKEND_ERRORS.firewall_reload_failed, true);
 			return;
 		}
-		if (result.enabled && result.listening && result.listening.state === 'not_listening') {
+		var listenState = result.enabled && result.listening && result.listening.state;
+		if (listenState === 'not_listening') {
 			setHijackStatus(_('Hijack rules are active, but OxiDNS is not listening on the target port. LAN DNS resolution may fail until the service is started.'), true);
+			return;
+		}
+		if (listenState === 'partial') {
+			setHijackStatus(_('Hijack rules are active, but OxiDNS is listening on only one protocol on the target port. LAN DNS on the other protocol may fail.'), true);
 			return;
 		}
 		setHijackStatus(result.enabled

@@ -17,16 +17,34 @@ msgstr ""
 msgid "- running"
 msgstr ""
 
+msgid "Another prewarm pass is already running; try again after it finishes."
+msgstr ""
+
 msgid "Cache entries refilled before expiry"
 msgstr ""
 
 msgid "DNS replies (answered)"
 msgstr ""
 
+msgid "Hijack rules are active, but OxiDNS is listening on only one protocol on the target port. LAN DNS on the other protocol may fail."
+msgstr ""
+
 msgid "Last warm pass time"
 msgstr ""
 
 msgid "Prewarm completed: answered %s/%s queries via %s (DNS replies counted; cache refill is not guaranteed)."
+msgstr ""
+
+msgid "The dynamic warm keeper flag must be true or false."
+msgstr ""
+
+msgid "The prewarm enabled flag must be true or false."
+msgstr ""
+
+msgid "The prewarm helper is not installed on this device."
+msgstr ""
+
+msgid "The prewarm pass failed."
 msgstr ""
 
 msgid "domains - sampled"
@@ -2283,6 +2301,9 @@ msgid "Always true: every reference is forced to true, so no reply is ever logge
 msgstr ""
 
 msgid "Answer completeness matcher"
+msgstr ""
+
+msgid "Answer count"
 msgstr ""
 
 msgid "Checks whether the reply actually contains a record of the requested type (A / AAAA). A CNAME-only reply, NODATA or SERVFAIL counts as \"no wanted answer\". It is observation-only: it never changes the reply; when it misses, the config logs \"Missing wanted answer\"."

@@ -34,6 +34,11 @@
 
 PREWARM_LOCK_DIR="${PREWARM_LOCK_DIR:-/var/lib/oxidns/prewarm.lock}"
 PREWARM_LOCK_PID_GRACE="${PREWARM_LOCK_PID_GRACE:-30}"  # short grace for missing/invalid pid
+# A live PID can be recycled by the kernel after the original owner died, so
+# `kill -0` alone can keep a stale lock busy forever. A lock older than this
+# ceiling is reclaimable even when its PID is alive (normal passes finish well
+# within this window).
+PREWARM_LOCK_STALE_AGE="${PREWARM_LOCK_STALE_AGE:-3600}"
 # Deprecated alias kept for callers that still set it; dead-pid reclamation
 # never waits for this value.
 PREWARM_LOCK_MAX_AGE="${PREWARM_LOCK_MAX_AGE:-$PREWARM_LOCK_PID_GRACE}"
@@ -74,7 +79,17 @@ prewarm_lock_steal() {
 	pid="$(prewarm_lock_read_field 1)"
 	prewarm_lock_pid_is_alive "$pid"
 	case "$?" in
-		0) return 1 ;;  # live owner: busy
+		0)
+			# Live PID: normally busy, but reclaim a stale epoch whose PID
+			# may have been recycled by the kernel long after the owner died.
+			epoch="$(prewarm_lock_read_field 3)"
+			case "$epoch" in ''|*[!0-9]*) epoch=0 ;; esac
+			[ "$epoch" -gt 0 ] || return 1
+			now="$(date +%s 2>/dev/null || printf '0')"
+			age=$((now - epoch))
+			[ "$age" -lt 0 ] && age=0
+			[ "$age" -lt "$PREWARM_LOCK_STALE_AGE" ] && return 1
+			;;
 		2) ;;           # verified dead owner: reclaim immediately, no grace
 		*)              # missing/malformed pid
 			# A freshly created lock always carries a complete pid (see

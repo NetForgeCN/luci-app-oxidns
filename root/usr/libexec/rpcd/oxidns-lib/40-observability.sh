@@ -1838,19 +1838,22 @@ emit_stats_summary() {
 		SS_UNTIL="$SS_NOW_MS"
 		SS_SINCE=$(( SS_NOW_MS - 86400000 ))
 	fi
-	# Cache key includes the window (minute bucket so repeated UI refreshes in
-	# the same minute still hit the 5s TTL) — sharing one cache file across
-	# different windows would mix 5m and 24h region shares.
+	# One rolling cache file keyed by the selected window (minute buckets so
+	# repeated UI refreshes in the same minute still hit the 5s TTL). A fixed
+	# path keeps /tmp bounded on long-running routers; the embedded `window`
+	# field prevents serving a cached 5m document for a 24h request.
 	SS_KEY_SINCE=$(( SS_SINCE / 60000 ))
 	SS_KEY_UNTIL=$(( SS_UNTIL / 60000 ))
-	SS_CACHE="${OXIDNS_SUMMARY_CACHE:-$TMP_ROOT/oxidns-stats-summary-${SS_KEY_SINCE}-${SS_KEY_UNTIL}.json}"
+	SS_WINDOW="${SS_KEY_SINCE}:${SS_KEY_UNTIL}"
+	SS_CACHE="${OXIDNS_SUMMARY_CACHE:-$TMP_ROOT/oxidns-stats-summary.json}"
 	SS_TTL="${OXIDNS_SUMMARY_TTL:-5}"
 	SS_NOCACHE="${OXIDNS_NO_SUMMARY_CACHE:-0}"
 	if [ "$SS_NOCACHE" != "1" ] && [ -f "$SS_CACHE" ] && [ ! -L "$SS_CACHE" ]; then
 		SS_MTIME="$(stat -c %Y "$SS_CACHE" 2>/dev/null || stat -f %m "$SS_CACHE" 2>/dev/null || printf '0')"
 		case "$SS_MTIME" in ''|*[!0-9]*) SS_MTIME=0 ;; esac
 		SS_NOW="$(date +%s)"
-		if [ $((SS_NOW - SS_MTIME)) -lt "$SS_TTL" ] && [ $((SS_NOW - SS_MTIME)) -ge 0 ]; then
+		if [ $((SS_NOW - SS_MTIME)) -lt "$SS_TTL" ] && [ $((SS_NOW - SS_MTIME)) -ge 0 ] && \
+			grep -Fq "\"window\":\"$SS_WINDOW\"" "$SS_CACHE" 2>/dev/null; then
 			cat "$SS_CACHE"
 			return 0
 		fi
@@ -1889,8 +1892,8 @@ emit_stats_summary() {
 
 	SS_OUT="$(mktemp "$TMP_ROOT/oxidns-stats-summary.XXXXXX")" || return 1
 	{
-		printf '{"ok":true,"ts":%s,"tiers":%s,"region":%s,"counters":%s}\n' \
-			"$(date +%s)" "$SS_TIERS" "$SS_REGION" "$SS_COUNTERS"
+		printf '{"ok":true,"window":"%s","ts":%s,"tiers":%s,"region":%s,"counters":%s}\n' \
+			"$SS_WINDOW" "$(date +%s)" "$SS_TIERS" "$SS_REGION" "$SS_COUNTERS"
 	} > "$SS_OUT"
 	if [ "$SS_NOCACHE" != "1" ]; then
 		mv -f "$SS_OUT" "$SS_CACHE" 2>/dev/null || { cat "$SS_OUT"; rm -f "$SS_OUT"; return 0; }
