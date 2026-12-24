@@ -59,6 +59,21 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
   `rebuild_cron`, instead of waiting for the next init.d start/restart;
   `--rebuild` now also checks the UCI switches before flushing `cache_warm`, so
   a stale cron entry cannot warm a disabled pool.
+- Core upload trust root now uses every published architecture's pinned release
+  archive (`core.targets.<arch>.sha256`) in addition to the optional
+  `binary_sha256` (currently x86_64 only). Previously only `binary_sha256` was
+  checked, so uploads always failed with `upload_pin_mismatch` on aarch64,
+  i386, armv7 and armv6 even for the exact pinned official archive, while x86_64
+  could only restore a byte-identical binary. READMEs and the Core page now
+  state the real boundary: uploads can only restore the exact pinned official
+  core, and MIPS/armv5 cannot install a core through this app. Added an offline
+  upload-pin matrix test covering all five targets and unpinned architectures.
+- Startup gate failure now schedules one delayed retry of the skipped first
+  prewarm pass (`GATE_RETRY_DELAY`, default 30s) and waits for the warm keeper
+  pool before retrying. Previously `interval=0` (run once) set `NEXT_RUN` about
+  a year ahead after the gate timed out, leaving the whole boot with zero
+  prewarming until the service restarted. Added a fake-clock loop regression
+  test for `interval=0` + gate timeout.
 
 ## [0.3.14] - 2026-12-23
 

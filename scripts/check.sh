@@ -2192,6 +2192,39 @@ rm -rf "$WK_S" "$WK_EMPTY"
 
 rm -rf "$WK_T"
 echo "ok   warm keeper phase-2 offline tests"
+# [startup gate delayed retry] With interval=0 there is no periodic tick, so a
+# gate timeout used to set NEXT_RUN ~1 year ahead and leave the whole boot with
+# zero prewarming until the service restarted. Drive the real main loop with a
+# fake clock and assert that exactly one retry lands GATE_RETRY_DELAY seconds
+# later, then stops.
+PW_LOOP_T="$(mktemp -d "${TMPDIR:-/tmp}/prewarm-gate-loop.XXXXXX")" || exit 1
+echo 1000 > "$PW_LOOP_T/now"
+echo 0 > "$PW_LOOP_T/ticks"
+cat > "$PW_LOOP_T/stubs.sh" <<EOF
+date() { cat "$PW_LOOP_T/now"; }
+sleep() {
+	n="\$(cat "$PW_LOOP_T/ticks")"; n=\$((n+1)); echo "\$n" > "$PW_LOOP_T/ticks"
+	[ "\$n" -le 12 ] || exit 77
+	c="\$(cat "$PW_LOOP_T/now")"; echo \$((c + \${1:-5})) > "$PW_LOOP_T/now"
+}
+log() { printf "%s\n" "\$*" >> "$PW_LOOP_T/log"; }
+load_settings() { ENABLED=1; INTERVAL=0; }
+wait_for_network() { return "\$FAKE_GATE_RC"; }
+wait_for_warm_pool() { return 2; }
+run_pass() { printf "%s\n" "\$(cat "$PW_LOOP_T/now")" >> "$PW_LOOP_T/runs"; return 0; }
+GATE_RETRY_DELAY=30
+FAKE_GATE_RC=1
+EOF
+sed -n '/^LAST_INTERVAL=""/,$p' root/usr/libexec/oxidns-prewarm > "$PW_LOOP_T/loop.sh"
+PW_LOOP_RC=0
+( set +e -u; . "$PW_LOOP_T/stubs.sh"; . "$PW_LOOP_T/loop.sh" ) || PW_LOOP_RC=$?
+if [ "$PW_LOOP_RC" -ne 77 ] || [ "$(cat "$PW_LOOP_T/runs" 2>/dev/null || true)" != "1030" ]; then
+	echo "prewarm gate delayed retry failed (rc=$PW_LOOP_RC, runs=$(cat "$PW_LOOP_T/runs" 2>/dev/null || true))" >&2
+	rm -rf "$PW_LOOP_T"
+	exit 1
+fi
+rm -rf "$PW_LOOP_T"
+echo "ok   startup gate delayed retry (interval=0)"
 # [regression guards] Three defects that only showed up on a real device.
 # 1) version_sort() compared in the wrong direction, so `version_sort | tail -n 1`
 #    picked the OLDEST rules tag whenever `sort -V` was unavailable (busybox).
@@ -2891,6 +2924,68 @@ if ('sha256' in core || 'binary_sha256' in core)
   throw new Error('core.sha256/binary_sha256 moved under core.targets in format 2');
 NODE
 fi
+# [core upload trust root] All five published targets have an archive pin;
+# binary_sha256 is optional (currently x86_64 only). The upload path must
+# therefore accept an exact pinned archive on every published target while
+# failing closed for raw binaries without a binary pin and for unpinned
+# architectures. README must not promise unreachable MIPS/armv5 uploads.
+if grep -q '上传适配内核\|upload a suitable core' README.md README.en.md; then
+	echo "README must not promise core uploads on architectures without a pin" >&2
+	exit 1
+fi
+PIN_TEST_DIR="$(mktemp -d "${TMPDIR:-/tmp}/oxidns-upload-pin.XXXXXX")" || exit 1
+PIN_TEST_RC=0
+FAKE_BIN_PATH="$PIN_TEST_DIR/bin" FAKE_ARCH_PATH="$PIN_TEST_DIR/archive" \
+PIN_TEST_DIR="$PIN_TEST_DIR" sh -eu -c '
+RUNTIME_PINS_FILE=root/usr/share/oxidns/runtime-pins.json
+export RUNTIME_PINS_FILE
+set +u
+. root/usr/libexec/rpcd/oxidns-lib/00-common.sh
+. root/usr/libexec/rpcd/oxidns-lib/20-core.sh
+set -u
+syslog_service_event() { :; }
+runtime_pin_get() {
+	node -e "
+		const fs=require(\"fs\");
+		const p=JSON.parse(fs.readFileSync(process.env.RUNTIME_PINS_FILE,\"utf8\"));
+		let v=p;
+		for (const k of process.argv[1].replace(/^@\\./,\"\").split(\".\")) v = v && v[k];
+		if (v===undefined || v===null || typeof v===\"object\") process.exit(1);
+		process.stdout.write(String(v));
+	" "$1"
+}
+sha256_file() {
+	if [ "$1" = "$FAKE_BIN_PATH" ]; then printf "%s\n" "$FAKE_BIN_SHA"
+	else printf "%s\n" "$FAKE_ARCH_SHA"; fi
+}
+valid_upload_path() { [ -f "$1" ]; }
+detect_rust_target() { printf "%s\n" "$FAKE_TARGET"; }
+: > "$FAKE_BIN_PATH"; : > "$FAKE_ARCH_PATH"
+expect() {
+	label="$1"; want="$2"; shift 2
+	if validate_uploaded_core_pin "$@"; then got=0; else got=1; fi
+	if [ "$got" != "$want" ]; then
+		echo "upload pin regression failed: $label (want=$want got=$got)" >&2
+		exit 1
+	fi
+}
+X86_BIN="$(node -e "console.log(require(\"./$RUNTIME_PINS_FILE\").core.targets.x86_64.binary_sha256)")"
+ARM_ARCH="$(node -e "console.log(require(\"./$RUNTIME_PINS_FILE\").core.targets.aarch64.sha256)")"
+OTHER="$(node -e "console.log(String.fromCharCode(97).repeat(64))")"
+FAKE_TARGET=x86_64-unknown-linux-musl FAKE_BIN_SHA="$X86_BIN" FAKE_ARCH_SHA="$OTHER" \
+	expect "x86_64 binary pin" 0 "$FAKE_BIN_PATH" "$FAKE_ARCH_PATH" archive
+FAKE_TARGET=aarch64-unknown-linux-musl FAKE_BIN_SHA="$OTHER" FAKE_ARCH_SHA="$ARM_ARCH" \
+	expect "aarch64 pinned archive" 0 "$FAKE_BIN_PATH" "$FAKE_ARCH_PATH" archive
+FAKE_TARGET=aarch64-unknown-linux-musl FAKE_BIN_SHA="$OTHER" FAKE_ARCH_SHA="$ARM_ARCH" \
+	expect "aarch64 raw binary without binary pin" 1 "$FAKE_BIN_PATH" "" binary
+FAKE_TARGET=aarch64-unknown-linux-musl FAKE_BIN_SHA="$OTHER" FAKE_ARCH_SHA="$OTHER" \
+	expect "aarch64 mismatched archive" 1 "$FAKE_BIN_PATH" "$FAKE_ARCH_PATH" archive
+FAKE_TARGET=mips-unknown-linux-musl FAKE_BIN_SHA="$OTHER" FAKE_ARCH_SHA="$ARM_ARCH" \
+	expect "unpinned architecture" 1 "$FAKE_BIN_PATH" "$FAKE_ARCH_PATH" archive
+echo "core upload pin matrix: ok"
+' || PIN_TEST_RC=1
+rm -rf "$PIN_TEST_DIR"
+[ "$PIN_TEST_RC" -eq 0 ] || exit 1
 # [geo follows releases/latest] Geo data is a data channel, not an executable.
 # The shipped config uses GitHub's /releases/latest/download/ pointers: GitHub
 # redirects them to the newest published release at fetch time. There is no

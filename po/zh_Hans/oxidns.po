@@ -1075,8 +1075,8 @@ msgstr "回环地址或本机的私有地址。除非监听口绑定到了特定
 msgid "LuCI backend"
 msgstr "LuCI 后端"
 
-msgid "LuCI can download the official OxiDNS release archive, install an uploaded .tar.gz archive or single oxidns binary, check for new releases and update the core in place."
-msgstr "LuCI 可以下载官方 OxiDNS release archive、安装上传的 .tar.gz archive 或单个 oxidns 二进制，还可以检查新版本并就地更新内核。"
+msgid "LuCI can download the official OxiDNS release archive, install an uploaded .tar.gz archive or single oxidns binary matching the firmware pin, check for new releases and update the core in place."
+msgstr "LuCI 可以下载官方 OxiDNS release archive、安装与固件 pin 一致的上传 .tar.gz archive 或单个 oxidns 二进制，还可以检查新版本并就地更新内核。"
 
 msgid "Manually trigger \""
 msgstr "将手动触发「"

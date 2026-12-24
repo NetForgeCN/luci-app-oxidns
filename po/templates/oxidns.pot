@@ -1073,7 +1073,7 @@ msgstr ""
 msgid "LuCI backend"
 msgstr ""
 
-msgid "LuCI can download the official OxiDNS release archive, install an uploaded .tar.gz archive or single oxidns binary, check for new releases and update the core in place."
+msgid "LuCI can download the official OxiDNS release archive, install an uploaded .tar.gz archive or single oxidns binary matching the firmware pin, check for new releases and update the core in place."
 msgstr ""
 
 msgid "Manually trigger \""
