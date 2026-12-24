@@ -407,7 +407,9 @@ grep -q '"credentials_status"' root/usr/share/rpcd/acl.d/luci-app-oxidns.json
 grep -q '"credentials_set"' root/usr/share/rpcd/acl.d/luci-app-oxidns.json
 # Legacy UCI credential migration and the incoherent "remove credentials"
 # flow are removed from both sides; keep them gone.
-if grep -rq --exclude='check.sh' 'credentials_migrate' root htdocs scripts po; then
+# BusyBox grep has no --exclude; list files first and filter the path instead.
+if grep -rl 'credentials_migrate' root htdocs scripts po 2>/dev/null |
+	grep -qvE '(^|/)check\.sh$'; then
 	echo "credentials_migrate RPC must stay removed (frontend + backend)" >&2; exit 1
 fi
 # [Upstream probe] keep parser, RPC, ACL and both UI entry points wired.
@@ -1379,9 +1381,18 @@ grep -q 'rebuild_switch_allowed' root/usr/libexec/oxidns-warm-keeper || \
 	{ echo "rebuild cron: --rebuild UCI gate missing" >&2; exit 1; }
 # ---- Single-flight lock across all prewarm paths (audit fix P1-3) ----------
 LOCKLIB=root/usr/libexec/oxidns-prewarm-lock
-for pat in 'prewarm_lock_acquire()' 'prewarm_lock_release()' 'prewarm_lock_steal()' 'PREWARM_LOCK_DIR'; do
+for pat in 'prewarm_lock_acquire()' 'prewarm_lock_release()' 'prewarm_lock_steal()' \
+	'prewarm_lock_remove_dir()' 'PREWARM_LOCK_DIR'; do
 	grep -q -- "$pat" "$LOCKLIB" || { echo "prewarm lock lib missing: $pat" >&2; exit 1; }
 done
+# The pid payload must be prepared in a claim file before mkdir and published
+# with one atomic link/O_EXCL copy, closing the mkdir -> pid preemption window.
+awk '/^prewarm_lock_acquire\(\)/{f=1} f{print} f&&/^}/{exit}' "$LOCKLIB" | \
+	awk 'index($0,"claim=") && !seen_claim { seen_claim=1 } index($0,"mkdir \"$PREWARM_LOCK_DIR\"") { seen_mkdir=1 } END { exit !(seen_claim && seen_mkdir) }' || \
+	{ echo "prewarm lock must prepare the claim before mkdir" >&2; exit 1; }
+awk '/^prewarm_lock_acquire\(\)/{f=1} f{print} f&&/^}/{exit}' "$LOCKLIB" | \
+	grep -q 'ln "\$claim" "\$PREWARM_LOCK_DIR/pid"' || \
+	{ echo "prewarm lock must publish pid atomically from the claim" >&2; exit 1; }
 grep -q 'PREWARM_LOCK_LIB' root/usr/libexec/oxidns-prewarm || { echo "phase-1 must source the lock lib" >&2; exit 1; }
 grep -q 'prewarm_lock_acquire "warm-keeper-cycle"' root/usr/libexec/oxidns-warm-keeper || { echo "keeper cycle must hold the lock" >&2; exit 1; }
 grep -q 'prewarm_lock_acquire "warm-keeper-rebuild"' root/usr/libexec/oxidns-warm-keeper || { echo "rebuild must hold the lock" >&2; exit 1; }
@@ -1394,6 +1405,8 @@ if LOCK_DIR_TEST="$LOCKT/lock" sh -c '
 	. root/usr/libexec/oxidns-prewarm-lock
 	PREWARM_LOCK_DIR="$LOCK_DIR_TEST"
 	prewarm_lock_acquire "a" || exit 1
+	[ "$(prewarm_lock_read_field 1)" = "$$" ] || exit 1
+	[ -z "$(ls -A "${PREWARM_LOCK_DIR%/*}" | grep '\.claim\.' || true)" ] || exit 1
 	prewarm_lock_acquire "b" && exit 1
 	prewarm_lock_release
 	prewarm_lock_acquire "c" || exit 1
@@ -2309,17 +2322,19 @@ grep -q 'fetch-core-assets.sh' .github/workflows/standalone-release.yml
 grep -qF "'v*.*.*'" .github/workflows/standalone-release.yml
 grep -q 'runtime-pins.json' scripts/fetch-core-assets.sh
 grep -q 'sha256sum -c SHA256SUMS.core' .github/workflows/standalone-release.yml
-# The offline manifest decoder must emit all five pinned targets with valid
-# 64-hex archive hashes (binary hash is optional per architecture).
-WK_CORE_MANIFEST="$(sh scripts/fetch-core-assets.sh --manifest)"
-[ "$(printf '%s\n' "$WK_CORE_MANIFEST" | grep -c .)" -ge 5 ] || {
-	echo "fetch-core-assets --manifest must decode >=5 core targets" >&2
-	exit 1
-}
-printf '%s\n' "$WK_CORE_MANIFEST" | awk -F '\t' '
-	$3 !~ /^[0-9a-f]{64}$/ { bad = 1 }
-	END { exit bad ? 0 : 1 }
-' && { echo "fetch-core-assets manifest has an invalid archive hash" >&2; exit 1; }
+# The offline manifest decoder uses node, so keep it inside HAVE_NODE to let
+# minimal hosts reach the intentional exit-2 at the end of this script.
+if [ "$HAVE_NODE" = 1 ]; then
+	WK_CORE_MANIFEST="$(sh scripts/fetch-core-assets.sh --manifest)"
+	[ "$(printf '%s\n' "$WK_CORE_MANIFEST" | grep -c .)" -ge 5 ] || {
+		echo "fetch-core-assets --manifest must decode >=5 core targets" >&2
+		exit 1
+	}
+	printf '%s\n' "$WK_CORE_MANIFEST" | awk -F '\t' '
+		$3 !~ /^[0-9a-f]{64}$/ { bad = 1 }
+		END { exit bad ? 0 : 1 }
+	' && { echo "fetch-core-assets manifest has an invalid archive hash" >&2; exit 1; }
+fi
 # [cache lookup removed] Keep the page and its RPC surface gone. A stale menu
 # entry or ACL method would leave a dead view in LuCI, so fail if any of them
 # ever comes back.
@@ -2341,7 +2356,8 @@ fi
 # directory *inside* the build directory. Copying "$(PKG_BUILD_DIR)/." into it
 # makes cp fail with "cannot copy a directory ... into itself", so install from
 # a subdirectory instead (this repo uses $(PKG_BUILD_DIR)/src).
-self_copy="$(grep -rnF --include=Makefile '$(PKG_BUILD_DIR)/.' . 2>/dev/null \
+# BusyBox grep has no --include; walk Makefiles with find instead.
+self_copy="$(find . -type f -name Makefile -exec grep -nF '$(PKG_BUILD_DIR)/.' {} + 2>/dev/null \
 	| grep -v ': *#' || true)"
 if [ -n "$self_copy" ]; then
 	echo 'Makefile copies $(PKG_BUILD_DIR)/. into the package dir: use a subdirectory such as $(PKG_BUILD_DIR)/src' >&2
@@ -2933,6 +2949,25 @@ if grep -q '上传适配内核\|upload a suitable core' README.md README.en.md; 
 	echo "README must not promise core uploads on architectures without a pin" >&2
 	exit 1
 fi
+# The upload trust root is EITHER the archive sha256 OR the binary_sha256;
+# README must not claim both digests are required at once.
+if grep -q 'sha256 与 binary_sha256\|sha256 and binary_sha256' README.md README.en.md; then
+	echo "README must describe the archive/binary pin as alternatives, not both" >&2
+	exit 1
+fi
+# no-jsonfilter fallback: input_value() must decode JSON string escapes.
+IV_T="$(mktemp -d "${TMPDIR:-/tmp}/oxidns-input-value.XXXXXX")" || exit 1
+awk '/^decode_json_escapes\(\)/{f=1} f{print} f&&/^}/{exit}' "$RPCD_LIB_DIR/10-config.sh" > "$IV_T/lib.sh"
+awk '/^input_value\(\)/{f=1} f{print} f&&/^}/{exit}' "$RPCD_LIB_DIR/10-config.sh" >> "$IV_T/lib.sh"
+IV_GOT="$(PATH="/usr/bin:/bin" sh -c '. "$1"; input_value content "$2"' \
+	sh "$IV_T/lib.sh" '{"content":"line1\nline2\t\"q\"\\slash \u4e2d\u6587"}' 2>/dev/null)" || IV_GOT=''
+IV_WANT="$(printf 'line1\nline2\t"q"\\slash 中文')"
+rm -rf "$IV_T"
+[ "$IV_GOT" = "$IV_WANT" ] || {
+	echo "input_value: no-jsonfilter fallback must decode JSON escapes" >&2
+	exit 1
+}
+if [ "$HAVE_NODE" = 1 ]; then
 PIN_TEST_DIR="$(mktemp -d "${TMPDIR:-/tmp}/oxidns-upload-pin.XXXXXX")" || exit 1
 PIN_TEST_RC=0
 FAKE_BIN_PATH="$PIN_TEST_DIR/bin" FAKE_ARCH_PATH="$PIN_TEST_DIR/archive" \
@@ -2986,6 +3021,7 @@ echo "core upload pin matrix: ok"
 ' || PIN_TEST_RC=1
 rm -rf "$PIN_TEST_DIR"
 [ "$PIN_TEST_RC" -eq 0 ] || exit 1
+fi
 # [geo follows releases/latest] Geo data is a data channel, not an executable.
 # The shipped config uses GitHub's /releases/latest/download/ pointers: GitHub
 # redirects them to the newest published release at fetch time. There is no
@@ -3327,9 +3363,11 @@ if grep -qF "confirmMutate(_('Flush all cache entries?')" "$PLUGINS_JS"; then
 	echo "plugins.js still duplicates the cache-clear action" >&2
 	exit 1
 fi
-for JS in "$METRICS" "$PLUGINS_JS" "$STYLES"; do
-	node --check "$JS" || { echo "JS syntax error: $JS" >&2; exit 1; }
-done
+if [ "$HAVE_NODE" = 1 ]; then
+	for JS in "$METRICS" "$PLUGINS_JS" "$STYLES"; do
+		node --check "$JS" || { echo "JS syntax error: $JS" >&2; exit 1; }
+	done
+fi
 
 # ---- OxiDNS Console: unified application shell contract ----
 # The four independent pages are now workspaces inside one product shell.
@@ -3369,7 +3407,9 @@ for DEAD in 'ox-shell-top' 'ox-shell-status' 'ox-shell-footer' 'ox-shell-brand';
 		exit 1
 	fi
 done
-node --check "$SHELL" || { echo "JS syntax error: $SHELL" >&2; exit 1; }
+if [ "$HAVE_NODE" = 1 ]; then
+	node --check "$SHELL" || { echo "JS syntax error: $SHELL" >&2; exit 1; }
+fi
 
 # [high] metrics_query_build must percent-encode each byte. The previous
 # implementation fed a character to printf "%02X", which awk coerced to 0 and

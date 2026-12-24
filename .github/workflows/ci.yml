@@ -1,7 +1,9 @@
 name: CI
 
 # Pull requests and pushes to the default branches run the local validation
-# suite. No packages are published here; release.yml owns publication.
+# suite. No packages are published here: standalone-release.yml owns tag-
+# triggered publication, and release.yml mirrors firmware-built apks on manual
+# dispatch.
 on:
   pull_request:
   push:

@@ -1347,10 +1347,6 @@ ttl_tier() {
 # Hybrid policy: TTL < lazy_cache_ttl leaves a valid fresh cache untouched and
 # refreshes only after it turns stale; TTL >= lazy_cache_ttl has no stale phase
 # and needs the pre-expiry delete to avoid a cold gap.
-# Build the refresh plan. One line per query, five tab-separated fields:
-#   priority  qtype  domain  action  id
-# action = "dig" (stale/missing; no cache is deleted) | "preflush" (fresh AND
-# no stale window because TTL >= lazy_cache_ttl, so delete near expiry first).
 # Single-pass join (audit fix O(N^2) -> O(N)): heat, the per-instance lazy map
 # and the cache index load into awk hashes ONCE; every active domain|qtype
 # resolves by hash lookup instead of forking one awk scan per entry (3N forks

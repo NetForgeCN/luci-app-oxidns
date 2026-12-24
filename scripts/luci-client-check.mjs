@@ -959,6 +959,48 @@ check('metrics: Active clients table lists recorder clients, not "No data"',
 	!/No data/.test(activeClientsBox.textContent),
 	activeClientsBox && activeClientsBox.textContent);
 
+// The Live range starts a 30s timer. Leaving the view must clear it: a
+// 0.2.1 leftover kept polling detached DOM after navigating away.
+{
+	const realSetInterval = window.setInterval;
+	const realClearInterval = window.clearInterval;
+	let liveId = 0, liveFn = null, stopped = 0;
+	window.setInterval = (fn, ms) => {
+		if (ms === 30000) { liveFn = fn; return ++liveId; }
+		return realSetInterval(fn, ms);
+	};
+	window.clearInterval = (id) => {
+		if (id === liveId) { stopped++; liveFn = null; }
+		return realClearInterval(id);
+	};
+	try {
+		const liveBtn = Array.from(mNode.querySelectorAll('.oxidns-range-bar button'))
+			.find(b => /Live 30s/.test(b.textContent));
+		check('metrics: range bar offers Live 30s', !!liveBtn);
+		if (liveBtn) liveBtn.click();
+		check('metrics: Live range starts the 30s timer', !!liveFn && stopped === 0);
+		const shellNode = mNode.querySelector('.ox-shell');
+		check('metrics: view root exposes cleanup', !!(shellNode && typeof shellNode.cleanup === 'function'));
+		if (shellNode && typeof shellNode.cleanup === 'function')
+			shellNode.cleanup();
+		check('metrics: host.cleanup clears the Live timer', stopped === 1 && liveFn === null,
+			`stopped=${stopped} timer=${!!liveFn}`);
+		liveFn = null;
+		if (liveBtn) liveBtn.click();
+		check('metrics: Live timer can be restarted after cleanup', !!liveFn);
+		const detached = mNode.querySelector('.ox-shell');
+		if (detached && detached.parentNode) detached.parentNode.removeChild(detached);
+		await sleep(20);
+		check('metrics: detaching the view clears the Live timer', stopped === 2 && liveFn === null,
+			`stopped=${stopped} timer=${!!liveFn}`);
+		if (detached) mNode.appendChild(detached);
+	}
+	finally {
+		window.setInterval = realSetInterval;
+		window.clearInterval = realClearInterval;
+	}
+}
+
 // Domains tab ("域名分析"): one analysis page with a segmented control —
 // stats / cache / records. The former standalone Records tab is now the
 // "records" segment and renders lazily on first activation. Every data, RPC

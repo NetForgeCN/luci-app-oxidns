@@ -2514,9 +2514,6 @@ msgstr "（合计）"
 msgid "Abroad caches (combined)"
 msgstr "国外缓存（合计）"
 
-msgid "Cache hit rate"
-msgstr ""
-
 msgid "Failed to rotate the WebUI credentials."
 msgstr "轮换 WebUI 凭据失败。"
 

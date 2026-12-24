@@ -34,6 +34,30 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 
 ### Fixed
 
+- Metrics view now clears its 30s `Live` timer in `host.cleanup` and also when
+  the view node is detached from the DOM, instead of polling after the user
+  leaves Metrics (0.2.1 leftover). Added a client-side timer assertion.
+- `scripts/check.sh` keeps every node-dependent assertion (including
+  `fetch-core-assets.sh --manifest`, the upload pin matrix and `node --check`)
+  inside the `HAVE_NODE` guard so minimal hosts reach the designed exit code 2
+  instead of aborting with exit code 1 on a missing `node`.
+- `scripts/check.sh` no longer uses BusyBox-unsupported `grep --exclude` or
+  `--include`; both guards now walk files with portable `grep -rl | grep -v`
+  and `find -exec grep`.
+- Removed stale comments/docs: the legacy UCI password precedence note in
+  `00-common.sh`, the claim that `release.yml` owns publication in `ci.yml`
+  (tag releases are owned by `standalone-release.yml`), and the duplicated
+  refresh-plan comment block in `oxidns-warm-keeper`.
+- Removed the duplicate `Cache hit rate` msgid from `oxidns.pot` and
+  `zh_Hans/oxidns.po`, which made `msgfmt --check` fail on Linux hosts with
+  gettext installed (the single translated entry is kept).
+- Added regression assertions locking in `input_value()`'s JSON escape
+  decoding on hosts without `jsonfilter`, and README's precise "archive
+  `sha256` OR binary `binary_sha256`" upload trust-root wording. Verified on
+  BusyBox awk, where `decode_json_escapes` now forces `LC_ALL=C` so `\uXXXX`
+  emits raw UTF-8 bytes instead of double-encoded Latin-1 characters.
+
+
 - Warm keeper core API calls (`api_get`, `api_delete_entry`, `api_flush`) now
   capture `%{http_code}` through a shared `api_curl` transport and return 0
   only on 2xx. Previously `curl -sS` returned 0 on HTTP 401/404/500, so a
@@ -45,9 +69,11 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 - Prewarm single-flight lock reclaims a lock whose pid is valid but whose
   process is dead immediately, instead of waiting up to 30 minutes on the
   acquire epoch. Only a missing/invalid pid uses a short grace window
-  (`PREWARM_LOCK_PID_GRACE`, default 30s) to protect a concurrent acquirer;
-  `pid` is published with `noclobber` (O_EXCL) and re-checked before removal
-  to close the mkdir/pid race. Added dead-pid and race regression tests.
+  (`PREWARM_LOCK_PID_GRACE`, default 30s) to protect a legacy concurrent
+  writer. The complete pid payload is prepared in a claim file before `mkdir`
+  and published with one atomic `link`/O_EXCL copy; steal and release remove
+  the empty directory with `rmdir` as the commit point, closing the
+  mkdir/pid preemption window. Added dead-pid and race regression tests.
 - `settings_save` now reports `restart_required` and `restart_required_fields`
   when `config_path`, `working_dir` or `log_syslog` changes. UCI-only writes
   never updated the running procd instance (`-c`/`-d`, stdout/stderr), yet the

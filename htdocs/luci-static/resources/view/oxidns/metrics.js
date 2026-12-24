@@ -2638,7 +2638,33 @@ return view.extend({
 				return buildAllMetrics(data.metrics, catalogueState);
 			} }
 		]);
-		return shell.wrap('metrics', [ bannerHost, content ]);
+		var host = shell.wrap('metrics', [ bannerHost, content ]);
+		function stopLive() {
+			if (liveTimer) {
+				window.clearInterval(liveTimer);
+				liveTimer = null;
+			}
+			/* Invalidate in-flight range refreshes from this render. */
+			rangeSeq++;
+			if (EVENTS.recordFilter === onRecordFilterState)
+				EVENTS.recordFilter = null;
+		}
+		host.cleanup = stopLive;
+		/* LuCI does not call host.cleanup on navigation by itself. Watch the
+		 * view container so leaving Metrics stops the 30s Live timer instead
+		 * of polling detached DOM forever (0.2.1 leftover). */
+		var viewHost = document.getElementById('view');
+		if (viewHost && typeof MutationObserver === 'function') {
+			var detachObserver = new MutationObserver(function() {
+				if (host.isConnected === false ||
+					!document.body || !document.body.contains(host)) {
+					detachObserver.disconnect();
+					host.cleanup();
+				}
+			});
+			detachObserver.observe(viewHost, { 'childList': true });
+		}
+		return host;
 	},
 	handleSaveApply: null,
 	handleSave: null,

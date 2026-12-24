@@ -981,7 +981,10 @@ emit_settings_save() {
 # escapes LuCI emits (\n, \t, \r, \", \\, \/) and basic \uXXXX (including
 # surrogate pairs) as UTF-8.
 decode_json_escapes() {
-	awk '
+	# C locale makes awk %c emit raw UTF-8 bytes rather than UTF-8-encoded
+	# Latin-1 characters on BusyBox/gawk, so \uXXXX decodes identically on
+	# OpenWrt and development hosts.
+	LC_ALL=C awk '
 		BEGIN { ORS = "" }
 		function hexval(c) {
 			c = tolower(c);
