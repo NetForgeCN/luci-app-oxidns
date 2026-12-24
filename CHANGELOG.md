@@ -31,14 +31,14 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 | `rules-v*` | Geo/rules data snapshots, not app versions | Data channel, not versioned here |
 | `backup/*`, `pre-*`, `ui-consolidation-baseline` | Internal checkpoints | Archive only |
 
-## [Unreleased]
+## [0.4.1] - 2026-12-24
 
 ### Fixed
 - Prewarm: `warm_keeper_status` now passes through the `lock` / `busy` heartbeat tokens so the status panel reports "Waiting for another prewarm pass to finish" instead of "Completed normally".
 - Prewarm: `prewarm_save` no longer wipes `/etc/oxidns/prewarm.txt` when the optional `content` argument is omitted; an explicit empty string still clears the list.
 - Prewarm: "Check & remove CN/local domains" uses the long-timeout single-pass `prewarm_prune` RPC instead of auditing and pruning separately (halving the per-domain `dig` work and avoiding default RPC timeouts); `prewarm_busy`, `prewarm_run_failed`, `prewarm_unavailable`, `invalid_prewarm_enabled` and `invalid_warm_keeper` are now mapped to readable UI errors.
 - Prewarm lock: a live PID whose lock epoch is older than `PREWARM_LOCK_STALE_AGE` (3600s) is reclaimable, closing the PID-recycling stuck-lock window.
-- Metrics: Live refresh re-derives cache tags from the config-derived tags so removed cache instances disappear; `stats_summary` uses one rolling cache file keyed by window instead of creating a file per minute bucket; the cache table column is now labelled "Answer count".
+- Metrics: Live refresh re-derives cache tags from the config-derived tags so removed cache instances disappear; `stats_summary` uses one rolling cache file keyed by window instead of creating a file per minute bucket and returns its own computed document even if a concurrent caller replaces the cache file; the cache table column is now labelled "Answer count".
 - DNS hijack: the headline status badge reflects `not_listening` / `partial` listener state; reload retry replays only the saved UCI state; `applyHijackState(force=true)` now correctly restores form controls on Cancel and retry; `hijack_firewall_applied` verifies live nft rules carry the current target port, not just the rule mark.
 
 ## [0.4.0] - 2026-12-24

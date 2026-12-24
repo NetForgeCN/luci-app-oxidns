@@ -1406,6 +1406,8 @@ grep -q 'callLongRpc(PREWARM_PRUNE_RPC' htdocs/luci-static/resources/view/oxidns
 	{ echo "check & prune must use the long-timeout RPC" >&2; exit 1; }
 grep -q 'resolveCacheTags(data.configTags' htdocs/luci-static/resources/view/oxidns/metrics.js || \
 	{ echo "Live refresh must re-derive cache tags from config, not accumulate them" >&2; exit 1; }
+grep -q 'SS_RESPONSE=' "$RPCD_LIB_DIR/40-observability.sh" || \
+	{ echo "stats_summary must return its own window document, not re-read the rolling cache" >&2; exit 1; }
 # Offline functional test: acquire -> second acquire busy -> release -> re-acquire.
 LOCKT="$(mktemp -d 2>/dev/null)"
 LOCKT="${LOCKT:-/tmp/oxidns-lock-test.$$}"

@@ -1895,13 +1895,15 @@ emit_stats_summary() {
 		printf '{"ok":true,"window":"%s","ts":%s,"tiers":%s,"region":%s,"counters":%s}\n' \
 			"$SS_WINDOW" "$(date +%s)" "$SS_TIERS" "$SS_REGION" "$SS_COUNTERS"
 	} > "$SS_OUT"
-	if [ "$SS_NOCACHE" != "1" ]; then
-		mv -f "$SS_OUT" "$SS_CACHE" 2>/dev/null || { cat "$SS_OUT"; rm -f "$SS_OUT"; return 0; }
+	# Return the exact document computed for THIS window: a concurrent caller
+	# may replace the single rolling cache file between our mv and our read.
+	SS_RESPONSE="$(cat "$SS_OUT")"
+	if [ "$SS_NOCACHE" = "1" ]; then
+		rm -f "$SS_OUT"
 	else
-		cat "$SS_OUT"; rm -f "$SS_OUT"
-		return 0
+		mv -f "$SS_OUT" "$SS_CACHE" 2>/dev/null || rm -f "$SS_OUT"
 	fi
-	cat "$SS_CACHE"
+	printf '%s\n' "$SS_RESPONSE"
 }
 
 
