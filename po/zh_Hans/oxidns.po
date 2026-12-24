@@ -48,6 +48,12 @@ msgstr "此设备未安装预热辅助程序。"
 
 msgid "The prewarm pass failed."
 msgstr "预热执行失败。"
+msgid "These credentials are now active. Copy them before closing this dialog."
+msgstr "这些凭据现已生效，请在关闭此对话框前复制保存。"
+
+msgid "WebUI credentials generated and activated."
+msgstr "WebUI 凭据已生成并生效。"
+
 
 msgid "domains - sampled"
 msgstr "个域名 · 采样"
@@ -132,9 +138,6 @@ msgstr "复制凭据"
 
 msgid "Copy failed; select the values manually."
 msgstr "复制失败，请手动选择并复制。"
-
-msgid "Generated credentials were discarded without saving. Generate new credentials."
-msgstr "生成的凭据未保存已丢弃，请重新生成。"
 
 msgid "The OxiDNS core was restarted to apply the credentials."
 msgstr "已重启 OxiDNS 核心以应用新凭据。"
@@ -606,9 +609,6 @@ msgstr "次数"
 
 msgid "Credentials are configured"
 msgstr "凭据已配置"
-
-msgid "Credentials saved."
-msgstr "凭据已保存。"
 
 msgid "Cumulative"
 msgstr "累计"
@@ -1138,6 +1138,9 @@ msgstr "从未"
 msgid "Never ran"
 msgstr "从未运行"
 
+msgid "New credentials"
+msgstr "新凭据"
+
 msgid "No"
 msgstr "否"
 
@@ -1651,14 +1654,8 @@ msgstr "保存并重启会写盘并应用配置，尽可能原地重载内核。
 msgid "Save Settings"
 msgstr "保存设置"
 
-msgid "Save credentials"
-msgstr "保存凭据"
-
 msgid "Save prewarm settings"
 msgstr "保存预热设置"
-
-msgid "Save these credentials now"
-msgstr "立即保存这组凭据"
 
 msgid "Save writes config.yaml only; the running core keeps its current configuration."
 msgstr "保存仅写入 config.yaml，运行中的内核仍使用当前配置。"
@@ -1959,9 +1956,6 @@ msgstr "下面的数值可能因为这些错误而显示为 0，并不代表实�
 
 msgid "The working directory is invalid."
 msgstr "工作目录无效。"
-
-msgid "They are shown once. Copy them before closing this dialog."
-msgstr "仅显示一次。关闭窗口前请复制。"
 
 msgid "This cannot be undone."
 msgstr "此操作无法撤销。"

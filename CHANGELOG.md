@@ -31,6 +31,14 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 | `rules-v*` | Geo/rules data snapshots, not app versions | Data channel, not versioned here |
 | `backup/*`, `pre-*`, `ui-consolidation-baseline` | Internal checkpoints | Archive only |
 
+## [Unreleased]
+
+### Fixed
+- WebUI credentials: unify clipboard copying behind one `copyText()` helper that falls back to `execCommand('copy')` on plain-HTTP router pages (where `navigator.clipboard` is unavailable) and reports the real outcome; fixes "Copy failed; select the values manually." on Generate credentials.
+
+### Changed
+- WebUI credentials: `credentials_generate` now accepts `apply=true` to generate, write and activate a fresh pair atomically in one call, returning the plaintext once. The Settings tab uses this one-step issuance flow and a single read-only credential dialog shared by Generate, Rotate and View, removing the misleading preview/save two-step flow and editable password fields. `credentials_generate` without `apply` and `credentials_set` remain available as the preview/custom-pair API.
+
 ## [0.4.1] - 2026-12-24
 
 ### Fixed

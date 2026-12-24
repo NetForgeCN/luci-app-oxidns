@@ -335,7 +335,8 @@ SETTINGS=htdocs/luci-static/resources/view/oxidns/parts/settings.js
 grep -q 'function passwordField(input)' "$SETTINGS"
 grep -q 'cbi-input-password' "$SETTINGS"
 grep -q 'cbi-button cbi-button-neutral' "$SETTINGS"
-grep -A1 "passwordField(E('input', {" "$SETTINGS" | grep -q 'oxidns-generated-password'
+grep -q 'function showCredentialsDialog(' "$SETTINGS"
+grep -q 'callCredentialsGenerate(true)' "$SETTINGS"
 grep -q 'function readOnlyValue(' "$SETTINGS"
 grep -q 'oxidns-readonly-value' "$SETTINGS"
 grep -q 'copyValueButton(' "$SETTINGS"
@@ -3712,6 +3713,12 @@ fi
 # M3/M4/M5/M6/M7: credential rotation, unified API base URL, repo slug, log path,
 # hijack marker guard.
 grep -q 'credentials_rotate' "$RPCD_SRC"
+grep -q 'input_bool apply "\$INPUT"' "$RPCD_SRC" || \
+	{ echo "credentials_generate must support atomic apply=true issuance" >&2; exit 1; }
+grep -qF "params: ['apply']" htdocs/luci-static/resources/view/oxidns/parts/settings.js || \
+	{ echo "settings UI must request atomic credential issuance" >&2; exit 1; }
+grep -qF 'function legacyCopy()' htdocs/luci-static/resources/view/oxidns/parts/settings.js || \
+	{ echo "credential copy must fall back to execCommand on HTTP pages" >&2; exit 1; }
 grep -q '^core_api_base_url()' "$RPCD_SRC"
 grep -q '^valid_repo_slug()' "$RPCD_SRC"
 grep -q '/tmp/oxidns\*.log' "$RPCD_SRC"
@@ -4038,6 +4045,33 @@ r2 = json.loads(subprocess.check_output(['sh', pw_sh], input='{"content":""}',
                                         text=True, env=pw_env, timeout=20))
 assert r2['ok'] and open(pw_file).read() == '', open(pw_file).read()
 print('prewarm_save content preservation: ok')
+
+# credentials_generate: preview by default, atomic write+restart on apply=true.
+cg_dir = os.path.join(t, 'cred-issue')
+os.makedirs(cg_dir, exist_ok=True)
+cg_file = os.path.join(cg_dir, 'api-auth.env')
+cg_sh = os.path.join(t, 'cred-gen.sh')
+cg_src = '\n'.join(
+    [open(os.path.join(exec_dir, 'libexec', 'oxidns-auth')).read(),
+     open(os.path.join(lib, '00-common.sh')).read()] +
+    [_extract(fn, open(os.path.join(lib, '10-config.sh')).read())
+     for fn in ('decode_json_escapes', 'input_value', 'input_has_key', 'input_bool')] +
+    [_extract(fn, open(os.path.join(lib, '40-observability.sh')).read())
+     for fn in ('credentials_random_secret', 'credentials_random_user',
+                'credentials_write_file', 'emit_credentials_generate')] +
+    ['CRED_RESTART_STATUS=not_running',
+     'credentials_restart_core(){ return 0; }',
+     'emit_credentials_generate'])
+open(cg_sh, 'w').write(cg_src)
+cg_env = dict(os.environ, TMP_ROOT=t, OXIDNS_AUTH_FILE=cg_file)
+preview = json.loads(subprocess.check_output(['sh', cg_sh], input='{}',
+                                             text=True, env=cg_env, timeout=20))
+assert preview['ok'] and preview['username'] and preview['password'] and not os.path.exists(cg_file), preview
+issued = json.loads(subprocess.check_output(['sh', cg_sh], input='{"apply":true}',
+                                            text=True, env=cg_env, timeout=20))
+assert issued['ok'] and issued['username'] and issued['password'] and os.path.exists(cg_file), issued
+assert issued['password'] in open(cg_file).read(), open(cg_file).read()
+print('credentials_generate apply=true: ok')
 PY
 SS_RC=$?
 rm -rf "$SS_T"

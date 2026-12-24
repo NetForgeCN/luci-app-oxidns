@@ -146,6 +146,7 @@ let SETTINGS_RESTART_REQUIRED = false;
 let HIJACK_GET_FIXTURE = null;
 let HIJACK_SAVE_FIXTURE = null;
 let HIJACK_SAVE_CALLS = [];
+let CRED_GENERATE_CALLS = [];
 
 function ubusReply(obj, method, params) {
 	switch (`${obj}.${method}`) {
@@ -154,7 +155,9 @@ function ubusReply(obj, method, params) {
 	case 'luci.getFeatures': return {};
 	case 'luci.oxidns.settings_read': return settings;
 	case 'luci.oxidns.credentials_status': return credentials;
-	case 'luci.oxidns.credentials_generate': return GENERATED;
+	case 'luci.oxidns.credentials_generate':
+		CRED_GENERATE_CALLS.push(params);
+		return GENERATED;
 	case 'luci.oxidns.credentials_reveal': return GENERATED;
 	case 'luci.oxidns.settings_save': return Object.assign({}, settings, {
 		download_proxy_set: true, github_token_set: true,
@@ -849,19 +852,41 @@ async function openDialog(btn, title) {
 const genBtn = buttonByText('Generate credentials');
 check('generate credentials button rendered', !!genBtn);
 if (genBtn) {
-	const m = await openDialog(genBtn, 'Save these credentials now');
-	check('generate dialog opened', !!m);
+	const m = await openDialog(genBtn, 'New credentials');
+	check('generate dialog opened with active credentials', !!m);
+	const lastGen = CRED_GENERATE_CALLS[CRED_GENERATE_CALLS.length - 1];
+	check('generate issues credentials atomically with apply=true',
+		!!lastGen && lastGen.apply === true, lastGen && JSON.stringify(lastGen));
 	const genButtons = m ? Array.from(m.querySelectorAll('button')).map(b => b.textContent.trim()) : [];
-	check('generate dialog puts cancel before save',
-		genButtons.indexOf('Cancel') >= 0 && genButtons.indexOf('Cancel') < genButtons.indexOf('Save credentials'),
+	check('generate dialog offers Close and Copy credentials without two-step save',
+		genButtons.indexOf('Close') >= 0 && genButtons.indexOf('Copy credentials') >= 0 &&
+		genButtons.indexOf('Save credentials') === -1,
 		genButtons.join(' | '));
-	const genPw = m && m.querySelector('#oxidns-generated-password');
-	check('generated password input rendered', !!genPw);
-	if (genPw) {
-		assertMaskedRow('generated password', genPw, GENERATED.password);
-		const genUser = m.querySelector('#oxidns-generated-user');
-		check('generated username stays plain text', !!genUser && genUser.type === 'text',
-			genUser && genUser.type);
+	const genValues = m ? Array.from(m.querySelectorAll('.oxidns-readonly-value')).map(n => n.textContent.trim()) : [];
+	check('generated credentials are read-only selectable text',
+		genValues.includes(GENERATED.username) && genValues.includes(GENERATED.password),
+		genValues.join(' | '));
+	check('generated credentials dialog contains no input controls',
+		!!m && m.querySelectorAll('input').length === 0,
+		m && m.querySelectorAll('input').length);
+	// Plain-HTTP router pages have no navigator.clipboard; the shared copy
+	// helper must fall back to execCommand and report success honestly.
+	const origClipboard = navigator.clipboard;
+	const origExec = document.execCommand;
+	try {
+		Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+		document.execCommand = () => true;
+		const copyBtn = Array.from(m.querySelectorAll('button'))
+			.find(b => b.textContent.trim() === 'Copy credentials');
+		if (copyBtn) copyBtn.click();
+		await sleep(30);
+		const status = m && m.querySelector('#oxidns-credentials-copy-status');
+		check('copy credentials falls back to execCommand on HTTP pages',
+			!!status && status.textContent.trim() === 'Copied to clipboard.',
+			status && status.textContent);
+	} finally {
+		Object.defineProperty(navigator, 'clipboard', { value: origClipboard, configurable: true });
+		document.execCommand = origExec;
 	}
 	ui.hideModal();
 	await sleep(100);

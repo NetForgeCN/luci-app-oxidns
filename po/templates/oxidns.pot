@@ -46,6 +46,12 @@ msgstr ""
 
 msgid "The prewarm pass failed."
 msgstr ""
+msgid "These credentials are now active. Copy them before closing this dialog."
+msgstr ""
+
+msgid "WebUI credentials generated and activated."
+msgstr ""
+
 
 msgid "domains - sampled"
 msgstr ""
@@ -129,9 +135,6 @@ msgid "Copy credentials"
 msgstr ""
 
 msgid "Copy failed; select the values manually."
-msgstr ""
-
-msgid "Generated credentials were discarded without saving. Generate new credentials."
 msgstr ""
 
 msgid "The OxiDNS core was restarted to apply the credentials."
@@ -603,9 +606,6 @@ msgid "Count"
 msgstr ""
 
 msgid "Credentials are configured"
-msgstr ""
-
-msgid "Credentials saved."
 msgstr ""
 
 msgid "Cumulative"
@@ -1136,6 +1136,9 @@ msgstr ""
 msgid "Never ran"
 msgstr ""
 
+msgid "New credentials"
+msgstr ""
+
 msgid "No"
 msgstr ""
 
@@ -1649,13 +1652,7 @@ msgstr ""
 msgid "Save Settings"
 msgstr ""
 
-msgid "Save credentials"
-msgstr ""
-
 msgid "Save prewarm settings"
-msgstr ""
-
-msgid "Save these credentials now"
 msgstr ""
 
 msgid "Save writes config.yaml only; the running core keeps its current configuration."
@@ -1956,9 +1953,6 @@ msgid "The values below may be zero because of these failures, not because there
 msgstr ""
 
 msgid "The working directory is invalid."
-msgstr ""
-
-msgid "They are shown once. Copy them before closing this dialog."
 msgstr ""
 
 msgid "This cannot be undone."

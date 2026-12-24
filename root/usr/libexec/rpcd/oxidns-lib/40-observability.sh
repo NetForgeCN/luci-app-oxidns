@@ -108,13 +108,36 @@ credentials_restart_core() {
 	return 1
 }
 
+# `apply=true` issues a fresh pair atomically (write root-only file + restart
+# the core so its procd env is rebuilt) and returns the plaintext ONCE in the
+# same response. This avoids the old two-step generate -> set preview flow,
+# where a copy failure or a dismissed dialog left the operator with no active
+# credentials. Without `apply`, the method remains a pure preview generator for
+# callers that want to supply their own username/password via credentials_set.
 emit_credentials_generate() {
+	INPUT="$(cat)"
 	GU="$(credentials_random_user)"
 	GP="$(credentials_random_secret)"
 	[ -n "$GU" ] && [ -n "$GP" ] || {
 		json_error "random_failed" "could not generate credentials"
 		return 1
 	}
+	if [ "$(input_bool apply "$INPUT")" = "1" ]; then
+		if ! credentials_write_file "$GU" "$GP"; then
+			json_error "credentials_write_failed" "failed to write the root-only credential file"
+			return 1
+		fi
+		CRED_RESTART_STATUS=""
+		if ! credentials_restart_core; then
+			json_error "credentials_rotate_failed" "the credential file was updated, but the OxiDNS service could not be restarted; restart it manually to revoke the old credentials"
+			return 1
+		fi
+		printf '{"ok":true,"username":'; json_string "$GU"
+		printf ',"password":'; json_string "$GP"
+		printf ',"core_restart":'; json_string "$CRED_RESTART_STATUS"
+		printf '}\n'
+		return 0
+	fi
 	printf '{"ok":true,"username":'; json_string "$GU"
 	printf ',"password":'; json_string "$GP"
 	printf '}\n'
