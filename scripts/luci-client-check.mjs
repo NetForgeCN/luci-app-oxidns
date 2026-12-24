@@ -998,11 +998,27 @@ check('metrics: Active clients table lists recorder clients, not "No data"',
 		liveFn = null;
 		if (liveBtn) liveBtn.click();
 		check('metrics: Live timer can be restarted after cleanup', !!liveFn);
+		/* Switching Metrics sub-tabs pauses/resumes Live polling. */
+		const tabPane = mNode.querySelector('.oxidns-tab-group');
+		if (tabPane) tabPane.dispatchEvent(new window.CustomEvent('cbi-tab-inactive', { bubbles: true }));
+		check('metrics: inactive tab pauses the Live timer', stopped === 2 && liveFn === null,
+			`stopped=${stopped} timer=${!!liveFn}`);
+		if (tabPane) tabPane.dispatchEvent(new window.CustomEvent('cbi-tab-active', { bubbles: true }));
+		check('metrics: active tab resumes the Live timer', !!liveFn && stopped === 2,
+			`stopped=${stopped} timer=${!!liveFn}`);
+		const liveCallback = liveFn;
 		const detached = mNode.querySelector('.ox-shell');
 		if (detached && detached.parentNode) detached.parentNode.removeChild(detached);
 		await sleep(20);
-		check('metrics: detaching the view clears the Live timer', stopped === 2 && liveFn === null,
+		check('metrics: detaching the view clears the Live timer', stopped === 3 && liveFn === null,
 			`stopped=${stopped} timer=${!!liveFn}`);
+		/* A queued timer callback firing after detach must not issue ~10 rpcd
+		 * calls or resurrect the interval (isAttached guard at entry). */
+		calls.length = 0;
+		if (liveCallback) liveCallback();
+		check('metrics: detached Live callback is a no-op',
+			liveFn === null && !calls.some(c => c[0] === 'luci.oxidns'),
+			`timer=${!!liveFn} calls=${calls.length}`);
 		if (detached) mNode.appendChild(detached);
 	}
 	finally {

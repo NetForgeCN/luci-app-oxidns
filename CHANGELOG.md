@@ -53,7 +53,11 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
   across refreshes via a best-effort live nftables rule check.
 - Metrics view now clears its 30s `Live` timer in `host.cleanup` and also when
   the view node is detached from the DOM, instead of polling after the user
-  leaves Metrics (0.2.1 leftover). Added a client-side timer assertion.
+  leaves Metrics (0.2.1 leftover). Added `isAttached()` guards at the
+  `refreshRange()`/`onRange()` entry points, disconnects the detach observer on
+  cleanup, and pauses/resumes Live polling on `cbi-tab-inactive` /
+  `cbi-tab-active` so hidden Metrics sub-tabs do not keep issuing ~10 rpcd
+  calls every 30s. Added client-side timer assertions for all three paths.
 - `scripts/check.sh` keeps every node-dependent assertion (including
   `fetch-core-assets.sh --manifest`, the upload pin matrix and `node --check`)
   inside the `HAVE_NODE` guard so minimal hosts reach the designed exit code 2

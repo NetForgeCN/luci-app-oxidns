@@ -2570,7 +2570,22 @@ return view.extend({
 		var bannerHost = E('div', {});
 		var rangeSeq = 0;
 		var liveTimer = null;
+		var detachObserver = null;
+		function isAttached(node) {
+			return !!(node && document.body && typeof document.body.contains === 'function' &&
+				document.body.contains(node));
+		}
+		function clearLive() {
+			if (liveTimer) {
+				window.clearInterval(liveTimer);
+				liveTimer = null;
+			}
+		}
 		function refreshRange() {
+			if (!isAttached(host)) {
+				stopLive();
+				return;
+			}
 			var token = ++rangeSeq;
 			var errors = [];
 			var range = data.rangeState.get();
@@ -2591,11 +2606,10 @@ return view.extend({
 			});
 		}
 		function onRange(key) {
+			if (!isAttached(host))
+				return;
 			data.rangeState.key = key;
-			if (liveTimer) {
-				window.clearInterval(liveTimer);
-				liveTimer = null;
-			}
+			clearLive();
 			if (key === 'live')
 				liveTimer = window.setInterval(refreshRange, 30000);
 			refreshRange();
@@ -2639,28 +2653,46 @@ return view.extend({
 			} }
 		]);
 		var host = shell.wrap('metrics', [ bannerHost, content ]);
+		/* tabs.build() dispatches cbi-tab-inactive/active on its panes; those
+		 * events bubble to host. Pause Live polling while a Metrics sub-tab is
+		 * inactive and resume it when returning, instead of firing ~10 rpcd
+		 * calls every 30s into a hidden panel. */
+		function onTabInactive() {
+			clearLive();
+			rangeSeq++;
+		}
+		function onTabActive() {
+			if (isAttached(host) && data.rangeState.key === 'live' && !liveTimer)
+				liveTimer = window.setInterval(refreshRange, 30000);
+		}
 		function stopLive() {
-			if (liveTimer) {
-				window.clearInterval(liveTimer);
-				liveTimer = null;
-			}
+			clearLive();
 			/* Invalidate in-flight range refreshes from this render. */
 			rangeSeq++;
 			if (EVENTS.recordFilter === onRecordFilterState)
 				EVENTS.recordFilter = null;
 		}
+		function dispose() {
+			stopLive();
+			host.removeEventListener('cbi-tab-inactive', onTabInactive);
+			host.removeEventListener('cbi-tab-active', onTabActive);
+			if (detachObserver) {
+				detachObserver.disconnect();
+				detachObserver = null;
+			}
+		}
+		host.addEventListener('cbi-tab-inactive', onTabInactive);
+		host.addEventListener('cbi-tab-active', onTabActive);
 		host.cleanup = stopLive;
 		/* LuCI does not call host.cleanup on navigation by itself. Watch the
 		 * view container so leaving Metrics stops the 30s Live timer instead
-		 * of polling detached DOM forever (0.2.1 leftover). */
+		 * of polling detached DOM forever (0.2.1 leftover). host.cleanup()
+		 * stays reusable; only an actual detach disposes the observers. */
 		var viewHost = document.getElementById('view');
 		if (viewHost && typeof MutationObserver === 'function') {
-			var detachObserver = new MutationObserver(function() {
-				if (host.isConnected === false ||
-					!document.body || !document.body.contains(host)) {
-					detachObserver.disconnect();
-					host.cleanup();
-				}
+			detachObserver = new MutationObserver(function() {
+				if (!isAttached(host))
+					dispose();
 			});
 			detachObserver.observe(viewHost, { 'childList': true });
 		}
