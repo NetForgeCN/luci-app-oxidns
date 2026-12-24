@@ -1593,7 +1593,22 @@ run_cycle_locked() {
 # republished by publish_pool each cycle). Registered by init.d as a daily
 # 04:00 cron job when oxidns.prewarm.rebuild_cron is enabled (default on).
 # NOT called from the main loop.
+# Gate --rebuild (including the daily cron entry) on the UCI switches. A stale
+# crontab line must never flush cache_warm after the warm pool is disabled.
+# When uci is unavailable (offline tests / minimal image), allow manual use.
+rebuild_switch_allowed() {
+	command -v uci >/dev/null 2>&1 || return 0
+	local en wk
+	en="$(uci -q get oxidns.prewarm.enabled 2>/dev/null || true)"
+	wk="$(uci -q get oxidns.prewarm.warm_keeper 2>/dev/null || true)"
+	[ "$en" != "0" ] && [ "$wk" != "0" ]
+}
+
 rebuild_warm_pool() {
+	if ! rebuild_switch_allowed; then
+		log "rebuild: warm pool disabled in UCI; skipping"
+		return 0
+	fi
 	ensure_state_dir || return 1
 	# The rebuild flushes the whole pool: running it while another prewarm
 	# pass is mid-flight would have that pass re-fill entries the flush just

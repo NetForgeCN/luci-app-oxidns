@@ -2664,3 +2664,24 @@ msgstr ""
 
 msgid "Waiting for another prewarm pass to finish"
 msgstr ""
+
+msgid "Install the OxiDNS core before restarting the service."
+msgstr ""
+
+msgid "The OxiDNS init script is not available."
+msgstr ""
+
+msgid "Failed to restart the OxiDNS service."
+msgstr ""
+
+msgid "Settings saved. Restart OxiDNS to apply the changed config path, working directory or log setting."
+msgstr ""
+
+msgid "Restart to apply"
+msgstr ""
+
+msgid "Restarting OxiDNS..."
+msgstr ""
+
+msgid "OxiDNS restarted; the new settings are now active."
+msgstr ""

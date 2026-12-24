@@ -48,6 +48,17 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
   (`PREWARM_LOCK_PID_GRACE`, default 30s) to protect a concurrent acquirer;
   `pid` is published with `noclobber` (O_EXCL) and re-checked before removal
   to close the mkdir/pid race. Added dead-pid and race regression tests.
+- `settings_save` now reports `restart_required` and `restart_required_fields`
+  when `config_path`, `working_dir` or `log_syslog` changes. UCI-only writes
+  never updated the running procd instance (`-c`/`-d`, stdout/stderr), yet the
+  UI only showed "Settings saved." The settings page now warns that a restart
+  is required and exposes a one-click "Restart to apply" action backed by the
+  existing `service_restart` RPC.
+- `prewarm_save` immediately syncs the single tagged 04:00 `--rebuild` line in
+  `/etc/crontabs/root` according to `enabled`, `warm_keeper` and
+  `rebuild_cron`, instead of waiting for the next init.d start/restart;
+  `--rebuild` now also checks the UCI switches before flushing `cache_warm`, so
+  a stale cron entry cannot warm a disabled pool.
 
 ## [0.3.14] - 2026-12-23
 

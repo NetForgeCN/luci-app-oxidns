@@ -339,6 +339,12 @@ grep -A1 "passwordField(E('input', {" "$SETTINGS" | grep -q 'oxidns-generated-pa
 grep -q 'function readOnlyValue(' "$SETTINGS"
 grep -q 'oxidns-readonly-value' "$SETTINGS"
 grep -q 'copyValueButton(' "$SETTINGS"
+# settings_save is UCI-only; the UI must surface restart_required and offer a
+# one-click service restart instead of claiming the running instance changed.
+grep -q 'restart_required' "$SETTINGS"
+grep -q "method: 'service_restart'" "$SETTINGS"
+grep -q 'oxidns-settings-restart' "$SETTINGS"
+grep -q 'restart_required_fields' root/usr/libexec/rpcd/oxidns-lib/10-config.sh
 # 上面这些只能证明函数名和类名还在：输入框可能仍是 type=text，显示按钮可能落在
 # .control-group 外面，保存后 proxy 可能被改回明文。用真实 LuCI 客户端渲染面板、
 # 打开两个凭据弹窗并真的点按钮，断言运行时 DOM。退出码 2 表示缺 jsdom/LUCI_RES，
@@ -1363,6 +1369,14 @@ grep -q "option rebuild_cron '1'" root/etc/config/oxidns || {
 # stop_service must retire the job, and start_service must sync it.
 grep -q 'stop_service()' "$INITD" || { echo "rebuild cron: stop_service hook missing" >&2; exit 1; }
 grep -q 'sync_rebuild_cron' "$INITD" || { echo "rebuild cron: start sync call missing" >&2; exit 1; }
+# prewarm_save must also refresh the tagged line immediately on switch changes,
+# and --rebuild must double-check the UCI switches before flushing cache_warm.
+grep -q 'sync_prewarm_rebuild_cron' root/usr/libexec/rpcd/oxidns-lib/30-prewarm.sh || \
+	{ echo "rebuild cron: prewarm_save sync missing" >&2; exit 1; }
+grep -q 'REBUILD_CRON_MARKER' root/usr/libexec/rpcd/oxidns-lib/30-prewarm.sh || \
+	{ echo "rebuild cron: shared marker missing in prewarm_save" >&2; exit 1; }
+grep -q 'rebuild_switch_allowed' root/usr/libexec/oxidns-warm-keeper || \
+	{ echo "rebuild cron: --rebuild UCI gate missing" >&2; exit 1; }
 # ---- Single-flight lock across all prewarm paths (audit fix P1-3) ----------
 LOCKLIB=root/usr/libexec/oxidns-prewarm-lock
 for pat in 'prewarm_lock_acquire()' 'prewarm_lock_release()' 'prewarm_lock_steal()' 'PREWARM_LOCK_DIR'; do
@@ -2013,7 +2027,16 @@ cat > "$API_T/bin/logger" <<'EOF'
 printf '%s\n' "$*" >> "$MOCK_LOG_FILE"
 EOF
 printf '#!/bin/sh\nexit 0\n' > "$API_T/bin/dig"
-chmod +x "$API_T/bin/curl" "$API_T/bin/logger" "$API_T/bin/dig"
+cat > "$API_T/bin/uci" <<'EOF'
+#!/bin/sh
+[ "${1:-}" = "-q" ] && shift
+case "${2:-}" in
+	oxidns.prewarm.enabled) printf '%s\n' "${MOCK_UCI_ENABLED:-1}" ;;
+	oxidns.prewarm.warm_keeper) printf '%s\n' "${MOCK_UCI_WARM_KEEPER:-1}" ;;
+	*) exit 1 ;;
+esac
+EOF
+chmod +x "$API_T/bin/curl" "$API_T/bin/logger" "$API_T/bin/dig" "$API_T/bin/uci"
 printf 'load_api_credentials() { AUTH_FILE_SAFE=1; API_USER=t; API_PASS=t; }\n' > "$API_T/auth-lib"
 : > "$API_T/log"; : > "$API_T/curl.log"
 api_wk() {
@@ -2091,6 +2114,24 @@ if WK_API_FIXTURE_STATUS=500 WK_FLUSH_LOG="$API_T/flushes" WK_STATE_DIR="$API_T/
 fi
 [ ! -s "$API_T/flushes" ] || \
 	{ echo "warm keeper API: fixture status 500 must not mark flush done" >&2; exit 1; }
+# --rebuild (including a stale cron entry) must check the UCI switches before
+# flushing cache_warm; disabled -> no flush request, skipped cleanly.
+for gate in 'MOCK_UCI_ENABLED=0 MOCK_UCI_WARM_KEEPER=1' 'MOCK_UCI_ENABLED=1 MOCK_UCI_WARM_KEEPER=0'; do
+	: > "$API_T/log"; : > "$API_T/curl.log"
+	api_wk env $gate sh "$WK" --rebuild >/dev/null 2>&1 || \
+		{ echo "warm keeper rebuild: disabled gate must skip cleanly: $gate" >&2; exit 1; }
+	if grep -q '/api/plugins/cache_warm/flush' "$API_T/curl.log"; then
+		echo "warm keeper rebuild: disabled gate still flushed cache_warm: $gate" >&2; exit 1
+	fi
+	grep -q 'warm pool disabled in UCI' "$API_T/log" || \
+		{ echo "warm keeper rebuild: disabled gate not logged: $gate" >&2; exit 1; }
+done
+: > "$API_T/log"; : > "$API_T/curl.log"
+api_wk env MOCK_UCI_ENABLED=1 MOCK_UCI_WARM_KEEPER=1 MOCK_FLUSH_STATUS=200 \
+	sh "$WK" --rebuild >/dev/null 2>&1 || \
+	{ echo "warm keeper rebuild: enabled gate must allow flush" >&2; exit 1; }
+grep -q '/api/plugins/cache_warm/flush' "$API_T/curl.log" || \
+	{ echo "warm keeper rebuild: enabled gate did not flush" >&2; exit 1; }
 rm -rf "$API_T"
 
 # warm_keeper_status: read-only rpcd snapshot must render valid JSON from the
