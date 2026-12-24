@@ -13,9 +13,10 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 - **`PKG_RELEASE`** is the OpenWrt package revision inside a semver (`-rN`). It
   increments for packaging-only fixes and is never used to name a release tag.
 - **One tag namespace from 0.3.0 onward**: `vX.Y.Z` (e.g. `v0.3.0`). The
-  `standalone-release` workflow owns tag-triggered releases; the legacy
-  `release.yml` mirror is manual-dispatch only so the two workflows cannot
-  publish the same tag twice.
+  `standalone-release` workflow owns tag-triggered releases; manual
+  `release.yml` publishes exactly one selected lineage (`source` quick
+  packages or `buddy` firmware apks) so the two workflows cannot publish the
+  same tag twice and quick/buddy artifacts are never mixed.
 - **Historical tags are immutable archives**: old `standalone-v*`,
   `v0.2.0-r16`, `v0.2.0-r19-pre`, `v1.x` / `v2.0.0`, `rules-v*`, `backup/*`
   and `buddy-latest` tags are kept as read-only history and must not be
@@ -34,6 +35,22 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 
 ### Fixed
 
+- Manual `release.yml` no longer mixes source-built quick `.ipk`/`.apk`
+  packages with firmware-built `buddy-latest` apks in one tag. A required
+  `provenance` choice (`source` default, or `buddy`) selects exactly one
+  lineage; the `buddy` path verifies `SHA256SUMS.buddy` coverage and requires
+  the main apk to match the requested `PKG_VERSION` so a stale rolling
+  `buddy-latest` cannot be published under a new version tag.
+- `gate_probe()` (`oxidns-prewarm`) and `health_check()` (`oxidns-warm-keeper`)
+  now accept only HTTP 2xx. Previously 3xx/4xx counted as "reachable", so a
+  captive portal or block page could satisfy the boot health gate and start
+  warming with no usable foreign route.
+- `hijack_save` now returns `ok:false` with `code:"firewall_reload_failed"`,
+  `saved:true`, `reloaded:0` and status fields when `fw4 reload` fails, instead
+  of reporting `ok:true`. The UI shows a top-level `role="alert"` banner with
+  a "Retry firewall reload" button, replaces the green Enabled badge with a
+  "Rules not applied" warning, and `hijack_get` keeps that warning visible
+  across refreshes via a best-effort live nftables rule check.
 - Metrics view now clears its 30s `Live` timer in `host.cleanup` and also when
   the view node is detached from the DOM, instead of polling after the user
   leaves Metrics (0.2.1 leftover). Added a client-side timer assertion.

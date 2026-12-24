@@ -1,14 +1,13 @@
 name: Release
 
-# Version-tag releases no longer compile the apks here. The buddycompile
-# firmware build publishes the exact apks that ship inside the firmware to
-# this repository's `buddy-latest` release on every successful build; this
-# workflow only mirrors those bytes into an immutable vX.Y.Z tag, so the
-# standalone release never diverges from what is in the firmware.
-#
-# The quick .ipk packages are still built locally because they are a pure
-# packaging step from this repo's source (no cross toolchain, no SDK download)
-# and keep the direct-from-source install path working.
+# Manual-dispatch release with ONE artifact lineage per tag:
+#   provenance=source (default): quick .ipk/.apk packages built from this repo's
+#     source by scripts/build-luci-package.sh (no embedded core).
+#   provenance=buddy: exact apks mirrored from this repo's rolling buddy-latest
+#     release, produced by the buddycompile firmware build.
+# The two lineages are NEVER mixed in one tag: combining a source-built quick
+# package with a firmware-built apk (possibly from another commit/version)
+# makes sha256sums.txt ambiguous and the installed lineage unpredictable.
 #
 # Since 0.3.0 this workflow is manual-dispatch only: standalone-release.yml
 # owns tag-triggered vX.Y.Z releases, so a pushed tag cannot fire both.
@@ -19,6 +18,14 @@ on:
         description: 'Version to publish (vX.Y.Z); must match the root Makefile'
         required: true
         type: string
+      provenance:
+        description: 'Single artifact lineage for this tag'
+        required: true
+        default: 'source'
+        type: choice
+        options:
+          - source
+          - buddy
 
 permissions:
   contents: read
@@ -35,13 +42,12 @@ env:
 
 jobs:
   validate:
-    if: ${{ !endsWith(github.ref_name, '-pre') }}
-    name: Validate and build quick packages
+    name: Validate and prepare single-lineage artifacts
     runs-on: ubuntu-latest
     timeout-minutes: 25
     outputs:
       version: ${{ steps.version.outputs.version }}
-      skip: ${{ steps.version.outputs.skip }}
+      provenance: ${{ steps.version.outputs.provenance }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -51,46 +57,52 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Resolve version
+      - name: Resolve version and provenance
         id: version
         shell: bash
         env:
           INPUT_VERSION: ${{ inputs.version }}
-          EVENT_NAME: ${{ github.event_name }}
-          REF_NAME: ${{ github.ref_name }}
+          INPUT_PROVENANCE: ${{ inputs.provenance }}
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" = workflow_dispatch ]; then
-            version="$INPUT_VERSION"
-          else
-            version="$REF_NAME"
-          fi
+          version="$INPUT_VERSION"
           case "$version" in
             v*) ;;
             *) version="v$version" ;;
           esac
           expected="$(sed -n 's/^PKG_VERSION:=//p' Makefile | head -n 1)"
           if [ "${version#v}" != "$expected" ]; then
-            if [ "$EVENT_NAME" = push ]; then
-              echo "::notice::tag $version does not match PKG_VERSION $expected; assuming a buddycompile cross-repo release and skipping"
-              echo "version=$version" >> "$GITHUB_OUTPUT"
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
             echo "version $version does not match PKG_VERSION $expected in Makefile" >&2
             exit 1
           fi
+          case "$INPUT_PROVENANCE" in
+            source|buddy) ;;
+            *) echo "provenance must be source or buddy" >&2; exit 1 ;;
+          esac
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "provenance=$INPUT_PROVENANCE" >> "$GITHUB_OUTPUT"
 
-      - name: Run release checks
-        if: steps.version.outputs.skip != 'true'
+      - name: Reject an existing tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if gh release view "$VERSION" --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "release $VERSION already exists; a published version is immutable" >&2
+            exit 1
+          fi
+
+      - name: Build quick packages from this repo's source
+        if: steps.version.outputs.provenance == 'source'
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: scripts/release-check.sh "$VERSION" dist-quick
 
       - name: Upload quick packages
-        if: steps.version.outputs.skip != 'true'
+        if: steps.version.outputs.provenance == 'source'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: luci-app-oxidns-quick
@@ -98,9 +110,63 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Fetch and verify firmware-built apks
+        if: steps.version.outputs.provenance == 'buddy'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Same repo, so GITHUB_TOKEN can read the rolling release. The asset
+          # set there is already exactly the OxiDNS-owned subset that
+          # buddycompile staged from the firmware build.
+          mkdir -p apks
+          gh release download "$BUDDY_TAG" \
+            --repo "$GH_REPO" \
+            --pattern '*.apk' --pattern 'SHA256SUMS.buddy' \
+            --dir apks
+          test -f apks/SHA256SUMS.buddy
+          (cd apks && sha256sum -c SHA256SUMS.buddy)
+          # buddy-latest is a rolling tag: it can lag behind the requested
+          # version. Fail closed unless the main apk matches this exact version
+          # and no conflicting luci-app-oxidns apk is present.
+          pkg_version="${VERSION#v}"
+          expected="luci-app-oxidns-${pkg_version}-"
+          total=0
+          matched=0
+          for f in apks/luci-app-oxidns-*.apk; do
+            [ -f "$f" ] || continue
+            total=$((total + 1))
+            case "$(basename "$f")" in
+              "$expected"*) matched=$((matched + 1)) ;;
+            esac
+          done
+          if [ "$total" -ne 1 ] || [ "$matched" -ne 1 ]; then
+            echo "buddy-latest has $total luci-app-oxidns apk(s), $matched for $pkg_version; refusing mismatched lineage" >&2
+            exit 1
+          fi
+          # Every downloaded apk must be covered by SHA256SUMS.buddy.
+          apk_count="$(find apks -maxdepth 1 -name '*.apk' | wc -l | tr -d '[:space:]')"
+          sum_count="$(awk '$2 ~ /\.apk$/ { n++ } END { print n + 0 }' apks/SHA256SUMS.buddy)"
+          if [ "$apk_count" -lt 1 ] || [ "$apk_count" != "$sum_count" ]; then
+            echo "SHA256SUMS.buddy covers $sum_count apk(s), apks/ has $apk_count; refusing incomplete provenance" >&2
+            exit 1
+          fi
+          ls -l apks/
+
+      - name: Upload firmware-built apks
+        if: steps.version.outputs.provenance == 'buddy'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: luci-app-oxidns-buddy
+          path: apks/*
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
-    if: ${{ !endsWith(github.ref_name, '-pre') && needs.validate.outputs.skip != 'true' }}
-    name: Publish release from buddy's apks
+    name: Publish single-lineage release
     needs:
       - validate
     runs-on: ubuntu-latest
@@ -108,82 +174,67 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Download quick packages
+      - name: Download selected lineage
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: luci-app-oxidns-quick
-          path: quick
+          name: ${{ needs.validate.outputs.provenance == 'source' && 'luci-app-oxidns-quick' || 'luci-app-oxidns-buddy' }}
+          path: dist
 
-      - name: Fetch apks from buddycompile's rolling release
+      - name: Assemble checksums and release notes
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          PROVENANCE: ${{ needs.validate.outputs.provenance }}
         run: |
           set -euo pipefail
-          # Same repo, so GITHUB_TOKEN can read the rolling release. The asset
-          # set there is already exactly the OxiDNS-owned subset that
-          # buddycompile staged from the firmware build.
-          gh release download "$BUDDY_TAG" \
-            --repo "$GH_REPO" \
-            --pattern '*.apk' --pattern 'SHA256SUMS.buddy' \
-            --dir apks
-          test -f apks/SHA256SUMS.buddy
-          (cd apks && sha256sum -c SHA256SUMS.buddy)
-          ls -l apks/
-
-      - name: Assemble release assets
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p dist
           shopt -s nullglob
-          quick_files=(quick/*.ipk quick/*.apk)
-          if [ "${#quick_files[@]}" -eq 0 ]; then
-            echo "no quick .ipk/.apk packages were produced" >&2
-            exit 1
-          fi
-          cp "${quick_files[@]}" dist/
-          cp apks/*.apk apks/SHA256SUMS.buddy dist/
           (
             cd dist
-            shopt -s nullglob
             files=(./*.ipk ./*.apk)
             if [ "${#files[@]}" -eq 0 ]; then
               echo "no release packages to checksum" >&2
               exit 1
             fi
             printf '%s\n' "${files[@]}" | LC_ALL=C sort | xargs sha256sum > sha256sums.txt
+            sha256sum -c sha256sums.txt
             test -s sha256sums.txt
           )
           cat dist/sha256sums.txt
+          if [ "$PROVENANCE" = 'buddy' ]; then
+            [ -f dist/SHA256SUMS.buddy ] || {
+              echo "buddy lineage is missing SHA256SUMS.buddy" >&2
+              exit 1
+            }
+            (cd dist && sha256sum -c SHA256SUMS.buddy)
+            gh release view "$BUDDY_TAG" --repo "$GH_REPO" --json body --jq .body > buddy-notes.md
+            {
+              printf 'Artifact lineage: firmware-built apks mirrored verbatim from `%s` (%s).\n\n' "$BUDDY_TAG" "$VERSION"
+              cat buddy-notes.md
+              printf '\n\nVerify with `sha256sum -c sha256sums.txt` (subset: `sha256sum -c SHA256SUMS.buddy`).\n'
+            } > notes.md
+          else
+            {
+              printf 'Artifact lineage: quick packages built from this repository source at %s by `scripts/build-luci-package.sh` (no embedded core).\n\n' "$VERSION"
+              printf 'Verify with `sha256sum -c sha256sums.txt` before installing.\n'
+            } > notes.md
+          fi
+          cat notes.md
 
-      - name: Reject an existing tag
+      - name: Publish release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.validate.outputs.version }}
+          PROVENANCE: ${{ needs.validate.outputs.provenance }}
         run: |
           set -euo pipefail
-          gh api --paginate "repos/$GH_REPO/tags?per_page=100" --jq '.[].name' > tags.txt
-          if grep -Fxq "$VERSION" tags.txt; then
-            echo "tag $VERSION already exists; a published version is immutable" >&2
+          if gh release view "$VERSION" --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "release $VERSION already exists; a published version is immutable" >&2
             exit 1
           fi
-          echo "tag $VERSION is available"
-
-      - name: Publish release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
-        with:
-          tag_name: ${{ needs.validate.outputs.version }}
-          name: OxiDNS LuCI ${{ needs.validate.outputs.version }}
-          files: |
-            dist/*.ipk
-            dist/*.apk
-            dist/sha256sums.txt
-            dist/SHA256SUMS.buddy
-          generate_release_notes: true
+          title="OxiDNS LuCI $VERSION ($PROVENANCE lineage)"
+          gh release create "$VERSION" dist/* \
+            --repo "$GH_REPO" --title "$title" --notes-file notes.md

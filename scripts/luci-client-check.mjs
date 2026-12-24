@@ -143,6 +143,8 @@ let SUMMARY_FIXTURE = null;
 
 let WARM_HEALTH_OVERRIDE = null;
 let SETTINGS_RESTART_REQUIRED = false;
+let HIJACK_GET_FIXTURE = null;
+let HIJACK_SAVE_FIXTURE = null;
 
 function ubusReply(obj, method, params) {
 	switch (`${obj}.${method}`) {
@@ -159,6 +161,14 @@ function ubusReply(obj, method, params) {
 		restart_required_fields: SETTINGS_RESTART_REQUIRED ? ['log_syslog'] : []
 	});
 	case 'luci.oxidns.service_restart': return { ok: true, action: 'restart' };
+	case 'luci.oxidns.hijack_get': return HIJACK_GET_FIXTURE || { ok: true,
+		enabled: true, port_mode: 'auto', udp_port: 5353, tcp_port: 5353,
+		manual_port: null, sections: ['oxidns_hijack_both'], reloaded: null, warn: null,
+		listening: { udp: true, tcp: true, state: 'listening' } };
+	case 'luci.oxidns.hijack_save': return HIJACK_SAVE_FIXTURE || HIJACK_GET_FIXTURE || { ok: true,
+		enabled: true, port_mode: 'auto', udp_port: 5353, tcp_port: 5353,
+		manual_port: null, sections: ['oxidns_hijack_both'], reloaded: 1, warn: null,
+		listening: { udp: true, tcp: true, state: 'listening' } };
 	case 'luci.oxidns.recorder_stats':
 		if (RECORDER_TOP_FAIL && params && params.kind === 'plugins')
 			return { ok: false, code: 'api_auth', message: 'core API rejected credentials' };
@@ -1588,6 +1598,61 @@ Object.defineProperty(composing, 'isComposing', { value: true });
 upQname.dispatchEvent(composing);
 await sleep(30);
 check('probes: composing Enter does not trigger probe', !calls.some(c => c[1] === 'upstream_probe'));
+
+// ------------------------------------------------------------ DNS hijack
+// fw4 reload failure must be an unmistakable alert with a retry action, not a
+// green "Enabled" badge and a quiet ok:true success note.
+const hijackPending = {
+	ok: false, code: 'firewall_reload_failed', saved: true,
+	message: 'DNS hijack settings were saved, but the firewall reload failed; the redirect rules are not active yet.',
+	enabled: true, port_mode: 'auto', udp_port: 5353, tcp_port: 5353,
+	manual_port: null, sections: ['oxidns_hijack_both'], reloaded: 0,
+	warn: 'firewall_reload_failed',
+	listening: { udp: true, tcp: true, state: 'listening' }
+};
+HIJACK_GET_FIXTURE = hijackPending;
+HIJACK_SAVE_FIXTURE = hijackPending;
+const hijackPanel = await L.require('view.oxidns.parts.hijack');
+const hijackData = await hijackPanel.load();
+const hijackNode = hijackPanel.render(hijackData);
+const hijackHost = document.createElement('div');
+hijackHost.appendChild(hijackNode);
+document.body.appendChild(hijackHost);
+await sleep(50);
+const reloadBanner = document.getElementById('oxidns-hijack-reload-warning');
+check('hijack: reload failure shows top-level alert banner and retry button',
+	!!reloadBanner && reloadBanner.style.display === 'block' &&
+	reloadBanner.getAttribute('role') === 'alert' &&
+	!!document.getElementById('oxidns-hijack-reload-retry'),
+	reloadBanner && `display=${reloadBanner.style.display} role=${reloadBanner.getAttribute('role')}`);
+check('hijack: status badge warns rules are not applied instead of Enabled',
+	!/^Enabled$/.test((document.getElementById('oxidns-hijack-status-badge')?.textContent || '').trim()) &&
+	/not applied/i.test(document.getElementById('oxidns-hijack-status-badge')?.textContent || ''),
+	document.getElementById('oxidns-hijack-status-badge')?.textContent);
+
+const applyBtn = document.getElementById('oxidns-hijack-apply');
+applyBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+await sleep(50);
+const hijackStatus = document.getElementById('oxidns-hijack-status');
+check('hijack: ok:false reload failure renders prominent error status',
+	!!hijackStatus && hijackStatus.className.indexOf('error') !== -1 &&
+	hijackStatus.getAttribute('role') === 'alert' &&
+	/not active yet/i.test(hijackStatus.textContent || ''),
+	hijackStatus && `${hijackStatus.className} role=${hijackStatus.getAttribute('role')} text=${hijackStatus.textContent}`);
+
+HIJACK_GET_FIXTURE = Object.assign({}, hijackPending, {
+	ok: true, reloaded: 1, warn: null, code: undefined
+});
+HIJACK_SAVE_FIXTURE = HIJACK_GET_FIXTURE;
+document.getElementById('oxidns-hijack-reload-retry')
+	.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+await sleep(50);
+check('hijack: retry clears the reload warning once fw4 succeeds',
+	document.getElementById('oxidns-hijack-reload-warning')?.style.display === 'none' &&
+	/Enabled/.test(document.getElementById('oxidns-hijack-status-badge')?.textContent || ''),
+	`banner=${document.getElementById('oxidns-hijack-reload-warning')?.style.display} badge=${document.getElementById('oxidns-hijack-status-badge')?.textContent}`);
+HIJACK_GET_FIXTURE = null;
+HIJACK_SAVE_FIXTURE = null;
 
 const failed = results.filter(r => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} checks passed`);

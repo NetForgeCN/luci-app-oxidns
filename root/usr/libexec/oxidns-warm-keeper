@@ -1224,8 +1224,10 @@ health_check() {
 			for url in $HEALTH_TCP_URLS; do
 				[ -n "$url" ] || continue
 				code="$(curl -sS -I -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 6 \
-					"$url" 2>/dev/null)"
-				case "$code" in 2??|3??|4??) tcp_ok=1; break ;; esac
+					"$url" 2>/dev/null || printf '000')"
+				# Only 2xx proves a usable route. 3xx/4xx are typical captive
+				# portal or block-page responses and must not mark health READY.
+				case "$code" in 2??) tcp_ok=1; break ;; esac
 			done
 		fi
 		udp_ok=0

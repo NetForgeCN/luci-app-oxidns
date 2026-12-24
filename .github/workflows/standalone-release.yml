@@ -2,10 +2,11 @@ name: Standalone release (build packages + fetch core)
 
 # Independent build-and-release path for the whole OxiDNS package family.
 #
-# The existing release.yml mirrors apks produced by the buddycompile firmware
-# build (buddy-latest) into immutable vX.Y.Z tags. That path is correct when a
-# firmware is being built, but it means this repository cannot publish on its
-# own: without a firmware run there is nothing to mirror.
+# The existing release.yml publishes ONE artifact lineage per manual dispatch:
+# either source-built quick packages or exact apks mirrored from the
+# buddycompile firmware build (buddy-latest). That firmware path is correct
+# when a firmware is being built, but it means mirroring alone cannot publish
+# this repository's source: standalone-release.yml removes that dependency.
 #
 # This workflow removes that dependency. It builds, from this repository's
 # source alone:
@@ -27,7 +28,8 @@ name: Standalone release (build packages + fetch core)
 #
 # Single tag namespace from 0.3.0 onward: vX.Y.Z (plus manual dispatch).
 # release.yml no longer triggers on tag pushes, so the two workflows cannot
-# publish the same tag twice; it remains available as a manual firmware mirror.
+# publish the same tag twice; it remains available for manual single-lineage
+# publication.
 on:
   push:
     tags:

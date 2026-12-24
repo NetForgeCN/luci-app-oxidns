@@ -1058,6 +1058,18 @@ hijack_firewall_reload() {
 	return 1
 }
 
+# Best-effort check of the LIVE nftables ruleset so a failed fw4 reload stays
+# visibly "not applied" even after a page refresh (hijack_get has no RELOADED
+# argument). Only fires when nft can read the ruleset and UCI declares enabled
+# redirect sections; an unavailable/unreadable nft is treated as unknown rather
+# than producing a false alarm on non-nft systems.
+hijack_firewall_applied() {
+	command -v nft >/dev/null 2>&1 || return 0
+	nft_rs="$(nft list ruleset 2>/dev/null)" || return 0
+	printf '%s\n' "$nft_rs" | grep -Fq "$HIJACK_MARK" || return 1
+	return 0
+}
+
 # Emit the status fields (caller wraps in {"ok":true,...}).
 emit_hijack_status() {
 	RELOADED="${1:-}"
@@ -1078,7 +1090,10 @@ emit_hijack_status() {
 	SECT_JSON="${SECT_JSON%,}"
 	UDP_JSON="null"; [ -n "$DNS_UDP_PORT" ] && UDP_JSON="$DNS_UDP_PORT"
 	TCP_JSON="null"; [ -n "$DNS_TCP_PORT" ] && TCP_JSON="$DNS_TCP_PORT"
-	WARN_JSON="null"; [ "$RELOADED" = "0" ] && WARN_JSON='"firewall_reload_failed"'
+	WARN_JSON="null"
+	if [ "$RELOADED" = "0" ] || { [ "$ENABLED" = "1" ] && ! hijack_firewall_applied; }; then
+		WARN_JSON='"firewall_reload_failed"'
+	fi
 	case "${HIJACK_PORT_MODE:-auto}" in
 		manual) MODE_JSON='"manual"' ;;
 		*) MODE_JSON='"auto"' ;;
@@ -1215,13 +1230,24 @@ emit_hijack_save() {
 		json_error "hijack_save_failed" "failed to commit hijack settings"
 		return 1
 	fi
-	# A reload failure is reported explicitly in the warn field; the UCI state
-	# is still valid and can be applied by a later firewall restart.
-	RELOADED=1
-	hijack_firewall_reload || RELOADED=0
-	printf '{"ok":true,'
+	# UCI is committed, but without a successful fw4 reload the live firewall
+	# does not enforce the redirect. Report ok:false (with saved:true plus the
+	# status fields) so the UI cannot present a reassuring "Enabled" success;
+	# the user can retry the reload without re-entering settings.
+	if hijack_firewall_reload; then
+		RELOADED=1
+		printf '{"ok":true,'
+		emit_hijack_status "$RELOADED"
+		printf '\n'
+		return 0
+	fi
+	RELOADED=0
+	printf '{"ok":false,"code":"firewall_reload_failed","message":'
+	json_string "DNS hijack settings were saved, but the firewall reload failed; the redirect rules are not active yet."
+	printf ',"saved":true,'
 	emit_hijack_status "$RELOADED"
 	printf '\n'
+	return 1
 }
 
 # ===== API credentials (root-only file, no plaintext in UCI) =====

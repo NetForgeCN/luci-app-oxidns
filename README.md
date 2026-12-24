@@ -186,7 +186,7 @@ Release 中的 `.apk` 是 OpenWrt 25.12 的原生 ADB 格式（文件头 `ADBd`�
 ./scripts/release-trigger.sh --dry-run  # 只查看计划
 ```
 
-也可在 Actions 页面手动运行 `Standalone release`：分支选 `main`，输入与 `Makefile` 的 `PKG_VERSION` 一致的版本号。已发布 tag 不可覆盖；历史 tag 映射见 [CHANGELOG.md](CHANGELOG.md)。本地演练核心校验：
+也可在 Actions 页面手动运行 `Standalone release`：分支选 `main`，输入与 `Makefile` 的 `PKG_VERSION` 一致的版本号。手动 `Release` 工作流必须选择单一谱系：`source`（本仓库源码 quick 包）或 `buddy`（与固件逐字节一致的 `buddy-latest` apk，且版本必须匹配），不会把两种来源混进同一 tag。已发布 tag 不可覆盖；历史 tag 映射见 [CHANGELOG.md](CHANGELOG.md)。本地演练核心校验：
 
 ```sh
 sh scripts/fetch-core-assets.sh dist-core

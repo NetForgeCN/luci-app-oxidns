@@ -1585,8 +1585,17 @@ msgstr "规则已删除"
 msgid "Rules unavailable:"
 msgstr "规则不可用："
 
-msgid "Rules were written, but the firewall reload failed. The rules take effect on the next firewall reload or reboot."
-msgstr "规则已写入，但防火墙重载失败。规则会在下次重载防火墙或重启后生效。"
+msgid "The DNS hijack settings were saved, but the firewall reload failed. The redirect rules are not active yet."
+msgstr "DNS 劫持设置已保存，但防火墙重载失败，重定向规则尚未生效。"
+
+msgid "Rules were written, but the firewall reload failed. The DNS hijack rules are NOT active yet."
+msgstr "规则已写入，但防火墙重载失败，DNS 劫持规则尚未生效。"
+
+msgid "Rules not applied - firewall reload failed"
+msgstr "规则未生效 - 防火墙重载失败"
+
+msgid "Retry firewall reload"
+msgstr "重试重载防火墙"
 
 msgid "Run core probe"
 msgstr "运行内核探测"

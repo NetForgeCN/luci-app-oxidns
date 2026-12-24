@@ -2238,6 +2238,142 @@ if [ "$PW_LOOP_RC" -ne 77 ] || [ "$(cat "$PW_LOOP_T/runs" 2>/dev/null || true)" 
 fi
 rm -rf "$PW_LOOP_T"
 echo "ok   startup gate delayed retry (interval=0)"
+# [captive portal guard] HTTP probes must accept 2xx only. 3xx/4xx can be
+# answered by a captive portal or block page with no working foreign route,
+# so both gate_probe() (oxidns-prewarm) and health_check() (warm keeper) must
+# reject them instead of marking the boot health gate READY.
+CP_T="$(mktemp -d "${TMPDIR:-/tmp}/oxidns-http-probe.XXXXXX")" || exit 1
+cat > "$CP_T/curl" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$FAKE_HTTP_CODE"
+EOF
+chmod 755 "$CP_T/curl"
+awk '/^gate_probe\(\) \{/{f=1} f{print} f&&/^}/{exit}' root/usr/libexec/oxidns-prewarm > "$CP_T/gate.sh"
+awk '/^health_check\(\) \{/{f=1} f{print} f&&/^}/{exit}' "$WK" > "$CP_T/health.sh"
+check_http_probe() {  # $1 = fake code, $2 = expected gate rc, $3 = expected READY (0/1)
+	FAKE_HTTP_CODE="$1" PATH="$CP_T:$PATH" GATE_PROBE_URLS="https://probe.test/generate_204" \
+		sh -eu -c '
+			. "$1"
+			gate_probe
+		' sh "$CP_T/gate.sh" && gate_rc=0 || gate_rc=$?
+	[ "$gate_rc" = "$2" ] || {
+		echo "gate_probe HTTP $1: expected rc=$2, got $gate_rc" >&2
+		rm -rf "$CP_T"
+		exit 1
+	}
+	wk_ready=1
+	FAKE_HTTP_CODE="$1" PATH="$CP_T:$PATH" \
+	HEALTH_TCP_URLS="https://probe.test/generate_204" HEALTH_UDP_TARGETS="" \
+	LISTENER_PORT=5335 WK_STATE_DIR="$CP_T/state" BOOTSTRAPPING=0 \
+	HEALTH_PROBE_NAME=oxidns-health.invalid \
+	WK_DIG_LOG="$CP_T/dig.log" HEALTH_DETAIL_FILE="$CP_T/detail" HEALTH_FILE="$CP_T/health" \
+		sh -eu -c '
+			keeper_dig() { return 0; }
+			health_probe_upstream() { return 0; }
+			write_state() { :; }
+			log() { :; }
+			. "$1"
+			health_check
+		' sh "$CP_T/health.sh" || wk_ready=0
+	[ "$wk_ready" = "$3" ] || {
+		echo "health_check HTTP $1: expected READY=$3, got $wk_ready" >&2
+		rm -rf "$CP_T"
+		exit 1
+	}
+}
+check_http_probe 204 0 1
+check_http_probe 200 0 1
+check_http_probe 302 1 0
+check_http_probe 403 1 0
+check_http_probe 404 1 0
+check_http_probe 500 1 0
+check_http_probe 000 1 0
+rm -rf "$CP_T"
+echo "ok   HTTP probes reject captive-portal 3xx/4xx"
+# [hijack reload failure] A fw4 reload failure must NOT be reported as ok:true
+# with a reassuring "Enabled" state: UCI is saved (saved:true) but the live
+# firewall is not enforcing the rules, so RPC returns ok:false with an explicit
+# firewall_reload_failed code and status fields for the prominent UI alert.
+# hijack_get also detects live rules missing via nft so the warning persists
+# across page refreshes.
+HJ_T="$(mktemp -d "${TMPDIR:-/tmp}/oxidns-hijack-reload.XXXXXX")" || exit 1
+: > "$HJ_T/config.yaml"
+cat > "$HJ_T/stubs.sh" <<'EOF'
+FAKE_RELOAD_RC="${FAKE_RELOAD_RC:-1}"
+FAKE_NFT_RC="${FAKE_NFT_RC:-1}"
+HIJACK_MARK="oxidns-dns-hijack"
+FIREWALL_INIT="/etc/init.d/firewall"
+HIJACK_SECT_BOTH="oxidns_hijack_both"
+HIJACK_SECT_UDP="oxidns_hijack_udp"
+HIJACK_SECT_TCP="oxidns_hijack_tcp"
+HIJACK_PORT_MODE="auto"
+HIJACK_PORT=""
+CONFIG_PATH="$FAKE_CFG"
+json_string() { printf '"%s"' "$1"; }
+json_error() { printf '{"ok":false,"code":"%s","message":"%s"}\n' "$1" "$2"; }
+load_settings() { :; }
+input_bool() { case "$2" in *'"enabled":true'*|*'"enabled":1'*) printf '1' ;; *) printf '0' ;; esac; }
+input_value() { printf ''; }
+resolve_dns_ports() { DNS_UDP_PORT=5353; DNS_TCP_PORT=5353; }
+uci_transaction() { return 0; }
+hijack_firewall_reload() { return "$FAKE_RELOAD_RC"; }
+uci() {
+	[ "${1:-}" = "-q" ] && shift
+	[ "${1:-}" = "get" ] || return 1
+	case "$2" in
+		firewall.oxidns_hijack_both) return 0 ;;
+		firewall.oxidns_hijack_both.name) printf '%s\n' "$HIJACK_MARK" ;;
+		firewall.oxidns_hijack_both.family) printf 'any\n' ;;
+		*) return 1 ;;
+	esac
+}
+dns_port_listening_udp() { return 0; }
+dns_port_listening_tcp() { return 0; }
+hijack_port_of_listen() { printf '%s' "$1"; }
+nft() {
+	case "$FAKE_NFT_RC" in
+		0) printf 'table inet fw4 { chain dstnat { comment "oxidns-dns-hijack" } }\n' ;;
+		2) printf 'table inet fw4 { chain dstnat { } }\n' ;;
+		*) return 1 ;;
+	esac
+}
+EOF
+for hj_fn in hijack_managed_sections hijack_family_covers_ipv6 hijack_firewall_applied \
+	emit_hijack_status emit_hijack_save emit_hijack_get; do
+	awk -v fn="$hj_fn" '$0 ~ "^" fn "\\(\\) \\{" { f=1 } f { print } f && /^}/ { exit }' \
+		"$RPCD_LIB_DIR/30-prewarm.sh" >> "$HJ_T/funcs.sh"
+done
+hj_call() {  # $1 = reload rc, $2 = nft rc, $3 = method
+	printf '%s' '{"enabled":true,"port_mode":"auto","port":0}' | \
+		FAKE_CFG="$HJ_T/config.yaml" FAKE_RELOAD_RC="$1" FAKE_NFT_RC="$2" \
+		sh -eu -c '. "$1"; . "$2"; "$3"' sh "$HJ_T/stubs.sh" "$HJ_T/funcs.sh" "$3"
+}
+HJ_FAIL="$(hj_call 1 2 emit_hijack_save)" && { echo "hijack_save: reload failure must not return ok:true" >&2; rm -rf "$HJ_T"; exit 1; }
+for pat in '"ok":false' '"code":"firewall_reload_failed"' '"saved":true' '"reloaded":0' \
+	'"warn":"firewall_reload_failed"' '"enabled":1'; do
+	printf '%s\n' "$HJ_FAIL" | grep -Fq -- "$pat" || {
+		echo "hijack_save reload failure missing: $pat" >&2
+		rm -rf "$HJ_T"
+		exit 1
+	}
+done
+HJ_OK="$(hj_call 0 0 emit_hijack_save)" || { echo "hijack_save: reload success failed" >&2; rm -rf "$HJ_T"; exit 1; }
+printf '%s\n' "$HJ_OK" | grep -Fq '"ok":true' || { echo "hijack_save: expected ok:true" >&2; rm -rf "$HJ_T"; exit 1; }
+printf '%s\n' "$HJ_OK" | grep -Fq '"warn":null' || { echo "hijack_save: expected warn:null" >&2; rm -rf "$HJ_T"; exit 1; }
+HJ_GET_PENDING="$(hj_call 0 2 emit_hijack_get)" || { echo "hijack_get: failed" >&2; rm -rf "$HJ_T"; exit 1; }
+printf '%s\n' "$HJ_GET_PENDING" | grep -Fq '"warn":"firewall_reload_failed"' || {
+	echo "hijack_get must warn when live nft rules miss the hijack mark" >&2
+	rm -rf "$HJ_T"
+	exit 1
+}
+HJ_GET_APPLIED="$(hj_call 0 0 emit_hijack_get)" || { echo "hijack_get: failed" >&2; rm -rf "$HJ_T"; exit 1; }
+printf '%s\n' "$HJ_GET_APPLIED" | grep -Fq '"warn":null' || {
+	echo "hijack_get must not warn when live nft rules include the hijack mark" >&2
+	rm -rf "$HJ_T"
+	exit 1
+}
+rm -rf "$HJ_T"
+echo "ok   hijack reload failure is explicit and persistent"
 # [regression guards] Three defects that only showed up on a real device.
 # 1) version_sort() compared in the wrong direction, so `version_sort | tail -n 1`
 #    picked the OLDEST rules tag whenever `sort -V` was unavailable (busybox).
@@ -2634,6 +2770,32 @@ grep -qF 'tag="v$VERSION"' .github/workflows/standalone-release.yml || {
 if grep -qE "^[[:space:]]+tags:" .github/workflows/release.yml; then
 	echo "release.yml must not trigger on tag pushes (collides with standalone-release.yml)" >&2
 	exit 1
+fi
+# Manual release must publish ONE lineage per tag, never a mix of source-built
+# quick packages and buddycompile firmware-built apks, and must reject a stale
+# rolling buddy-latest that does not match the requested version.
+RELEASE_WF=".github/workflows/release.yml"
+if grep -Eq 'cp apks/\*\.apk|cp "\$\{quick_files\[@\]\}"' "$RELEASE_WF"; then
+	echo "release.yml must not merge quick and buddy lineages in one dist" >&2
+	exit 1
+fi
+for pat in "type: choice" "default: 'source'" \
+	"steps.version.outputs.provenance == 'source'" \
+	"steps.version.outputs.provenance == 'buddy'" \
+	'expected="luci-app-oxidns-${pkg_version}-"' \
+	'[ "$apk_count" != "$sum_count" ]'; do
+	grep -Fq -- "$pat" "$RELEASE_WF" || {
+		echo "release.yml missing single-lineage guard: $pat" >&2
+		exit 1
+	}
+done
+if command -v python3 >/dev/null 2>&1 && python3 -c 'import yaml' 2>/dev/null; then
+	for wf in .github/workflows/*.yml; do
+		python3 -c 'import sys, yaml; yaml.safe_load(open(sys.argv[1], encoding="utf-8"))' "$wf" || {
+			echo "invalid workflow YAML: $wf" >&2
+			exit 1
+		}
+	done
 fi
 root_version_re="$(printf '%s' "$ROOT_VERSION" | sed 's/\./\\./g')"
 for readme in README.md README.en.md; do

@@ -1583,7 +1583,16 @@ msgstr ""
 msgid "Rules unavailable:"
 msgstr ""
 
-msgid "Rules were written, but the firewall reload failed. The rules take effect on the next firewall reload or reboot."
+msgid "The DNS hijack settings were saved, but the firewall reload failed. The redirect rules are not active yet."
+msgstr ""
+
+msgid "Rules were written, but the firewall reload failed. The DNS hijack rules are NOT active yet."
+msgstr ""
+
+msgid "Rules not applied - firewall reload failed"
+msgstr ""
+
+msgid "Retry firewall reload"
 msgstr ""
 
 msgid "Run core probe"
