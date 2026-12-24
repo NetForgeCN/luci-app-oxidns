@@ -1127,7 +1127,7 @@ function buildOverview(stats, metrics, system, latency, timeseries, extra) {
 			buildTieredCacheCards(metrics, cacheTags, sizeById, tiers) || buildCache(metrics, summary),
 			E('div', { 'class': 'metric-panels ox-deep-grid' }, [
 				buildUpstream(metrics, summary),
-				buildFetchDiagnostics(stats, region, rawTiers)
+				buildFetchDiagnostics(region, rawTiers)
 			]),
 			buildHealth(metrics, summary),
 			buildDataSourceNote()
@@ -1465,7 +1465,7 @@ function buildRatioMatrix(region, tiers) {
 /* Surface the actual tag names and counts used by each dashboard number. When
  * a class is missing, this panel tells the user whether the recorder reported
  * no matching tag (config/router side) or the frontend ignored a renamed tag. */
-function buildFetchDiagnostics(stats, region, tiers) {
+function buildFetchDiagnostics(region, tiers) {
 	var table = E('table', { 'class': 'table metric-table' }, [
 		E('tr', {}, [ E('th', {}, _('Classification')), E('th', {}, _('Tag names used')),
 			E('th', {}, _('Count')), E('th', {}, _('Source')) ])
@@ -2378,12 +2378,6 @@ function buildAnalysis(opts) {
 	};
 	onRecordFilter._host = host;
 	EVENTS.recordFilter = onRecordFilter;
-	host.cleanup = function() {
-		if (EVENTS.recordFilter === onRecordFilter)
-			EVENTS.recordFilter = previousFilterHandler;
-		if (recordsView && recordsView.dispose)
-			recordsView.dispose();
-	};
 	host.appendChild(seg);
 	host.appendChild(rangeBarHost);
 	host.appendChild(body);

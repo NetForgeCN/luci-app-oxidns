@@ -432,10 +432,12 @@ PANELS=htdocs/luci-static/resources/view/oxidns/parts
 LOGS=htdocs/luci-static/resources/view/oxidns/logs.js
 test -s "$MODAL"
 for panel in "$PANELS"/*.js; do
-	grep -q 'require view\.oxidns\.modal as modal' "$panel" || {
-		echo "$panel: must require the shared modal helper" >&2
-		exit 1
-	}
+	if grep -Eq '\bmodal\.' "$panel"; then
+		grep -q 'require view\.oxidns\.modal as modal' "$panel" || {
+			echo "$panel: must require the shared modal helper" >&2
+			exit 1
+		}
+	fi
 done
 if grep -qE 'window\.confirm|ui\.showModal|ui\.hideModal|focusModal' "$PANELS"/*.js "$LOGS"; then
 	echo "panels must use view.oxidns.modal instead of raw or native dialogs" >&2
@@ -2712,13 +2714,28 @@ OXIDNS_GEO_STAGING_DIR="$GEO_TEST_T/stage" OXIDNS_GEO_LIVE_DIR="$GEO_TEST_T/live
 	exit 1
 }
 echo "ok   Geo data SHA-256 integrity gate"
+# AGENTS.md must describe the same upstream-published .sha256sum integrity gate
+# as config.full.yaml + oxidns-geo-verify, not a stale "no SHA-256 pin" claim.
+if grep -qF 'no SHA-256 pin' AGENTS.md; then
+	echo "AGENTS.md must not claim Geo data has no SHA-256 verification" >&2
+	exit 1
+fi
+grep -qF 'oxidns-geo-verify' AGENTS.md || {
+	echo "AGENTS.md must document the oxidns-geo-verify integrity gate" >&2
+	exit 1
+}
 
 # [r22] apk protects /etc/init.d/*: without taking over the .apk-new copy, every
-# fix in the init script stays invisible on upgrade.
+# fix in the init script stays invisible on upgrade. A move failure must warn
+# and let the remaining postinst migrations run, not silently `exit 0`.
 grep -q '/etc/init.d/oxidns.apk-new' Makefile || {
 	echo "postinst must take over the protected init script (r22)" >&2
 	exit 1
 }
+if grep -nF 'mv -f /etc/init.d/oxidns.apk-new' Makefile | grep -q 'exit 0'; then
+	echo "postinst apk-new move failure must not skip remaining migrations with exit 0" >&2
+	exit 1
+fi
 
 # [r17] DNS hijack and the Ace editor must stay wired: consolidated
 # tabs + ACL methods + rpcd emitters + frontend panels. A missing piece leaves

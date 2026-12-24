@@ -61,9 +61,14 @@ define Package/luci-app-oxidns/postinst
 # system. This package owns the file -- there is nothing for the administrator to
 # merge -- so take the new copy and make sure it stays enabled.
 if [ -f /etc/init.d/oxidns.apk-new ]; then
-	mv -f /etc/init.d/oxidns.apk-new /etc/init.d/oxidns || exit 0
-	chmod 0755 /etc/init.d/oxidns
-	/etc/init.d/oxidns enable >/dev/null 2>&1 || true
+	if mv -f /etc/init.d/oxidns.apk-new /etc/init.d/oxidns; then
+		chmod 0755 /etc/init.d/oxidns
+		/etc/init.d/oxidns enable >/dev/null 2>&1 || true
+	else
+		# Report the failure but still run the persistence/relink migrations
+		# below: an apk-new move failure must not skip them silently.
+		echo "luci-app-oxidns: failed to install /etc/init.d/oxidns.apk-new" >&2
+	fi
 fi
 # Keep the core binary, webui and configuration across firmware upgrades.
 # Create /etc/sysupgrade.conf when the image lacks it (older/custom builds)

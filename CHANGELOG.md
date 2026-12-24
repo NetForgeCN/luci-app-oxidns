@@ -35,6 +35,16 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 
 ### Fixed
 
+- `AGENTS.md` now documents the actual Geo integrity path (rolling `latest`
+  pointers with same-release `.sha256sum` verified by `oxidns-geo-verify` before
+  atomic install) instead of the stale "no SHA-256 pin" wording.
+- `Makefile` postinst no longer exits 0 silently when moving
+  `/etc/init.d/oxidns.apk-new` fails: it reports the failure to stderr and
+  continues with the `sysupgrade.conf` / `keep.d` / core-relink migrations.
+- Removed dead code and unused parameters: the never-called `host.cleanup` hook
+  in `buildAnalysis()`, `activeOperation` in `parts/core.js`, the unused `modal`
+  require in `parts/records.js`, `stats` in `buildFetchDiagnostics()` and
+  `fallback` in `numericField()`.
 - Prewarm panel's 3s boot health poll and 8s post-READY coverage refresh now
   stop on `cbi-tab-inactive` (via `tabs.watchActivation`) and when the view
   detaches from the DOM, instead of polling a hidden pane forever. Both

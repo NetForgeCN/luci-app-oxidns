@@ -177,7 +177,7 @@ function callLongRpc(desc, seconds) {
 	});
 }
 
-function numericField(id, fallback, min, max) {
+function numericField(id, min, max) {
 	var raw = String(field(id) || '').trim();
 	if (!/^[0-9]+$/.test(raw)) {
 		setStatus(_('Enter a number between %d and %d.').format(min, max), true);
@@ -198,11 +198,11 @@ function savePrewarm() {
 	 * port=0 表示跟随 config.yaml；protocol=auto、server='' 同理。 */
 	var enabled = checked('oxidns-prewarm-enabled');
 	var warmKeeper = checked('oxidns-prewarm-warm-keeper');
-	var port = numericField('oxidns-prewarm-port', 0, 0, 65535);
+	var port = numericField('oxidns-prewarm-port', 0, 65535);
 	if (port === null)
 		return Promise.resolve();
 
-	var interval = numericField('oxidns-prewarm-interval', 300, 0, 86400);
+	var interval = numericField('oxidns-prewarm-interval', 0, 86400);
 	if (interval === null)
 		return Promise.resolve();
 	/* The backend accepts 0 (once) or 60..86400. Reject 1..59 here so the
