@@ -1,3 +1,4 @@
+# shellcheck shell=sh
 # Common helpers: credentials bridge, JSON, progress, locks, UCI, settings (C8)
 # load_api_credentials() (from oxidns-auth) only fills API_USER / API_PASS.
 # Every rpcd method that calls the core API must resolve these into
@@ -321,7 +322,7 @@ rotate_progress_file_if_needed() {
 }
 
 progress_timestamp() {
-	date '+%H:%M:%S' 2>/dev/null || printf '--:--:--'
+	date '+%H:%M:%S' 2>/dev/null || printf '%s' '--:--:--'
 }
 
 core_progress_log() {

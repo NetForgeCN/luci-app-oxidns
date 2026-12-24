@@ -193,6 +193,24 @@ sh scripts/fetch-core-assets.sh dist-core
 (cd dist-core && sha256sum -c SHA256SUMS.core)
 ```
 
+## Local validation
+
+Dev tooling is pinned in `package.json` / `package-lock.json` (test and lint
+only; the packaged firmware files contain no npm runtime dependencies):
+
+```sh
+npm ci                 # install pinned jsdom / eslint
+npm test               # unified entry: lint + node:test + architecture/service/integration/package checks
+npm run lint           # ShellCheck + ESLint
+npm run test:unit      # node:test unit suite only
+```
+
+Browser assertions run against a real LuCI client tree pinned by
+`.luci-res.lock` in CI; locally set `LUCI_RES` to
+`modules/luci-base/htdocs/luci-static/resources` before `npm test` (or
+`npm run test:client`). Without it the DOM checks are skipped and all other
+checks still run.
+
 ## Persistence and upgrades
 
 - The core and WebUI live in `/etc/oxidns/core/`; `/usr/bin/oxidns` and `/usr/share/oxidns/webui` are symlinks to them, restored at boot if missing.

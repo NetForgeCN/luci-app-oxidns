@@ -966,7 +966,6 @@ function buildTrendPanel(timeseries) {
 function buildOverview(stats, metrics, system, latency, timeseries, extra) {
 	var cacheTags = (extra && extra.cacheTags) || [];
 	var sizeById = (extra && extra.cacheSizes) || null;
-	var proc = system.process || null;
 	var summary = (extra && extra.summary) || null;
 	var sampleTotal = stats.query_total || 0;
 	/* recorder query_total is sample-capped; the core Prometheus counter is the
@@ -2440,15 +2439,6 @@ function parseCacheSizes(content) {
 		if (sz && /^cache/.test(current)) sizes[current] = parseInt(sz[1], 10);
 	}
 	return sizes;
-}
-
-/* Legacy single-tag accessor kept for callers not yet migrated. */
-function parseCacheTag(content) {
-	var tags = parseCacheTags(content);
-	var preferred = ['cache_cn', 'cache_abroad', 'cache_other'];
-	for (var i = 0; i < preferred.length; i++)
-		if (tags.indexOf(preferred[i]) >= 0) return preferred[i];
-	return tags[0];
 }
 
 /* The config file is the primary source, but a config that failed to load (or

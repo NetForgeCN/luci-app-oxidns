@@ -90,13 +90,17 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      # Full validation suite so a release can never be cut from a broken tree.
-      - name: Static and service checks
+      # Same validation entry point as CI so a release can never be cut from a
+      # broken tree. The package build is done below in the Alpine container,
+      # so release-check.sh is skipped here.
+      - name: Static, lint, unit and service checks
         run: |
           set -euo pipefail
-          sh scripts/check.sh
-          sh scripts/service-check.sh
-          sh scripts/integration-check.sh
+          npm ci --no-audit --no-fund
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+          fi
+          SKIP_RELEASE=1 scripts/test.sh
 
       - name: Build LuCI packages (native ADB apk via apk mkpkg)
         env:

@@ -1,3 +1,4 @@
+# shellcheck shell=sh
 # Config, listen/bootstrap inspection, reload/save, logs (C8)
 yaml_scalar_clean() {
 	sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s/^"//; s/"$//; s/^'\''//; s/'\''$//'

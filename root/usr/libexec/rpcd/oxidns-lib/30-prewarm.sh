@@ -1,3 +1,4 @@
+# shellcheck shell=sh
 # Prewarm, warm-keeper status, DNS hijack (C8)
 detect_listener_port() {
 	LP_CFG="${OXIDNS_CONFIG:-}"

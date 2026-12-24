@@ -193,6 +193,19 @@ sh scripts/fetch-core-assets.sh dist-core
 (cd dist-core && sha256sum -c SHA256SUMS.core)
 ```
 
+## 本地校验
+
+开发依赖在 `package.json` / `package-lock.json` 中固定（仅测试与 lint 工具，固件包不含任何 npm 运行依赖）：
+
+```sh
+npm ci                 # 安装固定版本的 jsdom / eslint
+npm test               # 统一入口：lint + node:test + 架构/服务/集成/打包断言
+npm run lint           # ShellCheck + ESLint
+npm run test:unit      # 仅 node:test 单测
+```
+
+浏览器端断言需要一份真实 LuCI 客户端资源；CI 按 `.luci-res.lock` 中固定的 `openwrt/luci` commit 拉取，本地可设置 `LUCI_RES` 指向 `modules/luci-base/htdocs/luci-static/resources` 后运行 `npm test`（或 `npm run test:client`）。未设置时浏览器断言跳过，其余检查照常执行。
+
 ## 持久化与升级
 
 - 内核与 WebUI 放在 `/etc/oxidns/core/`，`/usr/bin/oxidns`、`/usr/share/oxidns/webui` 是指向它的符号链接；启动时自动补齐缺失链接。

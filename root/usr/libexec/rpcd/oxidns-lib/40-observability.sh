@@ -1,3 +1,4 @@
+# shellcheck shell=sh
 # API credentials, upstream/core probe, metrics, recorder, plugin API (C8)
 credentials_write_file() {
 	command -v auth_write_file >/dev/null 2>&1 && auth_write_file "$1" "$2"

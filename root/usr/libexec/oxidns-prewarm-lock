@@ -1,3 +1,4 @@
+# shellcheck shell=sh
 # /usr/libexec/oxidns-prewarm-lock — single-flight lock for prewarm paths.
 #
 # Audit fix P1-3: three independent execution paths could warm the same

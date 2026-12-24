@@ -138,6 +138,20 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
   prewarming until the service restarted. Added a fake-clock loop regression
   test for `interval=0` + gate timeout.
 
+### Added
+
+- Standard dev tooling entry points: `package.json` / `package-lock.json` pin
+  `jsdom` and `eslint` (dev-only, zero npm runtime dependencies), `.luci-res.lock`
+  pins the LuCI client commit shared by CI and local runs, and `scripts/test.sh`
+  (`npm test`) is the single validation entry used by both CI and the release
+  workflow.
+- ShellCheck (`.shellcheckrc` + `scripts/lint-shell.sh`) and ESLint
+  (`eslint.config.mjs`, with per-file LuCI `require` globals) gates, plus a
+  `node:test` unit suite under `test/` covering runtime pins, version/i18n
+  consistency, config invariants and release workflow contracts. All 26 shell
+  scripts and LuCI view modules pass; fixed the two dead variables found by
+  ESLint and one POSIX `printf` portability issue found by ShellCheck.
+
 ## [0.3.14] - 2026-12-23
 
 ### Fixed
