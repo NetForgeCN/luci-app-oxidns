@@ -591,6 +591,8 @@ pwNode.remove();
 		const bootData = await pwPanel.load();
 		const bootNode = pwPanel.render(bootData);
 		document.getElementById('view').appendChild(bootNode);
+		/* render() defers watch/start until the node is in the DOM. */
+		for (const fn of deferred.splice(0)) fn();
 		check('prewarm: checking state starts health polling',
 			!!pollFn && /Checking/.test(bootNode.textContent), bootNode.textContent);
 		check('prewarm: failed health chips use red class',
@@ -628,6 +630,87 @@ pwNode.remove();
 		window.setInterval = realSetInterval;
 		window.clearInterval = realClearInterval;
 		window.setTimeout = realSetTimeout;
+		WARM_HEALTH_OVERRIDE = null;
+	}
+}
+
+// Hidden LuCI panes stay in the DOM, so the 3s health poll and the 8s
+// coverage refresh must stop on cbi-tab-inactive / actual detachment.
+{
+	const checking = { ok: true, enabled: true, running: true,
+		health: 'CHECKING', health_local: 1, health_tcp: 1, health_udp: 0, health_upstream: 0,
+		health_passes: 0, health_booting: 1, active: 0, promoted: 0,
+		heat_candidates: 0, last_warm_ok: 0, last_warm_total: 0,
+		last_preflush: 0, last_preflush_planned: 0, last_run: 0,
+		last_stage: 'health', last_reason: 'gate_down',
+		last_expiry_date: '', last_expiry_dropped: 0,
+		promoted_domains: [], top_heat: [] };
+	const realSetInterval = window.setInterval;
+	const realClearInterval = window.clearInterval;
+	const realSetTimeout = window.setTimeout;
+	const realClearTimeout = window.clearTimeout;
+	let pollFn = null, pollId = 0, pollStopped = 0;
+	let covFn = null, covId = 0, covStopped = 0;
+	window.setInterval = (fn) => { pollFn = fn; return ++pollId; };
+	window.clearInterval = (id) => {
+		if (id === pollId) { pollStopped++; pollFn = null; }
+		return realClearInterval(id);
+	};
+	window.setTimeout = (fn, ms) => {
+		if (ms === 8000) { covFn = fn; return ++covId; }
+		return realSetTimeout(fn, ms);
+	};
+	window.clearTimeout = (id) => {
+		if (id === covId) { covStopped++; covFn = null; }
+		return realClearTimeout(id);
+	};
+	try {
+		WARM_HEALTH_OVERRIDE = checking;
+		const pane = document.createElement('div');
+		pane.setAttribute('data-tab', 'prewarm');
+		pane.setAttribute('data-tab-active', 'true');
+		document.getElementById('view').appendChild(pane);
+		const node = pwPanel.render(await pwPanel.load());
+		pane.appendChild(node);
+		await sleep(25);
+		check('prewarm: active pane starts the 3s health poll', !!pollFn, `timer=${!!pollFn}`);
+		pane.dispatchEvent(new window.CustomEvent('cbi-tab-inactive', { bubbles: true }));
+		check('prewarm: inactive pane stops the 3s health poll', pollStopped === 1 && !pollFn,
+			`stopped=${pollStopped} timer=${!!pollFn}`);
+		pane.dispatchEvent(new window.CustomEvent('cbi-tab-active', { bubbles: true }));
+		check('prewarm: active pane resumes the 3s health poll', !!pollFn && pollStopped === 1,
+			`stopped=${pollStopped} timer=${!!pollFn}`);
+		pane.remove();
+		await sleep(25);
+		check('prewarm: detaching the pane stops health polling', pollStopped === 2 && !pollFn,
+			`stopped=${pollStopped} timer=${!!pollFn}`);
+		const pane2 = document.createElement('div');
+		pane2.setAttribute('data-tab', 'prewarm');
+		pane2.setAttribute('data-tab-active', 'true');
+		document.getElementById('view').appendChild(pane2);
+		pane2.appendChild(pwPanel.render(await pwPanel.load()));
+		await sleep(25);
+		check('prewarm: fresh render restarts health polling', !!pollFn,
+			`timer=${!!pollFn}`);
+		WARM_HEALTH_OVERRIDE = Object.assign({}, checking, {
+			health: 'READY', health_udp: 1, health_upstream: 1, health_passes: 1, health_booting: 0,
+			last_stage: 'warm', last_reason: ''
+		});
+		await pollFn();
+		await sleep(20);
+		check('prewarm: READY stops polling and schedules the 8s coverage refresh',
+			pollStopped === 3 && !pollFn && !!covFn,
+			`stopped=${pollStopped} coverage=${!!covFn}`);
+		pane2.dispatchEvent(new window.CustomEvent('cbi-tab-inactive', { bubbles: true }));
+		check('prewarm: inactive pane cancels the pending 8s coverage timer',
+			covStopped === 1 && !covFn, `coverageStopped=${covStopped}`);
+		pane2.remove();
+		await sleep(25);
+	} finally {
+		window.setInterval = realSetInterval;
+		window.clearInterval = realClearInterval;
+		window.setTimeout = realSetTimeout;
+		window.clearTimeout = realClearTimeout;
 		WARM_HEALTH_OVERRIDE = null;
 	}
 }

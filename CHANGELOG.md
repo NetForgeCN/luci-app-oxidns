@@ -35,6 +35,12 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 
 ### Fixed
 
+- Prewarm panel's 3s boot health poll and 8s post-READY coverage refresh now
+  stop on `cbi-tab-inactive` (via `tabs.watchActivation`) and when the view
+  detaches from the DOM, instead of polling a hidden pane forever. Both
+  callbacks and `maybeStartHealthPolling()` check `document.body.contains()`
+  before issuing RPCs or replacing panels, and in-place re-renders dispose the
+  previous render's timers/observers.
 - Manual `release.yml` no longer mixes source-built quick `.ipk`/`.apk`
   packages with firmware-built `buddy-latest` apks in one tag. A required
   `provenance` choice (`source` default, or `buddy`) selects exactly one

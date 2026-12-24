@@ -5,6 +5,7 @@
 'require ui';
 'require view.oxidns.modal as modal';
 'require view.oxidns.styles as styles';
+'require view.oxidns.tabs as tabs';
 
 var callPrewarmRead = rpc.declare({
 	object: 'luci.oxidns',
@@ -580,12 +581,42 @@ function prewarmCoveragePanel(coverage) {
 var HEALTH_POLL_MS = 3000;
 var healthPollTimer = null;
 var healthPollBusy = false;
+var coverageTimer = null;
+var pollViewRoot = null;
+var pollActive = true;
+var lastWarmStatus = null;
+var unwatchActivation = null;
+var detachObserver = null;
+
+function isAttached(node) {
+	return !!(node && document.body && typeof document.body.contains === 'function' &&
+		document.body.contains(node));
+}
 
 function stopHealthPolling() {
 	if (healthPollTimer !== null) {
 		clearInterval(healthPollTimer);
 		healthPollTimer = null;
 	}
+	if (coverageTimer !== null) {
+		clearTimeout(coverageTimer);
+		coverageTimer = null;
+	}
+}
+
+function disposeHealthPolling() {
+	stopHealthPolling();
+	pollActive = false;
+	lastWarmStatus = null;
+	if (unwatchActivation) {
+		unwatchActivation();
+		unwatchActivation = null;
+	}
+	if (detachObserver) {
+		detachObserver.disconnect();
+		detachObserver = null;
+	}
+	pollViewRoot = null;
 }
 
 function replacePanel(id, node) {
@@ -595,27 +626,40 @@ function replacePanel(id, node) {
 }
 
 function refreshCoverageOnce() {
+	coverageTimer = null;
+	if (!pollActive || !isAttached(pollViewRoot))
+		return Promise.resolve(null);
 	return Promise.resolve(callPrewarmCoverage()).then(function(coverage) {
+		if (!pollActive || !isAttached(pollViewRoot))
+			return null;
 		replacePanel('oxidns-prewarm-coverage-panel', prewarmCoveragePanel(coverage));
+		return coverage;
 	}).catch(function() {
 		return null;
 	});
 }
 
 function pollHealthUntilReady() {
-	if (healthPollBusy)
+	if (healthPollBusy || !pollActive || !isAttached(pollViewRoot)) {
+		stopHealthPolling();
 		return;
+	}
 	healthPollBusy = true;
 	Promise.resolve(callWarmKeeperStatus()).then(function(status) {
+		if (!pollActive || !isAttached(pollViewRoot)) {
+			stopHealthPolling();
+			return;
+		}
 		if (!status)
 			return;
+		lastWarmStatus = status;
 		replacePanel('oxidns-warm-status-panel', warmKeeperStatusPanel(status));
 		if (status.health === 'READY') {
 			stopHealthPolling();
 			setStatus(_('Health checks all passed; the first warm pass has started.'), false);
 			/* The first warm pass is still filling cache_warm; refresh the
 			 * coverage table once shortly after readiness (not a poll). */
-			setTimeout(refreshCoverageOnce, 8000);
+			coverageTimer = setTimeout(refreshCoverageOnce, 8000);
 		}
 		else if (status.enabled === 0 || status.running === 0)
 			stopHealthPolling();
@@ -628,7 +672,8 @@ function pollHealthUntilReady() {
 
 function maybeStartHealthPolling(status) {
 	stopHealthPolling();
-	if (!status)
+	lastWarmStatus = status || null;
+	if (!status || !pollActive || !isAttached(pollViewRoot))
 		return;
 	var on = status.enabled === true || status.enabled === 1;
 	var running = status.running === true || status.running === 1;
@@ -799,8 +844,39 @@ return baseclass.extend({
 				}, settings.flash_notice || '')
 			])
 		]));
+		/* Dispose the previous render's timers/observers before reusing the
+		 * module-level poll state (reloadView re-renders in place). */
+		disposeHealthPolling();
 		viewHandle.root = viewRoot;
-		maybeStartHealthPolling(settings.warm_status);
+		pollViewRoot = viewRoot;
+		pollActive = true;
+		/* LuCI inserts the returned root only after render() completes. */
+		window.setTimeout(function() {
+			if (pollViewRoot !== viewRoot || !isAttached(viewRoot))
+				return;
+			unwatchActivation = tabs.watchActivation(viewRoot, function onActivate() {
+				if (pollViewRoot !== viewRoot)
+					return;
+				pollActive = true;
+				maybeStartHealthPolling(lastWarmStatus);
+			}, function onInactive() {
+				if (pollViewRoot !== viewRoot)
+					return;
+				pollActive = false;
+				stopHealthPolling();
+			});
+			/* LuCI does not call a dispose hook on navigation; the pane can
+			 * stay hidden in the DOM, so watch for actual detachment too. */
+			var viewHost = document.getElementById('view');
+			if (viewHost && typeof MutationObserver === 'function') {
+				detachObserver = new MutationObserver(function() {
+					if (!isAttached(viewRoot))
+						disposeHealthPolling();
+				});
+				detachObserver.observe(viewHost, { 'childList': true });
+			}
+			maybeStartHealthPolling(settings.warm_status);
+		}, 0);
 		return viewRoot;
 	},
 
