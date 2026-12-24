@@ -30,6 +30,25 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 | `rules-v*` | Geo/rules data snapshots, not app versions | Data channel, not versioned here |
 | `backup/*`, `pre-*`, `ui-consolidation-baseline` | Internal checkpoints | Archive only |
 
+## [Unreleased]
+
+### Fixed
+
+- Warm keeper core API calls (`api_get`, `api_delete_entry`, `api_flush`) now
+  capture `%{http_code}` through a shared `api_curl` transport and return 0
+  only on 2xx. Previously `curl -sS` returned 0 on HTTP 401/404/500, so a
+  failed `--rebuild` flush still printed "flushed" and warmed into an
+  uncleared cache, a failed preflush delete still ran dig against a fresh old
+  entry, and a failed recorder page could overwrite `heat.tsv` with an empty
+  snapshot. Failures now log the status and leave previous state intact;
+  added 401/500 fixture tests for all three paths.
+- Prewarm single-flight lock reclaims a lock whose pid is valid but whose
+  process is dead immediately, instead of waiting up to 30 minutes on the
+  acquire epoch. Only a missing/invalid pid uses a short grace window
+  (`PREWARM_LOCK_PID_GRACE`, default 30s) to protect a concurrent acquirer;
+  `pid` is published with `noclobber` (O_EXCL) and re-checked before removal
+  to close the mkdir/pid race. Added dead-pid and race regression tests.
+
 ## [0.3.14] - 2026-12-23
 
 ### Fixed

@@ -1389,6 +1389,50 @@ if LOCK_DIR_TEST="$LOCKT/lock" sh -c '
 else
 	echo "prewarm lock: acquire/busy/release cycle broken" >&2; exit 1
 fi
+# Dead-pid reclamation (blocker): valid pid + kill -0 failure must be stolen
+# immediately even when PREWARM_LOCK_MAX_AGE is set to the legacy 1800s.
+if LOCK_DIR_TEST="$LOCKT/dead" sh -c '
+	. root/usr/libexec/oxidns-prewarm-lock
+	PREWARM_LOCK_DIR="$LOCK_DIR_TEST"
+	PREWARM_LOCK_MAX_AGE=1800
+	(sleep 30) & dp=$!
+	kill "$dp" 2>/dev/null || true
+	wait "$dp" 2>/dev/null || true
+	mkdir -p "$PREWARM_LOCK_DIR"
+	printf "%s\ndead\n%s\n" "$dp" "$(date +%s)" > "$PREWARM_LOCK_DIR/pid"
+	if prewarm_lock_pid_is_alive "$dp"; then exit 1; fi
+	prewarm_lock_acquire "rescuer" || exit 1
+	[ "$(prewarm_lock_read_field 1)" = "$$" ] || exit 1
+	prewarm_lock_release
+' 2>/dev/null; then
+	: # pass
+else
+	echo "prewarm lock: dead pid must be reclaimed immediately" >&2; exit 1
+fi
+# Live pid still blocks; missing/invalid pid uses only a short grace window;
+# a bare mkdir/pid race is reclaimed rather than blocking warming.
+if LOCK_DIR_TEST="$LOCKT/race" sh -c '
+	. root/usr/libexec/oxidns-prewarm-lock
+	PREWARM_LOCK_DIR="$LOCK_DIR_TEST"
+	mkdir -p "$PREWARM_LOCK_DIR"
+	printf "%s\nlive\n%s\n" "$$" "$(date +%s)" > "$PREWARM_LOCK_DIR/pid"
+	prewarm_lock_acquire "other" && exit 1
+	# Missing pid + fresh epoch: short grace protects a concurrent writer.
+	printf "\nempty\n%s\n" "$(date +%s)" > "$PREWARM_LOCK_DIR/pid"
+	prewarm_lock_acquire "other" && exit 1
+	# Missing pid + stale epoch: reclaim.
+	printf "\nempty\n%s\n" "$(( $(date +%s) - 120 ))" > "$PREWARM_LOCK_DIR/pid"
+	prewarm_lock_acquire "rescuer" || exit 1
+	prewarm_lock_release
+	# No pid file at all (crash between mkdir and pid write): reclaim.
+	mkdir -p "$PREWARM_LOCK_DIR"
+	prewarm_lock_acquire "rescuer" || exit 1
+	prewarm_lock_release
+' 2>/dev/null; then
+	: # pass
+else
+	echo "prewarm lock: live/missing-pid grace or mkdir race broken" >&2; exit 1
+fi
 rm -rf "$LOCKT"
 # ---- Shared YAML derivation library (audit fix O1) -------------------------
 CFGLIB=root/usr/libexec/oxidns-config-lib
@@ -1934,6 +1978,120 @@ WK_STATE_DIR="$WK_I/state" WK_FIXTURE_RECORDS="$WK_I/expiry.json" \
 grep -q '^new.test$' "$WK_I/state/promoted.txt" || \
 	{ echo "warm keeper control case: unstamped query should reset cold days" >&2; exit 1; }
 rm -rf "$WK_I"
+
+# ---- Core API HTTP status checks (blocker: 401/404/500 must fail) -----------
+grep -qF '%{http_code}' "$WK" || \
+	{ echo "warm keeper: api_curl must capture %{http_code}" >&2; exit 1; }
+[ "$(grep -c 'api_curl "' "$WK")" -ge 3 ] || \
+	{ echo "warm keeper: api_get/delete/flush must all use api_curl" >&2; exit 1; }
+API_T="$(mktemp -d)"
+mkdir -p "$API_T/bin" "$API_T/state"
+cat > "$API_T/bin/curl" <<'EOF'
+#!/bin/sh
+out=""; method="GET"; url=""
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		-o) out="$2"; shift 2 ;;
+		-w) shift 2 ;;
+		-X) method="$2"; shift 2 ;;
+		*) url="$1"; shift ;;
+	esac
+done
+case "$url" in
+	*/flush) body="${MOCK_BODY:-{}}"; code="${MOCK_FLUSH_STATUS:-200}" ;;
+	*/entries/*) body="${MOCK_BODY:-{}}"; code="${MOCK_DELETE_STATUS:-200}" ;;
+	*/records\?*|*/records/[0-9]*) body="${MOCK_RECORDS_BODY:-$MOCK_BODY}"; code="${MOCK_GET_STATUS:-200}" ;;
+	*/entries\?*) body="${MOCK_ENTRIES_BODY:-$MOCK_BODY}"; code="${MOCK_GET_STATUS:-200}" ;;
+	*) body="${MOCK_BODY:-{}}"; code="${MOCK_GET_STATUS:-200}" ;;
+esac
+[ -z "$out" ] || printf '%s' "$body" > "$out" 2>/dev/null
+printf '%s' "$code"
+printf '%s %s %s\n' "$method" "$code" "$url" >> "$MOCK_CURL_LOG"
+EOF
+cat > "$API_T/bin/logger" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$MOCK_LOG_FILE"
+EOF
+printf '#!/bin/sh\nexit 0\n' > "$API_T/bin/dig"
+chmod +x "$API_T/bin/curl" "$API_T/bin/logger" "$API_T/bin/dig"
+printf 'load_api_credentials() { AUTH_FILE_SAFE=1; API_USER=t; API_PASS=t; }\n' > "$API_T/auth-lib"
+: > "$API_T/log"; : > "$API_T/curl.log"
+api_wk() {
+	WK_STATE_DIR="$API_T/state" WK_API_ADDR="http://127.0.0.1:9199" \
+		OXIDNS_AUTH_LIB="$API_T/auth-lib" PATH="$API_T/bin:$PATH" \
+		MOCK_LOG_FILE="$API_T/log" MOCK_CURL_LOG="$API_T/curl.log" "$@"
+}
+# api_flush: HTTP 401/500 must abort --rebuild without printing "flushed".
+for code in 401 500; do
+	: > "$API_T/log"; : > "$API_T/curl.log"
+	if api_wk env MOCK_FLUSH_STATUS="$code" sh "$WK" --rebuild >/dev/null 2>&1; then
+		echo "warm keeper API: HTTP $code flush must fail" >&2; exit 1
+	fi
+	grep -q "HTTP $code" "$API_T/log" || \
+		{ echo "warm keeper API: HTTP $code flush not logged" >&2; exit 1; }
+	if grep -q 'flushed cache_warm' "$API_T/log"; then
+		echo "warm keeper API: HTTP $code flush must not be reported as flushed" >&2; exit 1
+	fi
+	grep -q '/api/plugins/cache_warm/flush' "$API_T/curl.log" || \
+		{ echo "warm keeper API: flush request missing" >&2; exit 1; }
+done
+: > "$API_T/log"
+api_wk env MOCK_FLUSH_STATUS=200 sh "$WK" --rebuild >/dev/null 2>&1 || \
+	{ echo "warm keeper API: HTTP 200 flush must succeed" >&2; exit 1; }
+grep -q 'flushed cache_warm' "$API_T/log" || \
+	{ echo "warm keeper API: HTTP 200 flush must be reported" >&2; exit 1; }
+# api_get: HTTP 401/500 must fail discover and keep the previous heat.tsv.
+NOW_API="$(date +%s)"
+printf 'keep.test\t10\t0\t0\t1\t%s\n' "$NOW_API" > "$API_T/state/heat.tsv"
+for code in 401 500; do
+	: > "$API_T/log"
+	if api_wk env MOCK_GET_STATUS="$code" MOCK_RECORDS_BODY='{"error":"unauthorized"}' \
+		sh "$WK" --discover >/dev/null 2>&1; then
+		echo "warm keeper API: HTTP $code discover must fail" >&2; exit 1
+	fi
+	grep -q "HTTP $code" "$API_T/log" || \
+		{ echo "warm keeper API: HTTP $code discover not logged" >&2; exit 1; }
+	grep -q '^keep.test' "$API_T/state/heat.tsv" || \
+		{ echo "warm keeper API: HTTP $code discover must preserve heat.tsv" >&2; exit 1; }
+done
+NOW_MS=$((NOW_API * 1000))
+api_wk env MOCK_GET_STATUS=200 \
+	MOCK_RECORDS_BODY="{\"ok\":true,\"next_cursor\":\"\",\"records\":[{\"id\":1,\"created_at_ms\":$NOW_MS,\"questions_json\":[{\"name\":\"new.test.\",\"qtype\":\"A\"}]}]}" \
+	sh "$WK" --discover >/dev/null 2>&1 || \
+	{ echo "warm keeper API: HTTP 200 discover must succeed" >&2; exit 1; }
+# 2xx lets discover run normally (the foreign-only verdict filter may still
+# drop unknown names, but the stale snapshot must be replaced, not preserved).
+if grep -q '^keep.test' "$API_T/state/heat.tsv"; then
+	echo "warm keeper API: HTTP 200 discover did not rebuild heat.tsv" >&2; exit 1
+fi
+# api_delete_entry: HTTP 500 must abort preflush (so dig cannot refresh a
+# still-fresh old cache entry); HTTP 200 must complete it.
+printf 'preflush.test\n' > "$API_T/state/active.txt"
+printf 'preflush.test\t10\t3\t0\t3\t%s\n' "$NOW_API" > "$API_T/state/heat.tsv"
+ENTRIES_BODY='{"ok":true,"entries":[{"id":"P1","domain":"preflush.test","record_type":"A","ttl":1925,"remaining_ttl":300,"fresh":true,"stale":false}],"next_cursor":""}'
+: > "$API_T/log"; : > "$API_T/curl.log"
+api_wk env MOCK_GET_STATUS=200 MOCK_DELETE_STATUS=500 MOCK_ENTRIES_BODY="$ENTRIES_BODY" \
+	sh "$WK" --once >/dev/null 2>&1 || true
+grep -q 'HTTP 500' "$API_T/log" || \
+	{ echo "warm keeper API: HTTP 500 delete not logged" >&2; exit 1; }
+grep -q 'DELETE 500 .*/entries/' "$API_T/curl.log" || \
+	{ echo "warm keeper API: DELETE request missing" >&2; exit 1; }
+grep -q 'preflush planned=1 done=0' "$API_T/log" || \
+	{ echo "warm keeper API: preflush must be skipped on HTTP 500 delete" >&2; exit 1; }
+: > "$API_T/log"; : > "$API_T/curl.log"
+api_wk env MOCK_GET_STATUS=200 MOCK_DELETE_STATUS=200 MOCK_ENTRIES_BODY="$ENTRIES_BODY" \
+	sh "$WK" --once >/dev/null 2>&1 || true
+grep -q 'preflush planned=1 done=1' "$API_T/log" || \
+	{ echo "warm keeper API: preflush must complete on HTTP 200 delete" >&2; exit 1; }
+# Fixture status hook: 401/500 short-circuits even the WK_*_LOG no-op paths.
+: > "$API_T/flushes"; : > "$API_T/log"
+if WK_API_FIXTURE_STATUS=500 WK_FLUSH_LOG="$API_T/flushes" WK_STATE_DIR="$API_T/state" \
+	sh "$WK" --rebuild >/dev/null 2>&1; then
+	echo "warm keeper API: fixture status 500 must fail" >&2; exit 1
+fi
+[ ! -s "$API_T/flushes" ] || \
+	{ echo "warm keeper API: fixture status 500 must not mark flush done" >&2; exit 1; }
+rm -rf "$API_T"
 
 # warm_keeper_status: read-only rpcd snapshot must render valid JSON from the
 # on-disk state, and must degrade to a zero/DOWN snapshot on a fresh install.
