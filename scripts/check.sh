@@ -70,6 +70,13 @@ for (const entry of Object.values(menu)) {
 	if (entry.title)
 		required.add(entry.title);
 }
+/* Page headings must use explicit _() literals so the catalog covers them
+ * and the heading agrees with the side menu. */
+const shellSrc = fs.readFileSync('htdocs/luci-static/resources/view/oxidns/shell.js', 'utf8');
+for (const line of shellSrc.split('\n')) {
+	if (/^\t\w+: \[ /.test(line) && !line.includes("_('"))
+		throw new Error(`shell.js: PAGE_META entry must use _() literals: ${line}`);
+}
 const menuPaths = Object.keys(menu).filter(k => k !== 'admin/services/oxidns');
 const viewPaths = menuPaths.filter(k => menu[k].hidden !== true);
 if (viewPaths.length !== 4)
@@ -1303,6 +1310,8 @@ grep -q 'tag: seq_cache_cn' root/usr/share/oxidns/config.full.yaml || {
 # publishes membership each cycle through the plugin rules API.
 grep -q 'tag: prewarm_pool' root/usr/share/oxidns/config.full.yaml || {
 	echo "config.full.yaml missing prewarm_pool provider" >&2; exit 1; }
+grep -q 'path: "/var/lib/oxidns/warm-keeper/promoted.txt"' root/usr/share/oxidns/config.full.yaml || {
+	echo "config.full.yaml prewarm_pool.path must match the warm keeper's promoted.txt" >&2; exit 1; }
 grep -q 'qname \$prewarm_pool' root/usr/share/oxidns/config.full.yaml || {
 	echo "config.full.yaml must route prewarm_pool members to seq_cache_warm" >&2; exit 1; }
 grep -q 'lazy_cache_ttl: 86700' root/usr/share/oxidns/config.full.yaml || {
@@ -1347,29 +1356,36 @@ out = r.stdout
 assert 'cache_cn\t900' in out, out
 assert 'cache_warm\t86700' in out, out
 PY
-# ---- Daily rebuild cron registration (audit fix P1-1) -----------------------
-# --rebuild must have an actual scheduler: init.d owns ONE tagged line in
-# /etc/crontabs/root, gated by oxidns.prewarm.rebuild_cron (default on).
+# ---- Daily rebuild cron registration (single shared implementation) ---------
+# --rebuild must have ONE scheduler helper shared by init.d and rpcd, with a
+# single marker constant and a shared directory lock on /etc/crontabs/root.
 INITD=root/etc/init.d/oxidns
+COMMON=root/usr/libexec/rpcd/oxidns-lib/00-common.sh
 for pat in \
-	'REBUILD_CRON_MARKER=' \
-	'sync_rebuild_cron()' \
-	'remove_rebuild_cron()' \
-	'0 4 \* \* \*'; do
-	grep -q -- "$pat" "$INITD" || { echo "rebuild cron: init.d missing: $pat" >&2; exit 1; }
+	'OXIDNS_REBUILD_CRON_MARKER=' \
+	'sync_warm_rebuild_cron()' \
+	'acquire_dir_lock "$swrc_lock"' \
+	'release_dir_lock "$swrc_lock"' \
+	'0 4 * * * %s --rebuild'; do
+	grep -qF -- "$pat" "$COMMON" || { echo "rebuild cron: common helper missing: $pat" >&2; exit 1; }
 done
-grep -q "rebuild_cron_line" "$INITD" || { echo "rebuild cron: line builder missing" >&2; exit 1; }
 grep -q "option rebuild_cron '1'" root/etc/config/oxidns || {
 	echo "rebuild cron: UCI default switch missing" >&2; exit 1; }
-# stop_service must retire the job, and start_service must sync it.
+# init.d loads the shared helper once and calls it on start and stop.
+grep -q '00-common.sh' "$INITD" || { echo "rebuild cron: init.d must source common helper" >&2; exit 1; }
 grep -q 'stop_service()' "$INITD" || { echo "rebuild cron: stop_service hook missing" >&2; exit 1; }
-grep -q 'sync_rebuild_cron' "$INITD" || { echo "rebuild cron: start sync call missing" >&2; exit 1; }
-# prewarm_save must also refresh the tagged line immediately on switch changes,
-# and --rebuild must double-check the UCI switches before flushing cache_warm.
-grep -q 'sync_prewarm_rebuild_cron' root/usr/libexec/rpcd/oxidns-lib/30-prewarm.sh || \
+grep -q 'sync_warm_rebuild_cron 0' "$INITD" || { echo "rebuild cron: stop sync missing" >&2; exit 1; }
+grep -q 'sync_warm_rebuild_cron "$cron_enabled"' "$INITD" || \
+	{ echo "rebuild cron: start sync call missing" >&2; exit 1; }
+# prewarm_save must refresh the tagged line through the same helper, and
+# --rebuild must double-check the UCI switches before flushing cache_warm.
+grep -q 'sync_warm_rebuild_cron "$PREWARM_CRON_ENABLED"' root/usr/libexec/rpcd/oxidns-lib/30-prewarm.sh || \
 	{ echo "rebuild cron: prewarm_save sync missing" >&2; exit 1; }
-grep -q 'REBUILD_CRON_MARKER' root/usr/libexec/rpcd/oxidns-lib/30-prewarm.sh || \
-	{ echo "rebuild cron: shared marker missing in prewarm_save" >&2; exit 1; }
+if grep -q 'PREWARM_REBUILD_CRON_MARKER\|sync_prewarm_rebuild_cron\|sync_rebuild_cron\|remove_rebuild_cron' \
+	"$INITD" root/usr/libexec/rpcd/oxidns-lib/30-prewarm.sh; then
+	echo "rebuild cron: duplicate crontab implementation must be removed" >&2
+	exit 1
+fi
 grep -q 'rebuild_switch_allowed' root/usr/libexec/oxidns-warm-keeper || \
 	{ echo "rebuild cron: --rebuild UCI gate missing" >&2; exit 1; }
 # ---- Single-flight lock across all prewarm paths (audit fix P1-3) ----------
@@ -3026,6 +3042,18 @@ const tabs = fs.readFileSync(`${base}/tabs.js`, 'utf8');
 if (!/cbi-tab-inactive/.test(tabs) || !/watchActivation/.test(tabs))
 	throw new Error('tabs.js must dispatch cbi-tab-inactive and expose watchActivation()');
 
+/* Shared lifecycle helper: no panel may duplicate the cleanup framework. */
+const lifecycle = fs.readFileSync(`${base}/lifecycle.js`, 'utf8');
+if (!/return\s+baseclass\.extend\(\{/.test(lifecycle))
+	throw new Error('lifecycle.js must return baseclass.extend()');
+for (const name of ['logs', 'parts/config', 'parts/core', 'parts/hijack', 'parts/overview']) {
+	const src = fs.readFileSync(`${base}/${name}.js`, 'utf8');
+	if (!src.includes("'require view.oxidns.lifecycle as lifecycle';"))
+		throw new Error(`${name}.js: missing shared lifecycle module`);
+	if (/var (cleanupTasks|viewObserver)\s*=/.test(src))
+		throw new Error(`${name}.js: duplicated cleanup framework`);
+}
+
 /* Every JS module under view/ is loaded through LuCI.require(), whose loader
  * rejects any factory not returning a Class subclass constructor with
  * "<name> factory yields invalid constructor" (seen on OpenWrt 25.12 LuCI).
@@ -3968,8 +3996,7 @@ pw_script = '\n'.join(
      'config_detect_lazy_cache_ttl(){ return 1; }'] +
     [_extract(fn, open(os.path.join(lib, '30-prewarm.sh')).read())
      for fn in ('load_prewarm_settings', 'prewarm_input_number', 'prewarm_input_content',
-                'prewarm_content_path', 'prewarm_save_apply', 'sync_prewarm_rebuild_cron',
-                'emit_prewarm_save')] +
+                'prewarm_content_path', 'prewarm_save_apply', 'emit_prewarm_save')] +
     ['load_settings(){ :; }', 'uci_transaction(){ return 0; }', 'is_private_ipv4(){ return 0; }',
      'prewarm_scan_list(){ printf "0 0 0 0\\n"; }', 'emit_prewarm_save'])
 pw_sh = os.path.join(t, 'pw-save.sh')
@@ -4057,6 +4084,54 @@ SS_RC=$?
 rm -rf "$SS_T"
 [ "$SS_RC" -eq 0 ] || exit 1
 unset SS_RC
+
+# Shared warm-rebuild cron helper: one tagged line, idempotent, lock released.
+CRON_T="$(mktemp -d "${TMPDIR:-/tmp}/ox-cron.XXXXXX")"
+python3 - "$CRON_T" <<'PY'
+import os, subprocess, sys
+t = sys.argv[1]
+src = open('root/usr/libexec/rpcd/oxidns-lib/00-common.sh').read()
+sh = os.path.join(t, 'cron.sh')
+open(sh, 'w').write(
+    '#!/bin/sh\nset -eu\n'
+    'TMPDIR=' + t + '\nTMP_ROOT=' + t + '\n'
+    'DEFAULT_CONFIG_PATH=/etc/oxidns/config.yaml\n'
+    'DEFAULT_WORKING_DIR=/var/lib/oxidns\n'
+    'DEFAULT_SERVICE_NAME=oxidns\n'
+    'DEFAULT_CORE_REPOSITORY=svenshi/oxidns\n'
+    'DEFAULT_CORE_BUNDLE=full\n'
+    'CORE_PROGRESS_DIR=' + t + '/luci-oxidns\n' +
+    src + '\nsync_warm_rebuild_cron "$@"\n')
+keeper = os.path.join(t, 'keeper')
+open(keeper, 'w').write('#!/bin/sh\nexit 0\n')
+os.chmod(keeper, 0o755)
+cron_file = os.path.join(t, 'crontab')
+open(cron_file, 'w').write('0 3 * * * unrelated-job\n')
+lock_dir = os.path.join(t, 'rebuild-cron.lock')
+env = dict(os.environ, TMPDIR=t,
+           OXIDNS_REBUILD_CRON_FILE=cron_file,
+           OXIDNS_REBUILD_CRON_LOCK_DIR=lock_dir)
+marker = '# luci-app-oxidns warm-rebuild'
+def call(flag):
+    r = subprocess.run(['sh', sh, flag, keeper, cron_file],
+                       text=True, capture_output=True, env=env, timeout=20)
+    assert r.returncode == 0, (flag, r.returncode, r.stderr)
+    return open(cron_file).read().splitlines()
+for _ in range(2):
+    lines = call('1')
+    assert lines.count('0 4 * * * %s --rebuild %s' % (keeper, marker)) == 1, lines
+    assert '0 3 * * * unrelated-job' in lines, lines
+    assert not os.path.exists(lock_dir), 'cron lock was not released'
+lines = call('0')
+assert all(marker not in x for x in lines), lines
+assert '0 3 * * * unrelated-job' in lines, lines
+assert not os.path.exists(lock_dir), 'cron lock was not released'
+print('shared warm-rebuild cron helper: ok')
+PY
+CRON_RC=$?
+rm -rf "$CRON_T"
+[ "$CRON_RC" -eq 0 ] || exit 1
+unset CRON_RC
 
 # The shell guards above run unconditionally. If node was absent, report that
 # with a distinct exit code (2 = tooling missing, 1 = assertion failed) so a

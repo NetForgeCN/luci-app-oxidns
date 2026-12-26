@@ -431,6 +431,51 @@ release_core_lock() {
 	fi
 }
 
+# Single source of truth for the tagged daily warm-rebuild cron line.
+# init.d (start/stop) and rpcd prewarm_save both call this helper under the
+# same directory lock, so concurrent writes to the crontab cannot lose each
+# other's entry; busybox crond re-reads the crontab on mtime change.
+OXIDNS_REBUILD_CRON_MARKER='# luci-app-oxidns warm-rebuild'
+
+sync_warm_rebuild_cron() {
+	# $1 = enable flag (0|1), $2 = warm keeper binary, $3 = crontab file
+	local swrc_enable="$1" swrc_keeper="$2"
+	local swrc_cron_dir="${OXIDNS_REBUILD_CRON_DIR:-/etc/crontabs}"
+	local swrc_file="${3:-${OXIDNS_REBUILD_CRON_FILE:-$swrc_cron_dir/root}}"
+	local swrc_dir swrc_lock swrc_tmp
+	swrc_dir="$(dirname "$swrc_file")"
+	swrc_lock="${OXIDNS_REBUILD_CRON_LOCK_DIR:-${TMPDIR:-/tmp}/luci-oxidns/rebuild-cron.lock}"
+	[ -d "$swrc_dir" ] || mkdir -p "$swrc_dir" 2>/dev/null || return 1
+	mkdir -p "${swrc_lock%/*}" 2>/dev/null || return 1
+	acquire_dir_lock "$swrc_lock" || return 1
+	swrc_tmp="$(mktemp "${TMPDIR:-/tmp}/oxidns-cron.XXXXXX" 2>/dev/null)" || {
+		release_dir_lock "$swrc_lock"
+		return 1
+	}
+	if [ -f "$swrc_file" ]; then
+		grep -v -F "$OXIDNS_REBUILD_CRON_MARKER" "$swrc_file" > "$swrc_tmp" 2>/dev/null || true
+	fi
+	if [ "$swrc_enable" = "1" ] && [ -x "$swrc_keeper" ]; then
+		printf '0 4 * * * %s --rebuild %s\n' \
+			"$swrc_keeper" "$OXIDNS_REBUILD_CRON_MARKER" >> "$swrc_tmp" 2>/dev/null || {
+			rm -f "$swrc_tmp"
+			release_dir_lock "$swrc_lock"
+			return 1
+		}
+	fi
+	if [ -s "$swrc_tmp" ] || [ ! -s "$swrc_file" ]; then
+		mv -f "$swrc_tmp" "$swrc_file" 2>/dev/null || {
+			rm -f "$swrc_tmp"
+			release_dir_lock "$swrc_lock"
+			return 1
+		}
+	else
+		rm -f "$swrc_tmp"
+	fi
+	release_dir_lock "$swrc_lock"
+	return 0
+}
+
 # R6: one transaction wrapper for every UCI write path. The callback performs
 # only `uci set/delete` calls; commit/revert and the lock happen here.
 uci_transaction() {

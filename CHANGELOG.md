@@ -31,6 +31,14 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 | `rules-v*` | Geo/rules data snapshots, not app versions | Data channel, not versioned here |
 | `backup/*`, `pre-*`, `ui-consolidation-baseline` | Internal checkpoints | Archive only |
 
+## [Unreleased]
+
+### Fixed
+- Template: `config.full.yaml` now points `prewarm_pool.path` at `/var/lib/oxidns/warm-keeper/promoted.txt`, matching the warm keeper's actual state file so dynamically promoted domains enter `cache_warm` on fresh installs.
+- Cron: `init.d` and `rpcd prewarm_save` now share one `sync_warm_rebuild_cron()` helper and marker constant under a single directory lock, eliminating the concurrent `/etc/crontabs/root` read-modify-write race.
+- Frontend: extract `view.oxidns.lifecycle` as the single mount-aware cleanup implementation, replacing five duplicated copies and eight duplicated `isAttached()` helpers.
+- i18n: page headings now use explicit `_()` literals aligned with the menu titles and are covered by the POT/PO catalogs.
+
 ## [0.5.2] - 2026-12-26
 
 ### Removed
