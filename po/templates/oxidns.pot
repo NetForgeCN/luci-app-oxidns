@@ -54,6 +54,9 @@ msgid "Cache entries refilled before expiry"
 msgstr ""
 msgid "Cache statistics (detail + total)"
 msgstr ""
+msgid "Configuration saved and the core reloaded in place."
+msgstr ""
+
 msgid "Core repository, runtime paths, proxy and API credentials."
 msgstr ""
 
@@ -126,6 +129,18 @@ msgstr ""
 msgid "Role"
 msgstr ""
 msgid "Routing share, upstream success rate, cache statistics and abroad-to-CN learning, derived from query records and core metrics."
+msgstr ""
+
+msgid "Save & Reload"
+msgstr ""
+
+msgid "Save & Reload applies the config in place without restarting DNS; faster, but startup-only settings such as log.level need Save & Restart."
+msgstr ""
+
+msgid "Save & Restart fully restarts OxiDNS so startup-only settings such as log.level take effect."
+msgstr ""
+
+msgid "Saving configuration and reloading the core in place..."
 msgstr ""
 
 

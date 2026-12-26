@@ -629,20 +629,23 @@ init_script() {
 # Boot self-heal companion for rpcd: when the persistent copy of the core
 # exists (it survives firmware upgrades via /etc/sysupgrade.conf) but the
 # runtime symlinks are gone, recreate them so status/start just works.
-ensure_core_links() {
-	if [ -x "$PERSIST_BIN" ] && [ ! -x "$OXIDNS_BIN" ]; then
-		mkdir -p "$(dirname "$OXIDNS_BIN")" 2>/dev/null || true
-		ln -sf "$PERSIST_BIN" "$OXIDNS_BIN" 2>/dev/null || true
-	fi
-	if [ -d "$PERSIST_WEBUI" ] && [ ! -d "$WEBUI_DIR" ]; then
-		mkdir -p "$(dirname "$WEBUI_DIR")" 2>/dev/null || true
-		ln -sfn "$PERSIST_WEBUI" "$WEBUI_DIR" 2>/dev/null || true
-	fi
-}
-
 service_enabled() {
 	INIT="$(init_script)"
 	[ -x "$INIT" ] && "$INIT" enabled >/dev/null 2>&1
+}
+
+# Single /proc-based PID discovery for the core process: comm is the
+# executable name, so one walk of /proc/[0-9]*/comm is exact and needs no
+# pidof/pgrep applet. Shared by rpcd status, init.d and service_running().
+find_core_pid() {
+	for FCP_DIR in /proc/[0-9]*; do
+		[ -r "$FCP_DIR/comm" ] || continue
+		IFS= read -r FCP_COMM < "$FCP_DIR/comm" 2>/dev/null || continue
+		[ "$FCP_COMM" = 'oxidns' ] || continue
+		printf '%s' "${FCP_DIR##*/}"
+		return
+	done
+	printf ''
 }
 
 service_running() {

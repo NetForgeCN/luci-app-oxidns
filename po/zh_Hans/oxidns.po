@@ -56,6 +56,9 @@ msgid "Cache entries refilled before expiry"
 msgstr "到期前回填的缓存条目"
 msgid "Cache statistics (detail + total)"
 msgstr "按缓存实例逐项展示（含合计）"
+msgid "Configuration saved and the core reloaded in place."
+msgstr "配置已保存，内核已原地重载。"
+
 msgid "Core repository, runtime paths, proxy and API credentials."
 msgstr "内核仓库、运行路径、代理与 API 凭据等低频系统设置。"
 
@@ -129,6 +132,18 @@ msgid "Role"
 msgstr "归属"
 msgid "Routing share, upstream success rate, cache statistics and abroad-to-CN learning, derived from query records and core metrics."
 msgstr "分流占比、上游成功率、分类缓存统计与转内销学习，数据来自查询记录与内核指标。"
+
+msgid "Save & Reload"
+msgstr "保存并重载"
+
+msgid "Save & Reload applies the config in place without restarting DNS; faster, but startup-only settings such as log.level need Save & Restart."
+msgstr "保存并重载：内核原地生效，不中断 DNS，更快；但日志级别等启动期参数需要「保存并重启」。"
+
+msgid "Save & Restart fully restarts OxiDNS so startup-only settings such as log.level take effect."
+msgstr "保存并重启：完整重启 OxiDNS，使日志级别等启动期参数立即生效。"
+
+msgid "Saving configuration and reloading the core in place..."
+msgstr "正在保存配置并原地重载内核……"
 
 
 msgid "Selected recorder window, max 10,000 / 24h"

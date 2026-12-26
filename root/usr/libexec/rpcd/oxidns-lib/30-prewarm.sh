@@ -729,32 +729,6 @@ prewarm_scan_list() {
 # Read-only audit: report CN / local_domains entries in the prewarm list that
 # seq_resolve would route ahead of prewarm_pool (and therefore never warm into
 # cache_warm). probe=1 issues one dig per unknown name to classify new entries.
-emit_prewarm_audit() {
-	command -v curl >/dev/null 2>&1 || { json_error "curl_missing" "curl is not installed"; return 1; }
-	load_settings
-	load_prewarm_settings
-	PS_SRC="$(prewarm_content_path)"
-	if [ -z "$PS_SRC" ]; then
-		printf '{"ok":true,"total":0,"removed":0,"kept":0,"unknown":0,"api_errors":0,"removed_domains":[]}\n'
-		return 0
-	fi
-	PS_KEPT="$(mktemp "$TMP_ROOT/oxidns-ps-kept.XXXXXX" 2>/dev/null || true)"
-	PS_REM="$(mktemp "$TMP_ROOT/oxidns-ps-rem.XXXXXX" 2>/dev/null || true)"
-	[ -n "$PS_KEPT" ] && [ -n "$PS_REM" ] || {
-		rm -f "$PS_KEPT" "$PS_REM"; json_error "temp_unavailable" "cannot create temporary files"; return 1;
-	}
-	PS_SUMMARY="$(prewarm_scan_list "$PS_SRC" "$PS_KEPT" "$PS_REM" 1)"
-	set -- $PS_SUMMARY
-	PS_TOTAL="${1:-0}"; PS_REMOVED="${2:-0}"; PS_UNKNOWN="${3:-0}"; PS_ERRORS="${4:-0}"
-	PS_JSON=''
-	if [ -s "$PS_REM" ]; then
-		PS_JSON="$(awk '{ printf "%s\"%s\"", (n++ ? "," : ""), $0; if (n>=100) exit }' "$PS_REM")"
-	fi
-	rm -f "$PS_KEPT" "$PS_REM"
-	printf '{"ok":true,"total":%s,"removed":%s,"kept":%s,"unknown":%s,"api_errors":%s,"removed_domains":[%s]}\n' \
-		"$PS_TOTAL" "$PS_REMOVED" "$((PS_TOTAL - PS_REMOVED))" "$PS_UNKNOWN" "$PS_ERRORS" "$PS_JSON"
-}
-
 # Remove CN / local_domains entries from the fixed prewarm list and commit the
 # pruned list atomically (backup + rollback on write failure). UCI settings are
 # untouched; only prewarm.txt content changes.
