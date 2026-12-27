@@ -288,6 +288,15 @@ for root, dirs, files in os.walk('.'):
 assert not bad, 'Russian/Cyrillic assets found: ' + ', '.join(bad)
 print('zero Russian assets: ok')
 PY
+# [Explanation copy] Help text must match the current implementation, not
+# removed flows (old Metrics tabs, in-place Save & Restart, fixed port 53).
+if grep -qE 'Phase 2: discovers|LAN port 53|Metrics - Domains - Cache entries|reloading the core in place when possible|save a new username and password|Abroad includes all Quad9 traffic|go to Metrics for cache operations|0 = run once at service start' \
+	htdocs/luci-static/resources/view/oxidns/*.js \
+	htdocs/luci-static/resources/view/oxidns/parts/*.js \
+	po/templates/oxidns.pot po/zh_Hans/oxidns.po; then
+	echo "stale explanation copy found in frontend or catalogs" >&2
+	exit 1
+fi
 # [Statistics view] four summary blocks, three time windows, no in-page nav.
 STATS='htdocs/luci-static/resources/view/oxidns/metrics.js'
 for S_TOKEN in "key: '30m', label: _('30 min')" "key: '1h',  label: _('1 hour')" \
