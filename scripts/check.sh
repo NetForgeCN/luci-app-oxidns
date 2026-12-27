@@ -3364,6 +3364,16 @@ if [ "$(grep -cF '/usr/libexec/oxidns-postinst-init' Makefile oxidns-core/Makefi
 	echo "both packages must share oxidns-postinst-init (install + two calls)" >&2
 	exit 1
 fi
+# oxidns-core/Makefile runs with CURDIR=oxidns-core, while the shared helper
+# lives in the parent package root/. Resolve the install source relative to
+# oxidns-core so buildroot cannot fail with "install: cannot stat".
+PI_INSTALL_LINE="$(grep -F '$(INSTALL_BIN)' oxidns-core/Makefile | grep -F '$(1)/usr/libexec/oxidns-postinst-init' | head -1)"
+PI_INSTALL_SRC="$(printf '%s' "$PI_INSTALL_LINE" | sed -n 's/^.*\$(INSTALL_BIN)[[:space:]]*\([^[:space:]]*\)[[:space:]].*/\1/p')"
+PI_INSTALL_PATH="$(printf '%s' "$PI_INSTALL_SRC" | sed 's|\$(CURDIR)|oxidns-core|')"
+[ -n "$PI_INSTALL_SRC" ] && [ -f "$PI_INSTALL_PATH" ] || {
+	echo "oxidns-core/Makefile postinst-init install source does not exist: $PI_INSTALL_SRC" >&2
+	exit 1
+}
 for STEP in '/usr/lib/lua/luci/i18n/oxidns.ru.lmo' \
 	'/etc/uci-defaults/luci-i18n-oxidns-ru' \
 	'uci -q delete luci.languages.ru'; do
