@@ -145,7 +145,7 @@ rm -rf /tmp/luci-modulecache/* 2>/dev/null || true
 if [ -f /etc/sysupgrade.conf ]; then
 	KEEP_TMP="$$(mktemp /tmp/oxidns-sysupgrade.XXXXXX 2>/dev/null)" || KEEP_TMP=""
 	if [ -n "$$KEEP_TMP" ]; then
-		awk '$$0 != "/etc/oxidns" && $$0 != "/etc/config/oxidns"' \
+		awk '$$0 != "/etc/oxidns/config.yaml" && $$0 != "/etc/oxidns/prewarm.txt" && $$0 != "/etc/oxidns/rules" && $$0 != "/etc/oxidns/api-auth.env" && $$0 != "/etc/oxidns/core" && $$0 != "/etc/oxidns/.init-script.sha256" && $$0 != "/etc/config/oxidns"' \
 			/etc/sysupgrade.conf > "$$KEEP_TMP" &&
 			mv -f "$$KEEP_TMP" /etc/sysupgrade.conf || rm -f "$$KEEP_TMP"
 	fi

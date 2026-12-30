@@ -210,7 +210,7 @@ npm run test:unit      # 仅 node:test 单测
 
 - 内核与 WebUI 放在 `/etc/oxidns/core/`，`/usr/bin/oxidns`、`/usr/share/oxidns/webui` 是指向它的符号链接；启动时自动补齐缺失链接。
 - LuCI 页面、rpcd 后端和 `/etc/init.d/oxidns` 安装在 `/usr`，刷固件时会被覆盖；配置、规则工作副本与内核留在 `/etc`。
-- `/etc/oxidns`、`/etc/config/oxidns` 写入 `/etc/sysupgrade.conf` 与 `/lib/upgrade/keep.d/luci-app-oxidns`，勾选「保留配置」升级后需重装一次插件以恢复 `/usr` 下的文件。
+- `/etc/oxidns/config.yaml`、`prewarm.txt`、`rules`、`api-auth.env`、`core` 与 `/etc/config/oxidns` 逐项写入 `/etc/sysupgrade.conf` 与 `/lib/upgrade/keep.d/luci-app-oxidns`；查询审计库位于 tmpfs（`/tmp/oxidns-query.sqlite`），不写闪存、不进备份，升级或重启后自动清零。勾选「保留配置」升级后需重装一次插件以恢复 `/usr` 下的文件。
 - 内核用 `配置 -> 内核` 的 `检查更新` 升级；Geo 数据由配置里的 `geo_download` + cron 更新，二者互不影响。服务启动时会把内核工作目录中的 `webui` 链接到 `/usr/share/oxidns/webui`（仅当 `api.http.webui.root` 指向该受管路径），使内核自升级更新的是实际服务的页面。
 
 ## 默认路径

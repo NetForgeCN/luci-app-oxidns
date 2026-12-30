@@ -215,7 +215,7 @@ checks still run.
 
 - The core and WebUI live in `/etc/oxidns/core/`; `/usr/bin/oxidns` and `/usr/share/oxidns/webui` are symlinks to them, restored at boot if missing.
 - LuCI views, the rpcd backend and `/etc/init.d/oxidns` are installed under `/usr` and replaced by sysupgrade; configuration, the rule working copy and the core stay in `/etc`.
-- `/etc/oxidns` and `/etc/config/oxidns` are added to `/etc/sysupgrade.conf` and `/lib/upgrade/keep.d/luci-app-oxidns`. After a keep-settings firmware upgrade, reinstall the app once to restore the `/usr` files.
+- Explicit items under `/etc/oxidns` (`config.yaml`, `prewarm.txt`, `rules`, `api-auth.env`, `core`) plus `/etc/config/oxidns` are added to `/etc/sysupgrade.conf` and `/lib/upgrade/keep.d/luci-app-oxidns`. The query recorder lives on tmpfs (`/tmp/oxidns-query.sqlite`), so audit history never fills flash or enters sysupgrade backups and is cleared on reboot or upgrade. After a keep-settings firmware upgrade, reinstall the app once to restore the `/usr` files.
 - Upgrade the core with `Core -> Check Update`; Geo data is refreshed by `geo_download` + cron in the config. On service start, the `webui` directory inside the core's working directory is linked to `/usr/share/oxidns/webui` (only when `api.http.webui.root` points at that managed path), so an in-app core upgrade updates the pages actually served.
 
 ## Default paths
