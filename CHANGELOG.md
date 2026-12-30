@@ -31,7 +31,7 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 | `rules-v*` | Geo/rules data snapshots, not app versions | Data channel, not versioned here |
 | `backup/*`, `pre-*`, `ui-consolidation-baseline` | Internal checkpoints | Archive only |
 
-## [Unreleased]
+## [0.5.8] - 2026-12-31
 
 ### Fixed
 - Startup: `check_rule_files()` now skips `dynamic_domain_set` backing files (such as `/etc/oxidns/rules/allowlist.txt`). Those providers create their own file and may legitimately be empty, so a missing or empty allowlist no longer produces the misleading "config references rule files that are not installed" error. Static `domain_set.files` / `adguard_rule.files` are still checked, and dynamic files are excluded from the stale-file notice.
