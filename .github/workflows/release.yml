@@ -1,10 +1,10 @@
 name: Release
 
 # Manual-dispatch release with ONE artifact lineage per tag:
-#   provenance=source (default): quick .ipk/.apk packages built from this repo's
-#     source by scripts/build-luci-package.sh (no embedded core).
-#   provenance=buddy: exact apks mirrored from this repo's rolling buddy-latest
-#     release, produced by the buddycompile firmware build.
+# provenance=source (default): quick .ipk/.apk packages built from this repo's
+# source by scripts/build-luci-package.sh (no embedded core).
+# provenance=buddy: exact apks mirrored from this repo's rolling buddy-latest
+# release, produced by the buddycompile firmware build.
 # The two lineages are NEVER mixed in one tag: combining a source-built quick
 # package with a firmware-built apk (possibly from another commit/version)
 # makes sha256sums.txt ambiguous and the installed lineage unpredictable.

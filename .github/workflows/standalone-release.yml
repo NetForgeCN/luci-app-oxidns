@@ -10,12 +10,12 @@ name: Standalone release (build packages + fetch core)
 #
 # This workflow removes that dependency. It builds, from this repository's
 # source alone:
-#   * luci-app-oxidns  (.ipk + .apk)
-#   * luci-i18n-oxidns-zh-cn (.ipk + .apk)
+# * luci-app-oxidns  (.ipk + .apk)
+# * luci-i18n-oxidns-zh-cn (.ipk + .apk)
 # and stages, from the pinned upstream core release:
-#   * oxidns-<rust-target>.tar.gz for every supported architecture
-#     (SHA-256 verified against root/usr/share/oxidns/runtime-pins.json)
-#   * SHA256SUMS.core
+# * oxidns-<rust-target>.tar.gz for every supported architecture
+# (SHA-256 verified against root/usr/share/oxidns/runtime-pins.json)
+# * SHA256SUMS.core
 # then publishes all of them as one GitHub release, plus a combined
 # sha256sums.txt. No SDK, no cross toolchain, no other repository required.
 #
@@ -26,10 +26,8 @@ name: Standalone release (build packages + fetch core)
 # Core page and oxidns-core/Makefile consume, so the release is complete and
 # independently reproducible.
 #
-# Single tag namespace from 0.3.0 onward: vX.Y.Z (plus manual dispatch).
-# release.yml no longer triggers on tag pushes, so the two workflows cannot
-# publish the same tag twice; it remains available for manual single-lineage
-# publication.
+# Tag namespace: vX.Y.Z pushed to main triggers this workflow; release.yml is
+# available for manual single-lineage publication only.
 on:
   push:
     tags:
@@ -125,8 +123,7 @@ jobs:
               APK_TOOL="$(command -v apk)" \
                 sh scripts/build-luci-package.sh "$1" dist-luci
             ' sh "$VERSION"
-          # Fail closed: both released apks must be real ADB containers, not
-          # the legacy gzip-tar concatenation.
+          # Fail closed: both released apks must be native ADB containers.
           for apk_file in dist-luci/*.apk; do
             [ "$(head -c 4 "$apk_file")" = "ADBd" ] || {
               echo "$apk_file is not a native ADB apk" >&2

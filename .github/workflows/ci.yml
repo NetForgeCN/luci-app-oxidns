@@ -72,7 +72,7 @@ jobs:
           retention-days: 7
 
   busybox:
-    name: BusyBox-only compatibility (no od/base64/openssl)
+    name: BusyBox-only runtime validation (no od/base64/openssl)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
