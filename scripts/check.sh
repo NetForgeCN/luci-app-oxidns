@@ -2581,7 +2581,7 @@ if [ "$HAVE_NODE" = 1 ]; then
 		exit 1
 	}
 	printf '%s\n' "$WK_CORE_MANIFEST" | awk -F '\t' '
-		$3 !~ /^[0-9a-f]{64}$/ { bad = 1 }
+		length($3) != 64 || $3 ~ /[^0-9a-f]/ { bad = 1 }
 		END { exit bad ? 0 : 1 }
 	' && { echo "fetch-core-assets manifest has an invalid archive hash" >&2; exit 1; }
 fi

@@ -51,7 +51,11 @@ ar_has_member() {
 }
 
 apk_data_has_checksum() {
-	gzip -dc "$1" | grep -q 'APK-TOOLS.checksum.SHA1='
+	tmp="$(mktemp "${TMPDIR:-/tmp}/oxidns-apk-data.XXXXXX")" || return 1
+	gzip -dc "$1" > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+	hits="$(grep -c 'APK-TOOLS.checksum.SHA1=' "$tmp" 2>/dev/null || true)"
+	rm -f "$tmp"
+	[ "${hits:-0}" -ge 1 ]
 }
 
 # For gzip-segment apks, verify .PKGINFO's datahash against the actual data

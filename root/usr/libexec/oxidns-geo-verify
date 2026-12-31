@@ -42,7 +42,7 @@ verify_one() {
 		NF >= 2 {
 			h = tolower($1)
 			f = $2; sub(/^\*?\.\//, "", f)
-			if (h ~ /^[0-9a-f]{64}$/ && f == want) { print h; exit }
+			if (length(h) == 64 && h !~ /[^0-9a-f]/ && f == want) { print h; exit }
 		}')"
 	if ! printf '%s\n' "$geo_expected" | grep -Eq '^[0-9a-f]{64}$'; then
 		log "$geo_name.dat: malformed staged SHA-256 file; live copy unchanged"

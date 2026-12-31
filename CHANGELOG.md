@@ -31,6 +31,11 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 | `rules-v*` | Geo/rules data snapshots, not app versions | Data channel, not versioned here |
 | `backup/*`, `pre-*`, `ui-consolidation-baseline` | Internal checkpoints | Archive only |
 
+## [0.5.14] - 2026-12-31
+
+### Fixed
+- Portability: replace `{64}` interval regexes in POSIX awk checks (`oxidns-geo-verify`, `scripts/check.sh`) with length/charset checks so mawk on Debian/Ubuntu and BusyBox awk verify SHA-256 pins identically; read apk data into a temporary file before searching for the PAX checksum so `gzip` never hits SIGPIPE / `stdout: Broken pipe` under Linux `set -e`.
+
 ## [0.5.13] - 2026-12-31
 
 ### Fixed
