@@ -15,21 +15,59 @@ json_ok() {
 	node -e "const v=JSON.parse(require('fs').readFileSync(0,'utf8')); if (!($1)) process.exit(1);"
 }
 
+# Inspect every member of a gzip tar, including concatenated gzip segments
+# used by gzip-segment .apk packages. GNU tar stops at the first tar EOF on
+# some platforms, so enumerate gzip members explicitly in Python.
 tar_has_member() {
-	tar -tzf "$1" | awk -v member="$2" '
-		{
-			path = $0;
-			sub(/^\.\//, "", path);
-			sub(/\/$/, "", path);
-			if (path == member)
-				found = 1;
-		}
-		END { exit found ? 0 : 1 }
-	'
+	python3 - "$1" "$2" <<'PY'
+import io, re, sys, tarfile, zlib
+archive, want = sys.argv[1:3]
+data = open(archive, 'rb').read()
+pos = 0
+while pos < len(data):
+    dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    chunk = dec.decompress(data[pos:])
+    consumed = len(data) - pos - len(dec.unused_data)
+    if consumed <= 0:
+        break
+    pos += consumed
+    try:
+        with tarfile.open(fileobj=io.BytesIO(chunk), mode='r:') as tf:
+            for m in tf.getmembers():
+                name = re.sub(r'^\./', '', m.name).rstrip('/')
+                if name == want:
+                    sys.exit(0)
+    except tarfile.TarError:
+        pass
+sys.exit(1)
+PY
 }
 
 tar_member_contains() {
-	tar -xOzf "$1" "$2" 2>/dev/null | grep -q "$3"
+	python3 - "$1" "$2" "$3" <<'PY'
+import io, re, sys, tarfile, zlib
+archive, want, pat = sys.argv[1:4]
+data = open(archive, 'rb').read()
+pos = 0
+while pos < len(data):
+    dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    chunk = dec.decompress(data[pos:])
+    consumed = len(data) - pos - len(dec.unused_data)
+    if consumed <= 0:
+        break
+    pos += consumed
+    try:
+        with tarfile.open(fileobj=io.BytesIO(chunk), mode='r:') as tf:
+            for m in tf.getmembers():
+                name = re.sub(r'^\./', '', m.name).rstrip('/')
+                if name == want and m.isfile():
+                    body = tf.extractfile(m).read().decode('utf-8', 'replace')
+                    if re.search(pat, body, re.M):
+                        sys.exit(0)
+    except tarfile.TarError:
+        pass
+sys.exit(1)
+PY
 }
 
 apk_data_has_checksum() {

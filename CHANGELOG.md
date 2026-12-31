@@ -31,6 +31,11 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 | `rules-v*` | Geo/rules data snapshots, not app versions | Data channel, not versioned here |
 | `backup/*`, `pre-*`, `ui-consolidation-baseline` | Internal checkpoints | Archive only |
 
+## [0.5.16] - 2026-12-31
+
+### Fixed
+- Package checks: enumerate concatenated gzip tar segments explicitly in `integration-check.sh` and `release-check.sh` when asserting apk members and control-file content, so GNU tar on Linux sees the data segment of gzip-segment `.apk` packages (BSD tar on macOS exposes all segments).
+
 ## [0.5.15] - 2026-12-31
 
 ### Fixed
