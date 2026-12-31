@@ -31,6 +31,11 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 | `rules-v*` | Geo/rules data snapshots, not app versions | Data channel, not versioned here |
 | `backup/*`, `pre-*`, `ui-consolidation-baseline` | Internal checkpoints | Archive only |
 
+## [0.5.17] - 2026-12-31
+
+### Fixed
+- Release workflow: bind-mount `$GITHUB_WORKSPACE/dist-luci` into the pure-source build container so native ADB apks and ipks are written back to the workspace for checksum verification and release assembly.
+
 ## [0.5.16] - 2026-12-31
 
 ### Fixed

@@ -122,8 +122,11 @@ jobs:
           mkdir -p "$SRC_TMP"
           tar -cf - --exclude=.git --exclude=.github --exclude=node_modules \
             --exclude='dist*' . | tar -xf - -C "$SRC_TMP"
+          mkdir -p "$GITHUB_WORKSPACE/dist-luci"
           docker run --rm \
-            -v "$SRC_TMP:/work" -w /work \
+            -v "$SRC_TMP:/work" \
+            -v "$GITHUB_WORKSPACE/dist-luci:/work/dist-luci" \
+            -w /work \
             alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 sh -euxc '
               apk add --no-cache nodejs=24.24.0-r0 tar=1.35-r4
               apk --version | grep -q "^apk-tools 3\." || {
