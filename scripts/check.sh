@@ -2931,7 +2931,7 @@ if [ "$HAVE_WORKFLOWS" = 1 ]; then
 	# trailing '# vX' comment, every job must declare a timeout, and the default
 	# GITHUB_TOKEN must be read-only (write scopes are granted per publish job).
 	for workflow in .github/workflows/*.yml; do
-		if grep -E '^[[:space:]]+uses: ' "$workflow" | grep -vE '@[0-9a-f]{40} # v[0-9]+$'; then
+		if grep -E '^[[:space:]]+uses: ' "$workflow" | grep -vE '@[0-9a-f]{40} # v[0-9]+(\.[0-9]+)*$'; then
 			echo "$workflow has an unpinned action (need a full SHA + '# vX' comment)" >&2
 			exit 1
 		fi
