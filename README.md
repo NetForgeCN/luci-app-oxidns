@@ -176,6 +176,19 @@ apk add --allow-untrusted ./luci-app-oxidns_*.apk ./luci-i18n-oxidns-zh-cn_*.apk
 
 Release 中的 `.apk` 是 OpenWrt 25.12 的原生 ADB 格式（文件头 `ADBd`，由 `apk mkpkg` 生成），需要 apk-tools 3.x；旧系统请用 `.ipk`。安装包未签名，请务必先完成 `sha256sum -c` 校验。
 
+### 在 OpenWrt 上一键升级到最新 Release
+
+在路由器上以 root 执行 `scripts/oxidns-openwrt-upgrade.sh`：自动识别 `apk`/`opkg`，从最新 release 的 `sha256sums.txt` 推导实际包名（含 `-rN` 修订号），校验 SHA-256 后只升级 `luci-app-oxidns` 与中文语言包。升级前把 `/etc/oxidns` 和 `/etc/config/oxidns` 备份到 `/tmp/oxidns-backup-<时间戳>`；不改动 `config.yaml`、`api-auth.env`、core 二进制与 Geo 数据。
+
+```sh
+wget -qO- https://raw.githubusercontent.com/NetForgeCN/luci-app-oxidns/main/scripts/oxidns-openwrt-upgrade.sh > /tmp/oxidns-openwrt-upgrade.sh
+sh /tmp/oxidns-openwrt-upgrade.sh
+# 如需固定版本：
+VERSION=0.5.18 sh /tmp/oxidns-openwrt-upgrade.sh
+```
+
+支持 `REPO`、`API`、`BASE` 环境变量覆盖以适配镜像源。core 二进制的在线升级仍请使用 LuCI 的 Core 页面。
+
 ### 独立发版
 
 `.github/workflows/standalone-release.yml` 只依赖本仓库源码：打包 `luci-app-oxidns` 与 `luci-i18n-oxidns-zh-cn`（`.ipk` + 原生 ADB `.apk`），按 `root/usr/share/oxidns/runtime-pins.json` 校验并暂存 5 个架构的核心 tarball，连同 `sha256sums.txt` / `SHA256SUMS.core` 一起发布（共 11 个资产）。核心是上游预编译的 Rust 二进制，本仓库不编译 Rust。

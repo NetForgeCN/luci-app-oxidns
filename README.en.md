@@ -176,6 +176,19 @@ apk add --allow-untrusted ./luci-app-oxidns_*.apk ./luci-i18n-oxidns-zh-cn_*.apk
 
 Released `.apk` files are OpenWrt 25.12 **native ADB packages** (`ADBd` header, produced by `apk mkpkg`) and require apk-tools 3.x; older systems should use `.ipk`. The packages are unsigned, so `sha256sum -c sha256sums.txt` must pass before `--allow-untrusted` install.
 
+### One-click upgrade on OpenWrt
+
+Run `scripts/oxidns-openwrt-upgrade.sh` as root on the router: it detects `apk`/`opkg`, derives the exact package filenames (including `-rN`) from the latest release's `sha256sums.txt`, verifies SHA-256, and upgrades only `luci-app-oxidns` and the zh-cn translation package. Before installing it backs up `/etc/oxidns` and `/etc/config/oxidns` to `/tmp/oxidns-backup-<timestamp>`; `config.yaml`, `api-auth.env`, the core binary and Geo data are untouched.
+
+```sh
+wget -qO- https://raw.githubusercontent.com/NetForgeCN/luci-app-oxidns/main/scripts/oxidns-openwrt-upgrade.sh > /tmp/oxidns-openwrt-upgrade.sh
+sh /tmp/oxidns-openwrt-upgrade.sh
+# Pin a specific release:
+VERSION=0.5.18 sh /tmp/oxidns-openwrt-upgrade.sh
+```
+
+`REPO`, `API` and `BASE` environment variables override the GitHub endpoints for mirrors. To upgrade the OxiDNS core binary, use the LuCI `Core` page instead.
+
 ### Standalone release
 
 `.github/workflows/standalone-release.yml` depends only on this repository: it packages `luci-app-oxidns` and `luci-i18n-oxidns-zh-cn` (`.ipk` + native ADB `.apk`), fetches the core tarballs for all 5 architectures after verifying them against `root/usr/share/oxidns/runtime-pins.json`, and publishes them together with `sha256sums.txt` / `SHA256SUMS.core` (11 assets in total). The core is a prebuilt Rust binary; this repo does not compile Rust.
