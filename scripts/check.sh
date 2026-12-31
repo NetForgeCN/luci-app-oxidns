@@ -3811,7 +3811,7 @@ awk '/^function generateCredentials\(\) \{/{f=1} f{print} f&&/^\}/{exit}' \
 # restricted raw detail display and credentials ACL capability hint.
 grep -q 'HEALTH_POLL_MAX_FAILURES' htdocs/luci-static/resources/view/oxidns/parts/prewarm.js || \
 	{ echo "warm keeper health poll needs a bounded failure threshold" >&2; exit 1; }
-grep -q 'setTimeout(pollHealthUntilReady' htdocs/luci-static/resources/view/oxidns/parts/prewarm.js || \
+grep -q 'healthPollBackoffUntil' htdocs/luci-static/resources/view/oxidns/parts/prewarm.js || \
 	{ echo "warm keeper health poll needs backoff scheduling" >&2; exit 1; }
 for code in core_upload_disabled upload_pin_mismatch uploaded_core_invalid invalid_upload_path uploaded_archive_unsafe; do
 	grep -q "$code:" htdocs/luci-static/resources/view/oxidns/parts/core.js || \

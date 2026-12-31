@@ -573,6 +573,7 @@ function prewarmCoveragePanel(coverage) {
 var HEALTH_POLL_MS = 3000;
 var HEALTH_POLL_MAX_FAILURES = 10;
 var healthPollFailures = 0;
+var healthPollBackoffUntil = 0;
 var healthPollTimer = null;
 var healthPollBusy = false;
 var coverageTimer = null;
@@ -588,7 +589,7 @@ function isAttached(node) {
 
 function stopHealthPolling() {
 	if (healthPollTimer !== null) {
-		clearTimeout(healthPollTimer);
+		clearInterval(healthPollTimer);
 		healthPollTimer = null;
 	}
 	if (coverageTimer !== null) {
@@ -632,20 +633,15 @@ function refreshCoverageOnce() {
 	});
 }
 
-function scheduleHealthPoll() {
-	if (!pollActive || !isAttached(pollViewRoot) || healthPollTimer !== null ||
-		healthPollFailures >= HEALTH_POLL_MAX_FAILURES)
-		return;
-	var delay = HEALTH_POLL_MS * Math.min(healthPollFailures + 1, 4);
-	healthPollTimer = setTimeout(pollHealthUntilReady, delay);
-}
-
 function pollHealthUntilReady() {
-	healthPollTimer = null;
 	if (healthPollBusy || !pollActive || !isAttached(pollViewRoot)) {
 		stopHealthPolling();
 		return;
 	}
+	/* Exponential backoff on transient RPC failures by skipping interval ticks
+	 * rather than replacing the interval handle. */
+	if (Date.now() < healthPollBackoffUntil)
+		return;
 	healthPollBusy = true;
 	Promise.resolve(callWarmKeeperStatus()).then(function(status) {
 		if (!pollActive || !isAttached(pollViewRoot)) {
@@ -656,6 +652,7 @@ function pollHealthUntilReady() {
 			return;
 		lastWarmStatus = status;
 		healthPollFailures = 0;
+		healthPollBackoffUntil = 0;
 		replacePanel('oxidns-warm-status-panel', warmKeeperStatusPanel(status));
 		if (status.health === 'READY') {
 			stopHealthPolling();
@@ -676,22 +673,26 @@ function pollHealthUntilReady() {
 			stopHealthPolling();
 			setStatus(_('Health checks could not be polled; check permissions or the LuCI backend.'), true);
 		}
+		else {
+			healthPollBackoffUntil = Date.now() +
+				HEALTH_POLL_MS * Math.min(healthPollFailures, 4);
+		}
 	}).then(function() {
 		healthPollBusy = false;
-		scheduleHealthPoll();
 	});
 }
 
 function maybeStartHealthPolling(status) {
 	stopHealthPolling();
 	healthPollFailures = 0;
+	healthPollBackoffUntil = 0;
 	lastWarmStatus = status || null;
 	if (!status || !pollActive || !isAttached(pollViewRoot))
 		return;
 	var on = status.enabled === true || status.enabled === 1;
 	var running = status.running === true || status.running === 1;
 	if (on && running && status.health !== 'READY')
-		scheduleHealthPoll();
+		healthPollTimer = setInterval(pollHealthUntilReady, HEALTH_POLL_MS);
 }
 
 return baseclass.extend({

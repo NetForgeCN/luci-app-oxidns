@@ -31,6 +31,11 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 | `rules-v*` | Geo/rules data snapshots, not app versions | Data channel, not versioned here |
 | `backup/*`, `pre-*`, `ui-consolidation-baseline` | Internal checkpoints | Archive only |
 
+## [0.5.13] - 2026-12-31
+
+### Fixed
+- Frontend: keep the bounded health-polling backoff (10 consecutive failures, exponential tick skipping, immediate stop on `access_denied`) while preserving the existing interval-based scheduling contract used by the LuCI client checks.
+
 ## [0.5.12] - 2026-12-31
 
 ### Security
