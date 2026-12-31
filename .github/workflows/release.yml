@@ -208,11 +208,11 @@ jobs:
               exit 1
             }
             (cd dist && sha256sum -c SHA256SUMS.buddy)
-            gh release view "$BUDDY_TAG" --repo "$GH_REPO" --json body --jq .body > buddy-notes.md
+            # Do not embed an external release's free-form body verbatim:
+            # publish only controlled fields and checksum guidance.
             {
               printf 'Artifact lineage: firmware-built apks mirrored verbatim from `%s` (%s).\n\n' "$BUDDY_TAG" "$VERSION"
-              cat buddy-notes.md
-              printf '\n\nVerify with `sha256sum -c sha256sums.txt` (subset: `sha256sum -c SHA256SUMS.buddy`).\n'
+              printf 'Verify with `sha256sum -c sha256sums.txt` (subset: `sha256sum -c SHA256SUMS.buddy`).\n'
             } > notes.md
           else
             {

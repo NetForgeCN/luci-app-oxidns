@@ -54,6 +54,29 @@ apk_data_has_checksum() {
 	gzip -dc "$1" | grep -q 'APK-TOOLS.checksum.SHA1='
 }
 
+# For gzip-segment apks, verify .PKGINFO's datahash against the actual data
+# segment bytes. Native ADB apks are built by apk mkpkg, which emits datahash.
+apk_datahash_matches() {
+	apk="$1"
+	if [ "$(head -c 4 "$apk" 2>/dev/null)" = 'ADBd' ]; then
+		return 0
+	fi
+	python3 - "$apk" <<'PY'
+import hashlib, subprocess, sys, zlib
+data = open(sys.argv[1], 'rb').read()
+expected = subprocess.check_output(
+    ['tar', '-xOzf', sys.argv[1], '.PKGINFO'], text=True)
+expected = next((line.split('=', 1)[1].strip()
+                 for line in expected.splitlines()
+                 if line.startswith('datahash = ')), '')
+assert expected, 'missing datahash'
+dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+dec.decompress(data)
+actual = hashlib.sha256(data[len(data) - len(dec.unused_data):]).hexdigest()
+assert actual == expected, (actual, expected)
+PY
+}
+
 tar_nested_has_member() {
 	outer="$1"
 	inner="$2"
@@ -139,6 +162,7 @@ tar_nested_from_ar "$OUT_DIR/${I18N_BASE}.ipk" control.tar.gz postinst
 tar_has_member "$OUT_DIR/${PKG_BASE}.apk" .PKGINFO
 tar_member_contains "$OUT_DIR/${PKG_BASE}.apk" .PKGINFO '^arch = noarch$'
 tar_member_contains "$OUT_DIR/${PKG_BASE}.apk" .PKGINFO '^datahash = [0-9a-f][0-9a-f]*$'
+apk_datahash_matches "$OUT_DIR/${PKG_BASE}.apk"
 apk_data_has_checksum "$OUT_DIR/${PKG_BASE}.apk"
 tar_has_member "$OUT_DIR/${PKG_BASE}.apk" etc
 tar_has_member "$OUT_DIR/${PKG_BASE}.apk" etc/config
@@ -153,6 +177,7 @@ tar_has_member "$OUT_DIR/${PKG_BASE}.apk" .post-deinstall
 tar_has_member "$OUT_DIR/${I18N_BASE}.apk" .PKGINFO
 tar_member_contains "$OUT_DIR/${I18N_BASE}.apk" .PKGINFO '^arch = noarch$'
 tar_member_contains "$OUT_DIR/${I18N_BASE}.apk" .PKGINFO '^datahash = [0-9a-f][0-9a-f]*$'
+apk_datahash_matches "$OUT_DIR/${I18N_BASE}.apk"
 apk_data_has_checksum "$OUT_DIR/${I18N_BASE}.apk"
 tar_has_member "$OUT_DIR/${I18N_BASE}.apk" usr/lib/lua/luci/i18n
 tar_has_member "$OUT_DIR/${I18N_BASE}.apk" usr/lib/lua/luci/i18n/oxidns.zh-cn.lmo

@@ -571,6 +571,8 @@ function prewarmCoveragePanel(coverage) {
  * (READY), then stop permanently. Only the status panel is swapped in place so
  * the user's edits in the prewarm list are never overwritten. */
 var HEALTH_POLL_MS = 3000;
+var HEALTH_POLL_MAX_FAILURES = 10;
+var healthPollFailures = 0;
 var healthPollTimer = null;
 var healthPollBusy = false;
 var coverageTimer = null;
@@ -586,7 +588,7 @@ function isAttached(node) {
 
 function stopHealthPolling() {
 	if (healthPollTimer !== null) {
-		clearInterval(healthPollTimer);
+		clearTimeout(healthPollTimer);
 		healthPollTimer = null;
 	}
 	if (coverageTimer !== null) {
@@ -630,7 +632,16 @@ function refreshCoverageOnce() {
 	});
 }
 
+function scheduleHealthPoll() {
+	if (!pollActive || !isAttached(pollViewRoot) || healthPollTimer !== null ||
+		healthPollFailures >= HEALTH_POLL_MAX_FAILURES)
+		return;
+	var delay = HEALTH_POLL_MS * Math.min(healthPollFailures + 1, 4);
+	healthPollTimer = setTimeout(pollHealthUntilReady, delay);
+}
+
 function pollHealthUntilReady() {
+	healthPollTimer = null;
 	if (healthPollBusy || !pollActive || !isAttached(pollViewRoot)) {
 		stopHealthPolling();
 		return;
@@ -644,6 +655,7 @@ function pollHealthUntilReady() {
 		if (!status)
 			return;
 		lastWarmStatus = status;
+		healthPollFailures = 0;
 		replacePanel('oxidns-warm-status-panel', warmKeeperStatusPanel(status));
 		if (status.health === 'READY') {
 			stopHealthPolling();
@@ -654,23 +666,32 @@ function pollHealthUntilReady() {
 		}
 		else if (status.enabled === 0 || status.running === 0)
 			stopHealthPolling();
-	}, function() {
-		/* Transient ubus/RPC failure: keep polling until READY. */
+	}, function(err) {
+		/* Transient ubus/RPC failures back off and stop after a bounded count;
+		 * permission errors stop immediately instead of spinning forever. */
+		healthPollFailures += 1;
+		if (err && err.code === 'access_denied')
+			healthPollFailures = HEALTH_POLL_MAX_FAILURES;
+		if (healthPollFailures >= HEALTH_POLL_MAX_FAILURES) {
+			stopHealthPolling();
+			setStatus(_('Health checks could not be polled; check permissions or the LuCI backend.'), true);
+		}
 	}).then(function() {
 		healthPollBusy = false;
+		scheduleHealthPoll();
 	});
 }
 
 function maybeStartHealthPolling(status) {
 	stopHealthPolling();
+	healthPollFailures = 0;
 	lastWarmStatus = status || null;
 	if (!status || !pollActive || !isAttached(pollViewRoot))
 		return;
 	var on = status.enabled === true || status.enabled === 1;
 	var running = status.running === true || status.running === 1;
-	if (on && running && status.health !== 'READY') {
-		healthPollTimer = setInterval(pollHealthUntilReady, HEALTH_POLL_MS);
-	}
+	if (on && running && status.health !== 'READY')
+		scheduleHealthPoll();
 }
 
 return baseclass.extend({

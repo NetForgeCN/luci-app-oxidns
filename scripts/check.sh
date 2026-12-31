@@ -1406,7 +1406,7 @@ for pat in \
 	'sync_warm_rebuild_cron()' \
 	'acquire_dir_lock "$swrc_lock"' \
 	'release_dir_lock "$swrc_lock"' \
-	'0 4 * * * %s --rebuild'; do
+	'0 4 * * * TZ=Asia/Shanghai %s --rebuild'; do
 	grep -qF -- "$pat" "$COMMON" || { echo "rebuild cron: common helper missing: $pat" >&2; exit 1; }
 done
 grep -q "option rebuild_cron '1'" root/etc/config/oxidns || {
@@ -3807,6 +3807,21 @@ awk '/^function readOnlyValue\(value\) \{/{f=1} f{print} f&&/^\}/{exit}' \
 awk '/^function generateCredentials\(\) \{/{f=1} f{print} f&&/^\}/{exit}' \
 	htdocs/luci-static/resources/view/oxidns/parts/settings.js | grep -q 'callCredentialsStatus' || \
 	{ echo "generateCredentials must refresh credentials_status" >&2; exit 1; }
+# Frontend hardening: bounded health polling, localized upload errors,
+# restricted raw detail display and credentials ACL capability hint.
+grep -q 'HEALTH_POLL_MAX_FAILURES' htdocs/luci-static/resources/view/oxidns/parts/prewarm.js || \
+	{ echo "warm keeper health poll needs a bounded failure threshold" >&2; exit 1; }
+grep -q 'setTimeout(pollHealthUntilReady' htdocs/luci-static/resources/view/oxidns/parts/prewarm.js || \
+	{ echo "warm keeper health poll needs backoff scheduling" >&2; exit 1; }
+for code in core_upload_disabled upload_pin_mismatch uploaded_core_invalid invalid_upload_path uploaded_archive_unsafe; do
+	grep -q "$code:" htdocs/luci-static/resources/view/oxidns/parts/core.js || \
+		{ echo "core panel missing localized error: $code" >&2; exit 1; }
+done
+grep -q "result.code === 'config_invalid'" htdocs/luci-static/resources/view/oxidns/parts/core.js || \
+	{ echo "renderCoreError must not echo raw backend details" >&2; exit 1; }
+grep -q 'oxidns-cred-permission' htdocs/luci-static/resources/view/oxidns/parts/settings.js || \
+	{ echo "credentials panel needs the ACL capability hint" >&2; exit 1; }
+
 grep -q '^core_api_base_url()' "$RPCD_SRC"
 grep -q '^valid_repo_slug()' "$RPCD_SRC"
 grep -q '/tmp/oxidns\*.log' "$RPCD_SRC"
@@ -4285,7 +4300,7 @@ def call(flag):
     return open(cron_file).read().splitlines()
 for _ in range(2):
     lines = call('1')
-    assert lines.count('0 4 * * * %s --rebuild %s' % (keeper, marker)) == 1, lines
+    assert lines.count('0 4 * * * TZ=Asia/Shanghai %s --rebuild %s' % (keeper, marker)) == 1, lines
     assert '0 3 * * * unrelated-job' in lines, lines
     assert not os.path.exists(lock_dir), 'cron lock was not released'
 lines = call('0')
@@ -4308,7 +4323,10 @@ grep -q 'retention_days: 2' root/usr/share/oxidns/config.full.yaml || {
 for f in root/etc/init.d/oxidns "$PI_HELPER"; do
 	grep -qF 'path: "/etc/oxidns/query-recorder.sqlite"' "$f" || {
 		echo "$f must converge /etc/oxidns query_recorder path to tmpfs" >&2; exit 1; }
-	grep -qF '/etc/oxidns/query-recorder.sqlite-wal' "$f" || {
+	awk '/^ensure_recorder_tmpfs\(\) \{/{f=1} f{print} f&&/^\}/{exit}' \
+	root/etc/init.d/oxidns | grep -q 'acquire_dir_lock' || \
+	{ echo "ensure_recorder_tmpfs must use the shared dir lock with stale-PID reclamation" >&2; exit 1; }
+grep -qF '/etc/oxidns/query-recorder.sqlite-wal' "$f" || {
 		echo "$f must remove /etc query_recorder SQLite sidecars" >&2; exit 1; }
 done
 grep -qF '/etc/oxidns/config.yaml' "$PI_HELPER" || {
@@ -4336,6 +4354,8 @@ open(sh, 'w').write(
     'CONFIG_PATH=' + t + '/config.yaml\n'
     'TMPDIR=' + t + '\n'
     'logger() { :; }\n'
+    'acquire_dir_lock() { mkdir "$1" 2>/dev/null; }\n'
+    'release_dir_lock() { rmdir "$1" 2>/dev/null || true; }\n'
     '. ' + root + '/root/etc/init.d/oxidns\n'
     'case "$1" in\n'
     '  rules) check_rule_files ;;\n'
@@ -4417,6 +4437,26 @@ for line in src.splitlines():
     assert re.search(r'^' + re.escape(fn.group(1)) + r'\(\) \{', text, re.M), (fn.group(1), path)
     found += 1
 assert found >= 6, found
+PY
+
+# Keep .luci-res.lock and package.json's LuCI client commit in lockstep.
+python3 - <<'PY' || { echo ".luci-res.lock does not match package.json luciClientCommit" >&2; exit 1; }
+import json, re
+lock = next((l.strip() for l in open('.luci-res.lock', encoding='utf-8')
+             if l.strip() and not l.strip().startswith('#')), '')
+pkg = json.load(open('package.json', encoding='utf-8'))
+assert re.fullmatch(r'[0-9a-f]{40}', lock), lock
+assert lock == pkg['oxidns']['luciClientCommit'], (lock, pkg['oxidns']['luciClientCommit'])
+PY
+
+# Keep .luci-res.lock and package.json's LuCI client commit in lockstep.
+python3 - <<'PY' || { echo ".luci-res.lock does not match package.json luciClientCommit" >&2; exit 1; }
+import json, re
+lock = next((l.strip() for l in open('.luci-res.lock', encoding='utf-8')
+             if l.strip() and not l.strip().startswith('#')), '')
+pkg = json.load(open('package.json', encoding='utf-8'))
+assert re.fullmatch(r'[0-9a-f]{40}', lock), lock
+assert lock == pkg['oxidns']['luciClientCommit'], (lock, pkg['oxidns']['luciClientCommit'])
 PY
 
 # The shell guards above run unconditionally. If node was absent, report that

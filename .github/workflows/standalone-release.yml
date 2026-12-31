@@ -53,9 +53,12 @@ jobs:
     timeout-minutes: 25
     outputs:
       version: ${{ steps.version.outputs.version }}
+      sha: ${{ github.sha }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js 22
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -113,10 +116,16 @@ jobs:
           # without cloning or compiling the whole OpenWrt tree. GNU tar is
           # added because build-luci-package.sh needs --format=ustar for the
           # .ipk ar archive (Alpine's default busybox tar cannot do that).
+          # Mount pure source only (no .git/config credentials, no caches),
+          # and pin the build image plus its apk packages by digest/version.
+          SRC_TMP="$RUNNER_TEMP/oxidns-src"
+          mkdir -p "$SRC_TMP"
+          tar -cf - --exclude=.git --exclude=.github --exclude=node_modules \
+            --exclude='dist*' . | tar -xf - -C "$SRC_TMP"
           docker run --rm \
-            -v "$GITHUB_WORKSPACE:/work" -w /work \
-            alpine:3.23 sh -euxc '
-              apk add --no-cache nodejs tar
+            -v "$SRC_TMP:/work" -w /work \
+            alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 sh -euxc '
+              apk add --no-cache nodejs=24.24.0-r0 tar=1.35-r4
               apk --version | grep -q "^apk-tools 3\." || {
                 echo "expected apk-tools 3.x for ADB packages" >&2; exit 1;
               }
@@ -195,6 +204,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.build.outputs.version }}
+          TARGET_SHA: ${{ needs.build.outputs.sha }}
         shell: bash
         run: |
           set -euo pipefail
@@ -217,4 +227,4 @@ jobs:
             exit 1
           fi
           gh release create "$tag" release/* \
-            --repo "$GH_REPO" --title "$title" --notes "$notes"
+            --repo "$GH_REPO" --title "$title" --notes "$notes" --target "$TARGET_SHA"
