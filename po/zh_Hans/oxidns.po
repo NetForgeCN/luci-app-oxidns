@@ -2118,8 +2118,5 @@ msgstr "上传内核的路径不被允许。"
 msgid "The uploaded archive contains unsafe paths or file types."
 msgstr "上传的压缩包含有不安全的路径或文件类型。"
 
-msgid "Health checks could not be polled; check permissions or the LuCI backend."
-msgstr "无法轮询健康检查结果；请检查权限或 LuCI 后端。"
-
 msgid "Managing WebUI credentials requires the luci-app-oxidns-credentials ACL group."
 msgstr "管理 WebUI 凭据需要 luci-app-oxidns-credentials ACL 组权限。"

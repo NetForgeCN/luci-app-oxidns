@@ -2115,8 +2115,5 @@ msgstr ""
 msgid "The uploaded archive contains unsafe paths or file types."
 msgstr ""
 
-msgid "Health checks could not be polled; check permissions or the LuCI backend."
-msgstr ""
-
 msgid "Managing WebUI credentials requires the luci-app-oxidns-credentials ACL group."
 msgstr ""

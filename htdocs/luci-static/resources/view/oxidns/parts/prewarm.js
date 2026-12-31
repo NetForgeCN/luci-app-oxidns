@@ -571,9 +571,6 @@ function prewarmCoveragePanel(coverage) {
  * (READY), then stop permanently. Only the status panel is swapped in place so
  * the user's edits in the prewarm list are never overwritten. */
 var HEALTH_POLL_MS = 3000;
-var HEALTH_POLL_MAX_FAILURES = 10;
-var healthPollFailures = 0;
-var healthPollBackoffUntil = 0;
 var healthPollTimer = null;
 var healthPollBusy = false;
 var coverageTimer = null;
@@ -638,10 +635,6 @@ function pollHealthUntilReady() {
 		stopHealthPolling();
 		return;
 	}
-	/* Exponential backoff on transient RPC failures by skipping interval ticks
-	 * rather than replacing the interval handle. */
-	if (Date.now() < healthPollBackoffUntil)
-		return;
 	healthPollBusy = true;
 	Promise.resolve(callWarmKeeperStatus()).then(function(status) {
 		if (!pollActive || !isAttached(pollViewRoot)) {
@@ -651,8 +644,6 @@ function pollHealthUntilReady() {
 		if (!status)
 			return;
 		lastWarmStatus = status;
-		healthPollFailures = 0;
-		healthPollBackoffUntil = 0;
 		replacePanel('oxidns-warm-status-panel', warmKeeperStatusPanel(status));
 		if (status.health === 'READY') {
 			stopHealthPolling();
@@ -663,20 +654,8 @@ function pollHealthUntilReady() {
 		}
 		else if (status.enabled === 0 || status.running === 0)
 			stopHealthPolling();
-	}, function(err) {
-		/* Transient ubus/RPC failures back off and stop after a bounded count;
-		 * permission errors stop immediately instead of spinning forever. */
-		healthPollFailures += 1;
-		if (err && err.code === 'access_denied')
-			healthPollFailures = HEALTH_POLL_MAX_FAILURES;
-		if (healthPollFailures >= HEALTH_POLL_MAX_FAILURES) {
-			stopHealthPolling();
-			setStatus(_('Health checks could not be polled; check permissions or the LuCI backend.'), true);
-		}
-		else {
-			healthPollBackoffUntil = Date.now() +
-				HEALTH_POLL_MS * Math.min(healthPollFailures, 4);
-		}
+	}, function() {
+		/* Transient ubus/RPC failure: keep polling until READY. */
 	}).then(function() {
 		healthPollBusy = false;
 	});
@@ -684,15 +663,14 @@ function pollHealthUntilReady() {
 
 function maybeStartHealthPolling(status) {
 	stopHealthPolling();
-	healthPollFailures = 0;
-	healthPollBackoffUntil = 0;
 	lastWarmStatus = status || null;
 	if (!status || !pollActive || !isAttached(pollViewRoot))
 		return;
 	var on = status.enabled === true || status.enabled === 1;
 	var running = status.running === true || status.running === 1;
-	if (on && running && status.health !== 'READY')
+	if (on && running && status.health !== 'READY') {
 		healthPollTimer = setInterval(pollHealthUntilReady, HEALTH_POLL_MS);
+	}
 }
 
 return baseclass.extend({

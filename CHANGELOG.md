@@ -31,6 +31,11 @@ All notable changes to `luci-app-oxidns` are documented here. The format follows
 | `rules-v*` | Geo/rules data snapshots, not app versions | Data channel, not versioned here |
 | `backup/*`, `pre-*`, `ui-consolidation-baseline` | Internal checkpoints | Archive only |
 
+## [0.5.15] - 2026-12-31
+
+### Fixed
+- Client checks: make the prewarm health polling assertions robust under slower Linux CI runners by only capturing the 8s/0ms UI timers in the test stub, letting RPC promises settle on the real event loop and allowing 120ms before asserting. Production health poll scheduling is unchanged.
+
 ## [0.5.14] - 2026-12-31
 
 ### Fixed
