@@ -1,0 +1,64 @@
+name: Sync geo provenance
+
+# Keeps the geoip/geosite provenance entries in runtime-pins.json aligned with
+# the latest NetForgeCN/v2ray-rules-dat release, matching buddycompile's
+# fixed-tag firmware pins. The runtime geo update channel itself follows
+# /releases/latest/download independently; these entries only record which
+# release the bundled data came from.
+on:
+  schedule:
+    - cron: '10 18 * * *' # 10 min after buddycompile's Refresh pins (UTC 18:00)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: geo-provenance
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Sync geo provenance
+        id: sync
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/sync-geo-provenance.py
+
+      - name: Validate pin manifest
+        run: |
+          set -eu
+          python3 - <<'PY'
+          import json
+          d = json.load(open('root/usr/share/oxidns/runtime-pins.json', encoding='utf-8'))
+          assert d['format'] == 2
+          assert len(d['core']['targets']) == 5
+          assert d['geoip']['tag'] == d['geosite']['tag']
+          assert len(d['geoip']['sha256']) == 64 and len(d['geosite']['sha256']) == 64
+          PY
+
+      - name: Commit if changed
+        if: steps.sync.outputs.changed == 'true'
+        env:
+          NEW_TAG: ${{ steps.sync.outputs.tag }}
+        run: |
+          set -eu
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- root/usr/share/oxidns/runtime-pins.json
+          git commit -m "chore: sync geo provenance to $NEW_TAG"
+          for _ in 1 2 3; do
+            if git push origin HEAD:"$GITHUB_REF_NAME"; then exit 0; fi
+            git pull --rebase --autostash origin "$GITHUB_REF_NAME"
+          done
+          echo "::error::could not push geo provenance after 3 attempts" >&2
+          exit 1
